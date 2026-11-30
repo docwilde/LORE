@@ -27,7 +27,8 @@ project key. Existing personal accounts keep their original scope.
 Use `lore team draft` to select stored records. Supply a title and summary
 for each session. Optionally include up to eight specific user or assistant
 messages using zero-based offsets from `lore session` without a grep filter.
-List active project belief UIDs and exact installed skill directory names.
+List active project belief IDs from `lore belief list --subject project` and
+exact installed skill directory names.
 Each selected belief must cite at least one of the selected sessions in
 LORE's project evidence. The resulting draft carries fresh share IDs and
 omits local session IDs, paths, and evidence notes.
@@ -40,7 +41,7 @@ omits local session IDs, paths, and evidence notes.
     "summary": "The smoke suite passed after the configuration fix.",
     "messages": [2]
   }],
-  "beliefs": ["stored-belief-uid"],
+  "beliefs": [42],
   "skills": ["smoke-tests"]
 }
 ```

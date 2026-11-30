@@ -13,7 +13,7 @@ struct Selection {
     #[serde(default)]
     sessions: Vec<Session>,
     #[serde(default)]
-    beliefs: Vec<String>,
+    beliefs: Vec<i64>,
     #[serde(default)]
     skills: Vec<String>,
 }
@@ -76,16 +76,15 @@ fn session_record(conn: &Connection, session: &Session, slug: &str) -> Result<Re
 
 fn belief_record(
     conn: &Connection,
-    uid: &str,
+    id: i64,
     slug: &str,
     sessions: &BTreeMap<&str, String>,
 ) -> Result<Record> {
-    review_text(uid, 128)?;
-    let (id, claim): (i64, String) = conn
+    let claim: String = conn
         .query_row(
-            "SELECT id,claim FROM beliefs WHERE uid=? AND subject=? AND status='active'",
-            params![uid, format!("project:{slug}")],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            "SELECT claim FROM beliefs WHERE id=? AND subject=? AND status='active'",
+            params![id, format!("project:{slug}")],
+            |r| r.get(0),
         )
         .optional()?
         .ok_or(Error::NoMatch)?;
@@ -132,11 +131,11 @@ pub(super) fn build(destination: &Destination, path: &Path) -> Result<Value> {
             records.push(record);
         }
         let mut beliefs = std::collections::BTreeSet::new();
-        for uid in &selection.beliefs {
-            if !beliefs.insert(uid) {
+        for id in selection.beliefs {
+            if id <= 0 || !beliefs.insert(id) {
                 return Err(Error::InvalidRequest);
             }
-            records.push(belief_record(&tx, uid, &slug, &sessions)?);
+            records.push(belief_record(&tx, id, &slug, &sessions)?);
         }
         tx.commit()?;
     }

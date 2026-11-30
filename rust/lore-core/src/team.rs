@@ -585,6 +585,9 @@ fn skill(destination: &Destination, command: &str, id: &str) -> Result<Value> {
         }
         "read" => {
             let conn = destination.index(false)?;
+            if !conn.table_exists(None, "active_skills")? {
+                return Err(Error::NoMatch);
+            }
             let raw: String = conn
                 .query_row(
                     "SELECT record FROM records JOIN active_skills USING(id) WHERE id=?",
