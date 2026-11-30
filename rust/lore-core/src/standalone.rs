@@ -26,6 +26,7 @@ Codegraph: codegraph file|imports|calls|modules PATH [--cwd WORKTREE]
            codegraph store --cwd WORKTREE --input FILE --expected-sha256 HASH --expected-revision N
            codegraph cleanup-plan|cleanup-apply --json REVIEWED_PLAN
 Sessions: search session index history recent|prefix|metadata
+Team: team preview FILE | team publish FILE | team pull | team search QUERY
 Review: review backfill pending list|page|show approve reject
         pending page [--cursor CURSOR] [--limit 1..50]
 Skills: skills list|candidates|usage|evaluate PID --suite FILE

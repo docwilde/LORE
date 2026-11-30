@@ -57,6 +57,8 @@ for Rust and Python. [Release notes](https://github.com/docwilde/LORE/releases/t
   attempted calls and independent verification.
 - **Cross-machine sync.** Signed hub, peer, or offline transfer, with optional
   [skill usage counters](docs/skill-usage-sync.md); off by default.
+- **Project sharing pilot.** Publish reviewed beliefs, skill revisions, and
+  session summaries to a project-bound team account. [Team sharing](docs/team-sharing.md)
 - **Native startup hooks.** Claude Code, Codex, and Google Antigravity load
   workspace memory when a session starts.
 
