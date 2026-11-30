@@ -1,4 +1,4 @@
-# Team push and search pilot
+# Sharing project knowledge with a team
 
 LORE can publish reviewed project knowledge to a project-bound lore-hub account.
 Each client pulls that feed into a separate local SQLite and FTS5 index under
@@ -24,9 +24,34 @@ project key. Existing personal accounts keep their original scope.
 
 ## Review and publish
 
-Prepare a JSON file with the exact shareable text. Use new UUIDs for the team
-records. A belief's evidence refers to session summary UUIDs included in the
-same batch. A skill's name and body describe an exact revision.
+Use `lore team draft` to select stored records. Supply a title and summary
+for each session. Optionally include up to eight specific user or assistant
+messages using zero-based offsets from `lore session` without a grep filter.
+List active project belief UIDs and exact installed skill directory names.
+Each selected belief must cite at least one of the selected sessions in
+LORE's project evidence. The resulting draft carries fresh share IDs and
+omits local session IDs, paths, and evidence notes.
+
+```json
+{
+  "sessions": [{
+    "session_id": "indexed-session-id",
+    "title": "Smoke test",
+    "summary": "The smoke suite passed after the configuration fix.",
+    "messages": [2]
+  }],
+  "beliefs": ["stored-belief-uid"],
+  "skills": ["smoke-tests"]
+}
+```
+
+```sh
+lore team draft selection.json > share.json
+```
+
+You can also prepare a batch by hand with the exact shareable text and new
+UUIDs. A belief's evidence refers to session summary UUIDs included in that
+batch. A skill's name and body describe an exact revision.
 
 ```json
 {
@@ -64,8 +89,8 @@ Preview is local. Publish checks the hub account and project, shows the exact
 batch and destination, and asks for its digest in the terminal before sending
 the reviewed bytes. The client refuses extra metadata, missing evidence,
 recognizable home paths and text flagged by its secret scrubber. Review the
-text itself for sensitive material. This pilot reads only the chosen draft.
-It leaves personal beliefs, installed skills and transcripts in the local store.
+text itself for sensitive material. Draft generation reads the selected
+records locally and publishes only after a separate terminal review.
 
 ## Pull and search
 
@@ -76,12 +101,27 @@ lore team search "smoke suite"
 
 Pull processes one page atomically. Repeat while the result reports
 `"more": true`. Search identifies the team project and the publishing
-credential's machine label. Team skills are searchable records and stay
-inactive. Repeating a publish with the same IDs, content and publisher is
-idempotent. Use a new ID for a new revision while the pilot uses immutable
-records.
+credential's machine label. Repeating a publish with the same IDs, content
+and publisher is idempotent. Save and reuse the draft when retrying.
 
-The pilot covers a single project per team account, reviewed local drafts,
-and manual publish and pull. Retractions, publishing directly from stored
-beliefs or sessions, skill activation controls, and remote deployment
-acceptance are follow-on work.
+## Activate and withdraw records
+
+Pulled skill revisions are inactive initially. Find the UUID with `lore team
+search`, then review and activate the exact revision in the terminal. An
+active revision is available through `lore team skill read` in this team's
+project. Activation lives in the team index and requires no installation
+into a global skill directory.
+
+```sh
+lore team skill activate <skill-id>
+lore team skill read <skill-id>
+lore team skill deactivate <skill-id>
+lore team retract <record-id>
+```
+
+Retraction requires push scope and the original publishing machine. If a
+session summary is withdrawn, the hub also withdraws beliefs that cite it.
+After a subscriber pulls the retractions, the affected records disappear
+from search and any active skill revision is removed. Retractions apply to
+the feed and synced team indexes. Recipients may have saved copies elsewhere.
+Use a new UUID to publish a new revision.

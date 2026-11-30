@@ -16,6 +16,8 @@ const BATCH_BYTES: usize = 128 * 1024;
 const PAGE_RECORDS: usize = 24;
 const SEARCH_LIMIT: i64 = 20;
 
+mod draft;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Batch {
@@ -42,12 +44,18 @@ enum Record {
         name: String,
         body: String,
     },
+    Retraction {
+        id: String,
+    },
 }
 
 impl Record {
     fn id(&self) -> &str {
         match self {
-            Self::Session { id, .. } | Self::Belief { id, .. } | Self::Skill { id, .. } => id,
+            Self::Session { id, .. }
+            | Self::Belief { id, .. }
+            | Self::Skill { id, .. }
+            | Self::Retraction { id } => id,
         }
     }
 
@@ -56,6 +64,7 @@ impl Record {
             Self::Session { .. } => "session",
             Self::Belief { .. } => "belief",
             Self::Skill { .. } => "skill",
+            Self::Retraction { .. } => "retraction",
         }
     }
 
@@ -64,6 +73,7 @@ impl Record {
             Self::Session { title, summary, .. } => format!("{title}\n{summary}"),
             Self::Belief { claim, .. } => claim.clone(),
             Self::Skill { name, body, .. } => format!("{name}\n{body}"),
+            Self::Retraction { .. } => String::new(),
         }
     }
 
@@ -96,6 +106,7 @@ impl Record {
                 }
                 review_text(body, 8192)
             }
+            Self::Retraction { .. } => Ok(()),
         }
     }
 }
@@ -149,32 +160,37 @@ impl Batch {
     fn read(path: &Path, project_key: &str) -> Result<Self> {
         let bytes = files::read_regular(path, BATCH_BYTES)?;
         let batch: Self = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
-        if batch.version != 1
-            || batch.project_key != project_key
-            || batch.records.is_empty()
-            || batch.records.len() > PAGE_RECORDS
+        batch.validate(project_key)?;
+        Ok(batch)
+    }
+
+    fn validate(&self, project_key: &str) -> Result<()> {
+        if self.version != 1
+            || self.project_key != project_key
+            || self.records.is_empty()
+            || self.records.len() > PAGE_RECORDS
         {
             return Err(Error::InvalidRequest);
         }
         let mut ids = std::collections::BTreeSet::new();
         let mut sessions = std::collections::BTreeSet::new();
-        for record in &batch.records {
+        for record in &self.records {
             record.validate()?;
-            if !ids.insert(record.id()) {
+            if matches!(record, Record::Retraction { .. }) || !ids.insert(record.id()) {
                 return Err(Error::InvalidRequest);
             }
             if let Record::Session { id, .. } = record {
                 sessions.insert(id);
             }
         }
-        for record in &batch.records {
+        for record in &self.records {
             if let Record::Belief { evidence, .. } = record {
                 if !evidence.iter().all(|id| sessions.contains(id)) {
                     return Err(Error::Untrusted);
                 }
             }
         }
-        Ok(batch)
+        Ok(())
     }
 }
 
@@ -287,12 +303,18 @@ impl Destination {
         };
         let conn = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         conn.busy_timeout(cfg.timeout)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         if writable {
             conn.execute_batch(
                 "CREATE TABLE IF NOT EXISTS records(
                     seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
                     publisher TEXT NOT NULL, record TEXT NOT NULL);
-                 CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(text);",
+                 CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(text);
+                 CREATE TABLE IF NOT EXISTS feed_cursor(
+                     singleton INTEGER PRIMARY KEY CHECK(singleton=1), seq INTEGER NOT NULL);
+                 INSERT OR IGNORE INTO feed_cursor SELECT 1, COALESCE(MAX(seq),0) FROM records;
+                 CREATE TABLE IF NOT EXISTS active_skills(
+                     id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE);",
             )?;
         }
         Ok(conn)
@@ -310,6 +332,7 @@ fn response<T: DeserializeOwned>(
     match response.status().as_u16() {
         200 => {}
         401 | 403 => return Err(Error::Untrusted),
+        404 => return Err(Error::NoMatch),
         409 => return Err(Error::Changed),
         413 => return Err(Error::TooLarge),
         _ => return Err(Error::Unavailable),
@@ -325,36 +348,40 @@ fn response<T: DeserializeOwned>(
 }
 
 fn preview(destination: &Destination, batch: &Batch) -> Result<Value> {
-    let approved = json!({ "destination": destination, "batch": batch });
-    Ok(json!({
-        "sha256": digest(&encode(&approved)?),
-        "destination": destination,
-        "batch": batch,
-    }))
+    review(json!({ "destination": destination, "batch": batch }))
 }
 
-fn publish(destination: &Destination, batch: &Batch) -> Result<Value> {
+fn review(mut details: Value) -> Result<Value> {
+    details["sha256"] = json!(digest(&encode(&details)?));
+    Ok(details)
+}
+
+fn confirm(review: &Value, action: &str) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(Error::Untrusted);
     }
-    let (client, token) = destination.connect()?;
-    let review = preview(destination, batch)?;
     let digest = review["sha256"].as_str().ok_or(Error::Unavailable)?;
     eprintln!(
         "{}",
-        serde_json::to_string_pretty(&review).map_err(|_| Error::Unavailable)?
+        serde_json::to_string_pretty(review).map_err(|_| Error::Unavailable)?
     );
-    eprint!("Type the SHA-256 above to publish these records: ");
+    eprint!("Type the SHA-256 above to {action}: ");
     io::stderr().flush()?;
     let mut answer = String::new();
     io::stdin().lock().take(100).read_line(&mut answer)?;
     if answer.trim() != digest {
         return Err(Error::Untrusted);
     }
+    Ok(())
+}
+
+fn publish(destination: &Destination, batch: &Batch) -> Result<Value> {
     let bytes = encode(batch)?;
     if bytes.len() > BATCH_BYTES {
         return Err(Error::TooLarge);
     }
+    confirm(&preview(destination, batch)?, "publish these records")?;
+    let (client, token) = destination.connect()?;
     response(
         client
             .post(destination.endpoint("v1/team/records"))
@@ -362,6 +389,24 @@ fn publish(destination: &Destination, batch: &Batch) -> Result<Value> {
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(bytes)
+            .send(),
+    )
+}
+
+fn retract(destination: &Destination, id: &str) -> Result<Value> {
+    if !valid_id(id) {
+        return Err(Error::InvalidRequest);
+    }
+    confirm(
+        &review(json!({"action":"retract", "destination":destination, "record_id":id}))?,
+        "retract this record and any beliefs that cite it",
+    )?;
+    let (client, token) = destination.connect()?;
+    response(
+        client
+            .delete(destination.endpoint(&format!("v1/team/records/{id}")))
+            .query(&[("project_key", &destination.project_key)])
+            .bearer_auth(token)
             .send(),
     )
 }
@@ -386,7 +431,7 @@ fn pull(destination: &Destination) -> Result<Value> {
     let (client, token) = destination.connect()?;
     let mut conn = destination.index(true)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let since: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0) FROM records", [], |row| {
+    let since: i64 = tx.query_row("SELECT seq FROM feed_cursor WHERE singleton=1", [], |row| {
         row.get(0)
     })?;
     let page: Page = response(
@@ -404,6 +449,7 @@ fn pull(destination: &Destination) -> Result<Value> {
     }
 
     let mut cursor = since;
+    let (mut imported, mut retracted) = (0, 0);
     for row in &page.records {
         if row.seq <= cursor
             || row.publisher_machine.is_empty()
@@ -413,12 +459,30 @@ fn pull(destination: &Destination) -> Result<Value> {
             return Err(Error::InvalidRequest);
         }
         row.record.validate()?;
+        cursor = row.seq;
+        if let Record::Retraction { id } = &row.record {
+            let publisher: Option<String> = tx
+                .query_row("SELECT publisher FROM records WHERE id=?", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if publisher.is_some_and(|publisher| publisher != row.publisher_machine) {
+                return Err(Error::Untrusted);
+            }
+            tx.execute(
+                "DELETE FROM records_fts WHERE rowid=(SELECT seq FROM records WHERE id=?)",
+                [id],
+            )?;
+            tx.execute("DELETE FROM records WHERE id=?", [id])?;
+            retracted += 1;
+            continue;
+        }
         if let Record::Belief { evidence, .. } = &row.record {
             for citation in evidence {
                 let exists = tx
                     .query_row(
-                        "SELECT 1 FROM records WHERE id=? AND kind='session'",
-                        [citation],
+                        "SELECT 1 FROM records WHERE id=? AND kind='session' AND publisher=?",
+                        params![citation, row.publisher_machine],
                         |_| Ok(()),
                     )
                     .optional()?
@@ -443,7 +507,7 @@ fn pull(destination: &Destination) -> Result<Value> {
             "INSERT INTO records_fts (rowid,text) VALUES (?,?)",
             params![row.seq, row.record.searchable_text()],
         )?;
-        cursor = row.seq;
+        imported += 1;
     }
     if page
         .next
@@ -451,8 +515,11 @@ fn pull(destination: &Destination) -> Result<Value> {
     {
         return Err(Error::InvalidRequest);
     }
+    tx.execute("UPDATE feed_cursor SET seq=? WHERE singleton=1", [cursor])?;
     tx.commit()?;
-    Ok(json!({"imported":page.records.len(),"cursor":cursor,"more":page.next.is_some()}))
+    Ok(
+        json!({"imported":imported,"retracted":retracted,"cursor":cursor,"more":page.next.is_some()}),
+    )
 }
 
 fn search(destination: &Destination, query: &str) -> Result<Value> {
@@ -477,6 +544,61 @@ fn search(destination: &Destination, query: &str) -> Result<Value> {
     Ok(json!({"destination":destination,"results":results}))
 }
 
+fn skill_record(conn: &Connection, id: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT record FROM records WHERE id=? AND kind='skill'",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or(Error::NoMatch)
+}
+
+fn activate_skill(destination: &Destination, id: &str) -> Result<Value> {
+    let raw = skill_record(&destination.index(false)?, id)?;
+    let record: Record = serde_json::from_str(&raw).map_err(|_| Error::InvalidRequest)?;
+    record.validate()?;
+    confirm(
+        &review(json!({"action":"activate skill", "destination":destination, "record":record}))?,
+        "activate this skill revision for this project",
+    )?;
+    let mut conn = destination.index(true)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if skill_record(&tx, id)? != raw {
+        return Err(Error::Changed);
+    }
+    tx.execute("INSERT OR IGNORE INTO active_skills VALUES (?)", [id])?;
+    tx.commit()?;
+    Ok(json!({"id":id, "active":true}))
+}
+
+fn skill(destination: &Destination, command: &str, id: &str) -> Result<Value> {
+    if !valid_id(id) {
+        return Err(Error::InvalidRequest);
+    }
+    match command {
+        "activate" => activate_skill(destination, id),
+        "deactivate" => {
+            let conn = destination.index(true)?;
+            let removed = conn.execute("DELETE FROM active_skills WHERE id=?", [id])?;
+            Ok(json!({"id":id,"active":false,"changed":removed != 0}))
+        }
+        "read" => {
+            let conn = destination.index(false)?;
+            let raw: String = conn
+                .query_row(
+                    "SELECT record FROM records JOIN active_skills USING(id) WHERE id=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(Error::NoMatch)?;
+            serde_json::from_str(&raw).map_err(|_| Error::InvalidRequest)
+        }
+        _ => Err(Error::InvalidRequest),
+    }
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let destination = Destination::from_env()?;
     let result = match args {
@@ -491,6 +613,9 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         [command] if command == "pull" => pull(&destination),
         [command, query] if command == "search" => search(&destination, query),
+        [command, path] if command == "draft" => draft::build(&destination, Path::new(path)),
+        [command, id] if command == "retract" => retract(&destination, id),
+        [group, command, id] if group == "skill" => skill(&destination, command, id),
         _ => Err(Error::InvalidRequest),
     }?;
     println!(
