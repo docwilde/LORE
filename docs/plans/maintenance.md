@@ -22,10 +22,10 @@ work remains listed below.
   retained-source inspection, isolated replay, portable-state digests, repeat
   delivery and fresh-stream cursor checks.
 - [Private hub verifier](../private-hub-test.md): isolated synthetic stores,
-  source/version checks and owned-resource cleanup. Functional convergence of
-  four signed facts passed over LAN SSH, with cleanup verified afterward.
-  The [sanitized receipt](../../scripts/verify-private-hub-report.json) records
-  that result separately from the remaining strict Tailnet-only gate.
+  source/version checks and owned-resource cleanup. On December 1 two clients
+  converged on four signed facts using pinned Tailnet control and a temporary
+  SSH forward. Cleanup passed, and the direct HTTP probe remained unreachable.
+  [Sanitized receipt](../../scripts/verify-private-hub-report.json)
 
 ## Outstanding acceptance gates
 
@@ -38,12 +38,6 @@ work remains listed below.
   tool profile passes its probes, but live Codex coding attempts have failed.
   Claude's training-task adapter smoke passes. These results do not establish
   skill improvement or generalization.
-- **Strict Tailnet-only hub acceptance remains open.** Functional convergence
-  passed over LAN SSH; control and tunneling over Tailnet have no passing
-  receipt. The later pinned Tailnet SSH check timed out, so it did not freshly
-  reconfirm remote cleanup. Cleanup was verified after the completed run, and
-  the follow-up did not recreate the disposable stack. Existing databases are
-  excluded; a permanent Hetzner service is outside scope.
 - **Codex hook migration requires UI trust.** Published LORE 0.62.29 is installed
   for Claude and Codex. Keep the working custom Codex hooks until the packaged
   hooks are discovered, enabled and trusted after restart; then remove only the

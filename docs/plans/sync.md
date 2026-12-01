@@ -8,15 +8,11 @@ backup/restore tools and runbook. DOXA uses the native LORE integration and
 pins v0.62.29. The dated PR sequence below records implementation scope rather
 than an outstanding branch stack.
 
-The deployment scope is a disposable private Tailscale test on
-`docwilde-workstation`; a permanent Hetzner deployment is outside this work.
-Functional convergence of four signed user-memory facts completed over LAN
-SSH, with owned-resource cleanup verified afterward. This does not satisfy
-the strict Tailnet-only control and tunnel gate: the later pinned Tailnet SSH
-check timed out, and no successful strict rerun or fresh remote cleanup check
-is established. The follow-up did not recreate the disposable stack. A
-[sanitized receipt](../../scripts/verify-private-hub-report.json) preserves
-the completed result and this remaining gap.
+The December 1 disposable private hub test passed using pinned Tailnet SSH
+between two devices and a temporary SSH forward. The two native clients
+verified and converged on four signed user-memory facts. The cleanup check
+passed. The direct HTTP probe was unreachable, and the validation covers the
+disposable deployment. [Sanitized receipt](../../scripts/verify-private-hub-report.json)
 See [the private hub test](../private-hub-test.md) and
 [maintenance work](maintenance.md) for current validation and remaining gates.
 The ten design decisions at the end are accepted with the documented
