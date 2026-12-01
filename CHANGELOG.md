@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.62.37 — 2026-12-01
+
+**Reviewed team sharing**
+
+- Draft shares from selected sessions, project beliefs, and skills with `lore team draft`.
+- Review the exact draft before publishing, then pull and search the project's team feed.
+- Activate exact skill revisions locally and apply publisher retractions from lore-hub 0.4.0.
+
+**Private hub validation**
+
+- Verify four signed facts across two clients over a Tailnet SSH forward, including
+  repeat sync, stored cursors, and disposable deployment cleanup.
+
 ## 0.62.36 — 2026-11-26
 
 **Standalone Antigravity**

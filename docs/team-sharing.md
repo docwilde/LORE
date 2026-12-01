@@ -6,8 +6,8 @@ Each client pulls that feed into a separate local SQLite and FTS5 index under
 
 ## Configure a disposable team
 
-Create a separate account on a hub with team support. Mint a distinct credential
-for each participant. A publisher needs `push`. A reader needs `pull`.
+Create a separate team account on lore-hub 0.4.0 or later. Mint a distinct
+credential for each participant. A publisher needs `push`. A reader needs `pull`.
 
 ```sh
 lore-hub token new --account widget-team --team-project github.com/example/widget \
