@@ -1,19 +1,16 @@
 # Disposable private hub convergence check
 
-Functional convergence completed over LAN SSH on 2026-11-15 UTC: four signed
-synthetic user-memory facts converged exactly, and owned-resource cleanup was
-verified afterward. Strict Tailnet-only acceptance remains open. The later
-pinned Tailnet control path timed out; no successful strict rerun or fresh
-remote cleanup verification is established. The follow-up did not recreate
-the disposable stack. See the [sanitized evidence summary](../scripts/verify-private-hub-report.json).
+Strict Tailnet control and tunneling passed on 2026-12-01 UTC between two
+devices. Two native clients converged on four signed synthetic user-memory
+facts through the temporary SSH forward. The direct HTTP probe could not
+reach the published port. Cleanup of the disposable deployment and SSH
+forward was verified. See the [sanitized evidence summary](../scripts/verify-private-hub-report.json).
 
 `scripts/verify-private-hub.py` checks an already running, disposable Docker
 Compose hub using the installed native `lore-rs` binary and Python's standard
-library. Its frozen route guard now pins control and tunnel SSH to the literal
-Tailnet IP from the API URL and requires matching remote connection proof.
-That hardening followed the recorded LAN run; the earlier passing receipt
-does not validate the current strict route. The verifier does not build the
-client, invoke a provider, use real LORE state, or change client configuration.
+library. Its route guard pins control and tunnel SSH to the literal Tailnet
+IP from the API URL and requires matching remote connection proof. The
+verifier uses the supplied native client and dedicated synthetic LORE stores.
 
 The verifier checks four signed synthetic user-memory additions across two
 isolated `LORE_ROOT`s: A writes and pushes two facts, B bootstraps and writes two
@@ -103,9 +100,7 @@ Omit `--ssh-tunnel` to require direct Tailnet HTTP as well. With `--ssh-tunnel`,
 the verifier records the direct HTTP result and opens a temporary SSH forward
 bound only to local loopback, using the same pinned Tailnet SSH options.
 Native clients then reach the API through that forward, which is stopped at
-exit. The historical passing run used LAN SSH; direct Tailnet HTTP and the
-later pinned Tailnet SSH control path timed out. No routing or firewall rules
-were changed, and the strict guard was not relaxed to turn that gap into a pass.
+exit. The December 1 run passed in this mode.
 
 ## Evidence and cleanup
 
@@ -134,7 +129,28 @@ directory. A passing report is evidence for this synthetic scenario and exact
 client/server versions, not a permanent deployment or a production recovery
 claim.
 
-## Recorded maintenance result
+## December 1 Tailnet result
+
+The workstation connected to a second device using pinned Tailnet SSH. The
+server reported distinct Tailnet addresses for the client and server, and its
+SSH address matched the hub's published address. The verifier checked 54 staged
+files and 13 installed package files against hub commit
+`9e8890d9ffae2b218489c1c88f7c3362395d2780` (version 0.3.0). The native client
+was version 0.62.36.
+
+All 18 native commands exited zero with empty stderr through the temporary
+forward. Health returned 200, and unauthenticated GET and POST returned 401.
+Each client independently verified all four signed operations. The two
+`USER.md` files were byte-identical. Both clients' repeat pushes and pulls
+preserved the ledgers, file contents, and banked cursors. Forced replay
+returned two duplicates per client.
+
+The verifier removed the containers, volume, networks, client fixtures, and
+SSH forward. A separate cleanup check removed the temporary source directory,
+test image, and sentinel container, and verified that the published port
+was closed. The direct HTTP probe had already failed before this cleanup.
+
+## November 15 LAN result
 
 The completed 2026-11-15 UTC functional run passed using installed
 `lore-rs 0.62.29` and hub source
@@ -176,7 +192,5 @@ constitute a fresh verification of the strict verifier or remote state.
 
 The later status check at 2026-11-15 05:28:50 UTC found no matching local SSH
 forwards. Pinned Tailnet SSH exited 255 after timing out, so fresh remote
-confirmation was unavailable. The last verified remote cleanup remains the
-completed functional run's receipt; the follow-up did not recreate the stack.
-Functional convergence and cleanup verified then are completed results.
-Acceptance with both control and tunnel over Tailnet remains pending.
+confirmation was unavailable during that follow-up. The December 1 run
+provides a separate strict Tailnet receipt and cleanup verification.

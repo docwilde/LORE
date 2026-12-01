@@ -39,6 +39,7 @@ fn main() {
         [group, command, options @ ..] if group == "codegraph" && command == "store" => {
             codegraph_store(options)
         }
+        [command, options @ ..] if command == "team" => lore_core::team::run(options),
         _ => lore_core::standalone::run(&args),
     };
     if let Err(error) = outcome {

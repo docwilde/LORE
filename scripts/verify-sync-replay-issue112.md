@@ -106,11 +106,33 @@ records. No digest fields were dropped to make the result pass.
 | evidence | 2,181 / 2,181 | 35 source-only and 35 destination-only rows; divergent fields are `project_key` and `note` |
 | messages | 11,481 / 11,477 | Four source-only rows; zero destination-only rows |
 
-Distinct message counts are 11,322 / 11,318, so duplicate multiplicity alone
-does not explain the four-row difference. The hashes locate differences but do
-not establish their cause. Matching portable counts and digests were recorded
-for 210 edges, 89 edge assertions, two outcomes, 294 sessions and zero
-dream-reviewed pairs.
+Distinct message counts are 11,322 / 11,318. Matching portable counts and
+digests were recorded for 210 edges, 89 edge assertions, two outcomes, 294
+sessions and zero dream-reviewed pairs.
+
+## November 30 follow-up
+
+The native verifier repeated the authenticated transport replay on the same
+backup using v0.62.36. Every receipt section except the engine version matched
+the v0.62.30 run. The fresh receipt SHA-256 is
+`b859631d119cdd1a6230b755300be99a589051506490344b7a4f94d0bf1b36a4`.
+
+An independent read-only comparison reconstructed the evidence and message
+projections from the signed rows and reproduced both the source and receiver
+digests in the receipt. It also reproduced the UID-anchored belief `writer`
+digests. The discrepancies come from the following differences between the
+October backup's SQLite tables and its signed history.
+
+| Component | What the signed history explains |
+| --- | --- |
+| Belief writers | Joining insert operations to beliefs by UID found 1,976 signed `writer` values that differ from the corresponding SQLite values. The receiver reproduced the signed values. |
+| Belief evidence | Applying the signed inserts and reinforcements, and moving evidence on supersede, reproduced the receiver's exact 2,181-row digest. Among the 35 divergent rows, 34 had a null signed project key and a populated project key in SQLite. One had a different note. |
+| Session messages | The four source-only messages appear in earlier signed snapshots of two sessions. Each session has a later authenticated full replacement that omits those rows. Selecting the latest signed snapshot per session reproduced the exact receiver digest. |
+
+The signed history and the SQLite snapshot therefore describe different
+historical states. A recovery that selects an authoritative state needs
+independent source evidence for that choice. The verifier kept the original
+operations and its exact parity gate.
 
 The retained provenance records **14 passing tests**. Controls establish that
 a banked cursor cannot waive unresolved dependencies or semantic differences,
@@ -135,11 +157,9 @@ quarantine rule preserves that uncertainty; no identity is inferred from text.
 
 ## Evidence still required
 
-1. Resolve or explain the belief `writer`, evidence `project_key`/`note`, and
-   four-message distinct-row discrepancies using bounded, scrubbed evidence. Do not
-   weaken parity gates, infer missing identities or re-author history to make
-   the report pass. Authentication, durable settlement and cursor banking passed
-   on the host.
+1. Establish the authoritative source state for the writer, evidence and
+   message discrepancies explained above. Authentication, durable settlement
+   and cursor banking passed on the host. Exact parity remains open.
 2. The exact September 30/changelog source snapshot and original private replay
    report remain unlocated. The later 4,717-operation backup cannot be relabeled
    as the 4,568-operation changelog run (4,555 settled plus 13 quarantined).

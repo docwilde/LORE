@@ -33,8 +33,8 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.36 adds standalone Antigravity memory hooks and AST codegraph queries
-for Rust and Python. [Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.36)
+LORE 0.62.37 adds reviewed sharing of project knowledge through lore-hub.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.37)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.
@@ -42,6 +42,8 @@ for Rust and Python. [Release notes](https://github.com/docwilde/LORE/releases/t
   demand, or enable experimental, bounded graph context.
 - **Session search.** SQLite FTS5 searches indexed Claude Code, Codex,
   Antigravity, and DOXA transcripts locally.
+- **Team sharing.** Publish selected session summaries, project beliefs, and
+  exact skill revisions to a team account. [Team sharing guide](docs/team-sharing.md)
 - **File maps.** A short `path — purpose` guide to important project files.
 - **AST codegraph.** Inspect Rust and Python definitions, imports, call sites,
   and module layout in the current Git worktree. [Codegraph commands](docs/manual.md#ast-codegraph)
@@ -57,6 +59,8 @@ for Rust and Python. [Release notes](https://github.com/docwilde/LORE/releases/t
   attempted calls and independent verification.
 - **Cross-machine sync.** Signed hub, peer, or offline transfer, with optional
   [skill usage counters](docs/skill-usage-sync.md); off by default.
+- **Project sharing pilot.** Publish reviewed beliefs, skill revisions, and
+  session summaries to a project-bound team account. [Team sharing](docs/team-sharing.md)
 - **Native startup hooks.** Claude Code, Codex, and Google Antigravity load
   workspace memory when a session starts.
 
