@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.62.39 — 2026-12-12
+
+**macOS review supervisor**
+
+- Run `review`, `backfill`, `dream`, `graph derive` and `sync pull|push|bootstrap` on macOS, where
+  **`supervisor::run`** refused them with `unavailable_operation`.
+- End a worker's process group when its parent exits. macOS has no subreaper, so a provider
+  process that leaves the group survives cleanup. Linux behavior is unchanged.
+- Run the full Rust suite and the native launcher test in macOS CI.
+
+**oh-my-pi memory**
+
+- Add the **`omp/lore.ts`** extension: it injects the shared user and project snapshot with the
+  first prompt and again after clear and compaction. The README has the setup steps.
+- Accept `--engine omp` in `lore-rs hook` for `session-start` and `prompt` only. LORE does not
+  index or review oh-my-pi transcripts or record their tool evidence.
+
 ## 0.62.38 — 2026-12-12
 
 **Tool-call index**
