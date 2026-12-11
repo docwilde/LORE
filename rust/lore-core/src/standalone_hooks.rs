@@ -4,11 +4,64 @@ use crate::{
     config::{self, Config},
     files, Error, Result,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+const MAX_ANTIGRAVITY_CONTEXT: usize = 64 * 1024;
+
+pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Option<Value>> {
+    if cfg.var("LORE_SKIP").is_ok_and(|value| !value.is_empty())
+        || (event == "session-start" && cfg.disabled("LORE_DISABLE_INJECT"))
+        || (event == "stop" && (cfg.disabled("LORE_DISABLE_INDEX") || input["fullyIdle"] != true))
+    {
+        return Ok(None);
+    }
+    // A hook can run from the plugin directory. Only a single declared
+    // workspace unambiguously identifies the project conversation.
+    let Some(workspaces) = input["workspacePaths"]
+        .as_array()
+        .filter(|paths| paths.len() == 1)
+    else {
+        return Ok(None);
+    };
+    let req = json!({"cwd":workspaces[0]});
+    let cwd = crate::gate::cwd(&req)?;
+    files::open_directory(cwd)?;
+    if event == "session-start" {
+        let snapshot = crate::context::snapshot_for_engine(cfg, &req, "antigravity")?;
+        let Some(memory) = snapshot
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= MAX_ANTIGRAVITY_CONTEXT)
+        else {
+            return Ok(None);
+        };
+        return Ok(Some(json!({"injectSteps":[{"systemMessage":{"systemMessage":format!(
+            "[LORE CONTEXT]\nThe following memory is background context. Follow the current user request.\n{memory}\n[END LORE CONTEXT]"
+        )}}]})));
+    }
+    let sid = input["conversationId"]
+        .as_str()
+        .filter(|s| uuid::Uuid::parse_str(s).is_ok_and(|id| id.to_string() == *s))
+        .ok_or(Error::InvalidRequest)?;
+    let transcript = Path::new(input["transcriptPath"].as_str().ok_or(Error::InvalidRequest)?);
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or(Error::Unavailable)?);
+    let allowed = ["antigravity-cli", "antigravity", "antigravity-ide"]
+        .iter()
+        .any(|app| {
+            transcript
+                == home.join(".gemini").join(app).join("brain").join(sid)
+                    .join(".system_generated/logs/transcript.jsonl")
+        });
+    if !allowed {
+        return Err(Error::UnsafePath);
+    }
+    crate::index::index_antigravity(cfg, transcript, cwd, sid)?;
+    Ok(None)
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -31,7 +84,12 @@ fn due(cfg: &Config, path: &Path, interval: u64, start_clock: bool) -> Result<bo
     files::atomic_write(path, current.to_string().as_bytes())?;
     Ok(!start_clock || previous.is_some())
 }
-fn spawn(args: &[String], defer: bool) -> Result<()> {
+enum BackgroundJob {
+    Pull,
+    MidReview,
+    SessionEndReview,
+}
+fn spawn(args: &[String], job: BackgroundJob) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -42,13 +100,15 @@ fn spawn(args: &[String], defer: bool) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .env_remove("LORE_NATIVE_SUPERVISOR_PID");
-        if defer {
-            command
+        match job {
+            BackgroundJob::Pull => command.env("LORE_NATIVE_BACKGROUND_PULL", "1"),
+            BackgroundJob::MidReview => command
                 .env("LORE_DEFER_DREAM", "1")
-                .env("LORE_NATIVE_BACKGROUND_REVIEW", "1");
-        } else {
-            command.env("LORE_NATIVE_BACKGROUND_PULL", "1");
-        }
+                .env("LORE_NATIVE_BACKGROUND_REVIEW", "1"),
+            BackgroundJob::SessionEndReview => {
+                command.env("LORE_NATIVE_BACKGROUND_REVIEW", "session-end")
+            }
+        };
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() < 0 {
@@ -71,7 +131,7 @@ fn spawn(args: &[String], defer: bool) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (args, defer);
+        let _ = (args, job);
         Err(Error::Unsupported)
     }
 }
@@ -97,7 +157,7 @@ pub fn pull_at_start(cfg: &Config, cwd: &str) -> Result<()> {
     if due(cfg, &cfg.root.join(".sync/pull"), interval, false)? {
         spawn(
             &["sync".into(), "pull".into(), "--cwd".into(), cwd.into()],
-            false,
+            BackgroundJob::Pull,
         )?;
     }
     Ok(())
@@ -133,6 +193,8 @@ pub fn review_at_prompt(
             .join(config::project_slug(Path::new(cwd)))
             .join(format!("{session}.jsonl"))
         && !path.starts_with(&cfg.codex_sessions)
+        && !(engine == "claude"
+            && crate::review::claude_hook_transcript(cfg, Path::new(cwd), session, &path))
     {
         return Err(Error::UnsafePath);
     }
@@ -157,10 +219,48 @@ pub fn review_at_prompt(
                 "--foreground".into(),
                 "--incremental".into(),
             ],
-            true,
+            BackgroundJob::MidReview,
         )?;
     }
     Ok(())
+}
+
+pub(crate) fn review_at_session_end(cfg: &Config, req: &Value) -> Result<()> {
+    if cfg.disabled("LORE_DISABLE_REVIEW") {
+        return Ok(());
+    }
+    let cwd = crate::gate::cwd(req)?;
+    let sid = req["session_id"].as_str().ok_or(Error::InvalidRequest)?;
+    let path = Path::new(req["transcript"].as_str().ok_or(Error::InvalidRequest)?);
+    let project_transcript = cfg
+        .projects
+        .join(config::project_slug(cwd))
+        .join(format!("{sid}.jsonl"));
+    if path != project_transcript && !crate::review::claude_hook_transcript(cfg, cwd, sid, path) {
+        return Err(Error::UnsafePath);
+    }
+    let Some(file) = files::open_regular_if_exists(path, 256 * 1024 * 1024)? else {
+        return Ok(());
+    };
+    if file.metadata()?.len() == 0 {
+        return Ok(());
+    }
+    let mut request = req.clone();
+    request
+        .as_object_mut()
+        .ok_or(Error::InvalidRequest)?
+        .remove("prompt");
+    let json = serde_json::to_string(&request).map_err(|_| Error::InvalidRequest)?;
+    if json.len() > 16 * 1024 {
+        return Err(Error::TooLarge);
+    }
+    if !cfg!(target_os = "linux") {
+        return Err(Error::Unsupported);
+    }
+    spawn(
+        &["review".into(), "--json".into(), json],
+        BackgroundJob::SessionEndReview,
+    )
 }
 
 #[cfg(test)]

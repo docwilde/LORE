@@ -21,9 +21,13 @@ Memory: memory show|entries|usage|review|add|replace|remove|move
 Beliefs: belief list|search|show|review|add|retract|edges|dedup-report
          evidence consult ask outcome stats audit crosscheck dream
 Graph: graph stats|neighbours|path|communities|components|degree|context|html|backfill|derive|edge
-Codegraph: codegraph store --cwd WORKTREE --input FILE --expected-sha256 HASH --expected-revision N
+Codegraph: codegraph file|imports|calls|modules PATH [--cwd WORKTREE]
+           codegraph symbol NAME [--cwd WORKTREE]
+           codegraph store --cwd WORKTREE --input FILE --expected-sha256 HASH --expected-revision N
            codegraph cleanup-plan|cleanup-apply --json REVIEWED_PLAN
 Sessions: search session index history recent|prefix|metadata
+Team: team draft FILE | team preview FILE | team publish FILE | team retract ID
+      team pull | team search QUERY | team skill activate|deactivate|read ID
 Review: review backfill pending list|page|show approve reject
         pending page [--cursor CURSOR] [--limit 1..50]
 Skills: skills list|candidates|usage|evaluate PID --suite FILE
@@ -171,6 +175,7 @@ fn parse(args: &[String]) -> Result<(Value, Vec<String>)> {
                         | "asserted"
                         | "mermaid"
                         | "no_open"
+                        | "actions"
                 ) {
                     json!(true)
                 } else {
@@ -251,11 +256,11 @@ fn validate_flags(group: &str, sub: &str, req: &Value) -> Result<()> {
         ("graph", "context") => "prompt cap hops",
         ("graph", "edge") => "src dst rel source session_id note",
         ("graph",_) => "belief belief_id src dst hops max_hops rel history limit out mermaid no_open max_nodes max_clusters",
-        ("search",_) => "query all limit",
-        ("session",_) => "session_id grep context limit trunc offset",
+        ("search",_) => "query all limit actions",
+        ("session",_) => "session_id grep context limit trunc offset actions call",
         ("index",_) => "force live",
         ("history",_) => "limit offset prefix session_id",
-        ("review",_) => "transcript latest foreground dry_run workers full incremental engine session_id model",
+        ("review",_) => "transcript latest foreground dry_run workers full incremental engine session_id model expected_source provider_thread",
         ("backfill",_) => "project list jobs force dry_run",
         ("pending",_) => "pid all cluster limit cursor",
         ("approve"|"reject",_) => "pid expected",
@@ -406,6 +411,31 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         ("trace", "retention-plan") => crate::retention::plan(&cfg, &req)?,
         ("trace", "retention-apply") => crate::retention::apply(&cfg, &req, &auth)?,
+        ("codegraph", kind @ ("file" | "symbol" | "imports" | "calls" | "modules")) => {
+            let [value] = p.as_slice() else {
+                return Err(Error::InvalidRequest);
+            };
+            use doxa_codegraph::Query;
+            let query = match kind {
+                "file" => Query::File(value.clone()),
+                "symbol" => Query::Symbol(value.clone()),
+                "imports" => Query::Imports(value.clone()),
+                "calls" => Query::Calls(value.clone()),
+                _ => Query::Modules(value.clone()),
+            };
+            let answer = doxa_codegraph::query(crate::gate::cwd(&req)?, query).map_err(|message| {
+                if let Ok(message) = crate::scrub::scrub(&message) {
+                    eprintln!("lore-rs: codegraph: {message}");
+                }
+                Error::Unavailable
+            })?;
+            let value = serde_json::to_value(answer).map_err(|_| Error::Unavailable)?;
+            crate::scrub::scrub_json_with_digests(&value, &[
+                "sha256", "source_sha256", "requested_source_sha256", "scan_input_sha256",
+                "python_scan_input_sha256", "target_sha256", "conditional_candidate_sha256",
+                "structural_candidate_sha256",
+            ])?
+        }
         ("codegraph", "cleanup-plan") => crate::codegraph_snapshot::cleanup_plan(&cfg, &req)?,
         ("codegraph", "cleanup-apply") => crate::codegraph_snapshot::cleanup_apply(&cfg, &req, &auth)?,
         ("trace", "capture") => crate::diagnostics::capture(&cfg, &req)?,
@@ -564,11 +594,20 @@ pub fn run(args: &[String]) -> Result<()> {
         ("graph", "edge") => crate::graph::edge_insert(&cfg, &req, &auth)?,
         ("search", _) => {
             pos(&mut req, "query", &p, true)?;
-            crate::standalone_ops::search(&cfg, &req)?
+            if req["actions"] == true {
+                crate::tool_actions::search(&cfg, &req)?
+            } else {
+                crate::standalone_ops::search(&cfg, &req)?
+            }
         }
         ("session", _) => {
             pos(&mut req, "session_id", &p, false)?;
-            crate::standalone_ops::session(&cfg, &req)?
+            match (req["actions"] == true, req.get("call").is_some()) {
+                (true, true) => return Err(Error::InvalidRequest),
+                (true, false) => crate::tool_actions::session_actions(&cfg, &req)?,
+                (false, true) => crate::tool_actions::call(&cfg, &req)?,
+                (false, false) => crate::standalone_ops::session(&cfg, &req)?,
+            }
         }
         ("index", _) => {
             if let Some(path) = req["live"].as_str() {
@@ -649,7 +688,7 @@ pub fn run(args: &[String]) -> Result<()> {
         ("dream", _) => dream(&cfg, &req)?,
         ("status", _) => status(&cfg, &req)?,
         ("stats", _) => crate::standalone_ops::calibration(&cfg)?,
-        ("audit", _) => crate::standalone_ops::audit(&cfg, &req, &auth)?,
+        ("audit", _) => crate::standalone_ops::audit(&cfg, &req)?,
         ("crosscheck", _) => crate::standalone_ops::duplicates(&cfg, &req, true)?,
         ("belief", "dedup-report") => crate::standalone_ops::duplicates(&cfg, &req, false)?,
         ("graph", "derive") => {
@@ -1250,15 +1289,13 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
     }
     let engine = options["engine"]
         .as_str()
-        .filter(|s| matches!(*s, "claude" | "codex"))
+        .filter(|s| matches!(*s, "claude" | "codex" | "antigravity"))
         .ok_or(Error::InvalidRequest)?;
     let event = options["event"]
         .as_str()
-        .filter(|s| {
-            matches!(
-                *s,
-                "session-start" | "prompt" | "pre-compact" | "session-end"
-            )
+        .filter(|s| match engine {
+            "antigravity" => matches!(*s, "session-start" | "stop"),
+            _ => matches!(*s, "session-start" | "prompt" | "pre-compact" | "session-end"),
         })
         .ok_or(Error::InvalidRequest)?;
     let mut raw = Vec::new();
@@ -1272,6 +1309,21 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
     let input: Value = serde_json::from_slice(&raw).map_err(|_| Error::InvalidRequest)?;
     if !input.is_object() {
         return Err(Error::InvalidRequest);
+    }
+    if engine == "antigravity" {
+        let noop = if event == "stop" {
+            json!({"decision":"stop"})
+        } else {
+            json!({})
+        };
+        return output(match crate::standalone_hooks::antigravity(cfg, event, &input) {
+            Ok(Some(response)) => response,
+            Ok(None) => noop,
+            Err(error) => {
+                eprintln!("lore-rs: Antigravity {event}: {}", error.code());
+                noop
+            }
+        });
     }
     if cfg.var("LORE_SKIP").is_ok_and(|s| !s.is_empty()) {
         return Ok(());
@@ -1372,6 +1424,9 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
             }
             req["engine"] = json!(engine);
             req["incremental"] = json!(true);
+            if event == "session-end" && engine == "claude" {
+                return crate::standalone_hooks::review_at_session_end(cfg, &req);
+            }
             own_process_group()?;
             crate::standalone_ops::review(cfg, &req).map(|_| ())
         }

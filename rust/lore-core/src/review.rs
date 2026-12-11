@@ -295,11 +295,15 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
                         } else {
                             crop(&detail, 160)
                         };
+                        let reference = crate::tool_actions::digest_ref(name, &payload["call_id"]);
                         let name = gate::one_line(&crate::scrub::scrub(name)?);
                         rows.push(Message {
                             ts,
                             role: "tool".into(),
-                            content: format!("{name}: {}", crop(&gate::one_line(&detail), 280)),
+                            content: format!(
+                                "{name}: {}{reference}",
+                                crop(&gate::one_line(&detail), 280)
+                            ),
                         });
                     }
                     Some(
@@ -383,11 +387,12 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
                             ),
                         };
                         let detail = crop(&gate::one_line(&crate::scrub::scrub(&detail)?), 280);
+                        let reference = crate::tool_actions::digest_ref(name, &block["id"]);
                         let name = gate::one_line(&crate::scrub::scrub(name)?);
                         rows.push(Message {
                             ts: ts.clone(),
                             role: "tool".into(),
-                            content: format!("{name}: {detail}"),
+                            content: format!("{name}: {detail}{reference}"),
                         });
                     }
                     if role == "user" && block["type"] == "tool_result" && block["is_error"] == true
@@ -655,6 +660,11 @@ pub(crate) fn snapshot_source(path: &Path) -> Result<(File, Value)> {
     let proof = json!({"sha256":source.hash,"inode":source.inode,"device":source.device,"size":source.size,"ctime":source.ctime,"ctime_nsec":source.ctime_nsec});
     Ok((file, proof))
 }
+pub(crate) fn claude_hook_transcript(cfg: &Config, cwd: &Path, sid: &str, path: &Path) -> bool {
+    config::valid_id(sid)
+        && path == cfg.projects.join(config::checkout_slug(cwd)).join(format!("{sid}.jsonl"))
+}
+
 pub fn build_review_job(
     cfg: &Config,
     req: &Value,
@@ -688,7 +698,8 @@ pub fn build_review_job(
     let codex = path.starts_with(&cfg.codex_sessions)
         || archive.as_ref().is_some_and(|root| path.starts_with(root));
     let is_doxa = path == cfg.projects.join(&slug).join(format!("{sid}.jsonl"));
-    if !is_doxa && !codex {
+    let is_claude = authority.engine() == "claude" && claude_hook_transcript(cfg, cwd, sid, path);
+    if !is_doxa && !codex && !is_claude {
         return Err(Error::UnsafePath);
     }
     if codex
@@ -735,6 +746,9 @@ pub fn build_review_job(
     let (meta, _) = index::parse_transcript_fd(&file, codex)?;
     if meta.internal {
         return Ok(None);
+    }
+    if is_claude && !is_doxa && meta.cwd.as_deref().map(Path::new) != Some(cwd) {
+        return Err(Error::Untrusted);
     }
     if codex
         && (meta.session_id.as_deref() != Some(provider_thread.unwrap_or(sid))
@@ -1139,7 +1153,7 @@ pub fn derive_conclusions(
     if !config::valid_slug(slug) || !config::valid_id(sid) || !data.is_object() {
         return Err(Error::InvalidRequest);
     }
-    let mut acct = json!({"extracted":0,"derived":0,"cross_subject":0,"folded":0,"retracted_cited":0,"malformed":0,"relates":0,"relates_dropped":0});
+    let mut acct = json!({"extracted":0,"derived":0,"cross_subject":0,"folded":0,"retracted_cited":0,"malformed":0,"relates":0,"relates_dropped":0,"calls_cited":0});
     if cfg.disabled("LORE_DISABLE_BELIEFS") {
         return Ok(acct);
     }
@@ -1211,6 +1225,13 @@ pub fn derive_conclusions(
             increment(&mut acct, "derived");
             id
         };
+        // Calls whose output backs the claim keep an excerpt with the belief.
+        let cited = if scope == "user-model" {
+            0
+        } else {
+            crate::tool_actions::cite_calls(cfg, &tx, bid, sid, &proposal["calls"])?
+        };
+        acct["calls_cited"] = json!(acct["calls_cited"].as_u64().unwrap_or(0) + cited as u64);
         for relation in proposal["relates"].as_array().into_iter().flatten().take(2) {
             let rel = relation["rel"]
                 .as_str()

@@ -208,10 +208,15 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         .join(config::project_slug(gate::cwd(&req)?))
         .join(format!("{sid}.json"));
     let _lock = if req["dry_run"] != true {
+        let timeout = if std::env::var("LORE_NATIVE_BACKGROUND_REVIEW").is_ok_and(|v| v == "session-end") {
+            std::time::Duration::from_secs(305)
+        } else {
+            cfg.timeout
+        };
         Some(files::Locks::acquire(
             &cfg.root,
             &[stamp.clone()],
-            cfg.timeout,
+            timeout,
         )?)
     } else {
         None
@@ -549,12 +554,15 @@ fn backfill_project(
 
 pub fn calibration(cfg: &Config) -> Result<Value> {
     let conn = store::connect(cfg)?;
-    let total = conn.query_row("SELECT count(*) FROM belief_outcomes", [], |r| {
-        r.get::<_, i64>(0)
-    })?;
-    let mut stmt=conn.prepare("SELECT round(b.confidence,1),count(DISTINCT b.id),count(o.id),coalesce(sum(o.event='confirmed'),0),coalesce(sum(o.event='contradicted'),0),coalesce(sum(o.event='stale'),0) FROM beliefs b LEFT JOIN belief_outcomes o ON o.belief_id=b.id GROUP BY round(b.confidence,1) ORDER BY round(b.confidence,1)")?;
+    let (total, legacy) = conn.query_row(
+        "SELECT count(*),count(CASE WHEN source='audit' THEN 1 END) FROM belief_outcomes",
+        [],
+        |r| Ok((beliefs::sql_count(r, 0)?, beliefs::sql_count(r, 1)?)),
+    )?;
+    let eligible = total.saturating_sub(legacy);
+    let mut stmt=conn.prepare("SELECT round(b.confidence,1),count(DISTINCT b.id),count(o.id),coalesce(sum(o.event='confirmed'),0),coalesce(sum(o.event='contradicted'),0),coalesce(sum(o.event='stale'),0) FROM beliefs b LEFT JOIN belief_calibration_outcomes o ON o.belief_id=b.id GROUP BY round(b.confidence,1) ORDER BY round(b.confidence,1)")?;
     let rows=stmt.query_map([],|r|{let c=r.get::<_,i64>(3)?;let x=r.get::<_,i64>(4)?;let s=r.get::<_,i64>(5)?;Ok(json!({"claimed":r.get::<_,f64>(0)?,"beliefs":r.get::<_,i64>(1)?,"outcomes":r.get::<_,i64>(2)?,"confirmed":c,"contradicted":x,"stale":s,"precision":if c+x+s>0{Some(c as f64/(c+x+s) as f64)}else{None}}))})?.collect::<std::result::Result<Vec<_>,_>>()?;
-    Ok(json!({"calibrated":total>=100,"ledger_total":total,"display_gate":100,"buckets":rows}))
+    Ok(json!({"calibrated":eligible>=100,"ledger_total":total,"calibration_total":eligible,"legacy_audit_outcomes":legacy,"display_gate":100,"buckets":rows}))
 }
 pub fn duplicates(cfg: &Config, req: &Value, cross: bool) -> Result<Value> {
     let threshold = req["threshold"]
@@ -619,15 +627,25 @@ pub fn duplicates(cfg: &Config, req: &Value, cross: bool) -> Result<Value> {
         json!({"threshold":threshold,"pairs":pairs.into_iter().map(|(_,p)|p).collect::<Vec<_>>(),"changed":false}),
     )
 }
-pub fn audit(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
-    if !auth.may_write() {
-        return Err(Error::Untrusted);
-    }
-    let conn = store::connect(cfg)?;
+pub fn audit(cfg: &Config, req: &Value) -> Result<Value> {
+    let sample = cap(req, "sample", 10, 100)?;
+    let cwd = gate::cwd(req)?;
+    let conn = match store::read_only(cfg) {
+        Ok(conn) => conn,
+        Err(Error::Unavailable) if !cfg.root.join("state.db").try_exists()? => {
+            return Ok(json!({"rows":[],"legacy_audit_outcomes":0}));
+        }
+        Err(error) => return Err(error),
+    };
+    let legacy: u64 = conn.query_row(
+        "SELECT count(*) FROM belief_outcomes WHERE source='audit'",
+        [],
+        |row| beliefs::sql_count(row, 0),
+    )?;
     let mut stmt=conn.prepare("SELECT id,subject,claim,confidence FROM beliefs WHERE status='active' ORDER BY random() LIMIT ?")?;
     let mut selected = Vec::new();
     let mut budget = crate::MAX_FRAME_BYTES;
-    let mut cursor = stmt.query([cap(req, "sample", 10, 100)? as i64])?;
+    let mut cursor = stmt.query([sample as i64])?;
     while let Some(r) = cursor.next()? {
         selected.push((
             r.get::<_, i64>(0)?,
@@ -647,9 +665,9 @@ pub fn audit(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
             let p = path.as_str().trim_end_matches(['.', ',', ';', ':']);
             (
                 if Path::new(p).exists() {
-                    "PASS"
+                    "MATCH"
                 } else {
-                    "FAIL"
+                    "NO_MATCH"
                 },
                 format!("path {p}"),
             )
@@ -657,7 +675,7 @@ pub fn audit(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
             let token = token.as_str().trim_end_matches(['.', ',', ';', ':']);
             let mut child = Command::new("git")
                 .args(["grep", "-q", "-F", "-e", token, "--"])
-                .current_dir(gate::cwd(req)?)
+                .current_dir(cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -676,24 +694,17 @@ pub fn audit(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
                 std::thread::sleep(Duration::from_millis(10))
             };
             let verdict = match status {
-                Some(Some(0)) => "PASS",
-                Some(Some(1)) => "FAIL",
+                Some(Some(0)) => "MATCH",
+                Some(Some(1)) => "NO_MATCH",
                 _ => "UNCHECKABLE",
             };
-            (verdict, format!("git grep {token}"))
+            (verdict, format!("git grep {token} in {}", cwd.display()))
         } else {
             ("UNCHECKABLE", "no machine-checkable fragment".into())
         };
-        if matches!(verdict, "PASS" | "FAIL") {
-            beliefs::outcome(
-                cfg,
-                &json!({"belief_id":id,"event":if verdict=="PASS"{"confirmed"}else{"stale"},"source":"audit","note":detail}),
-                auth,
-            )?;
-        }
         rows.push(json!({"id":id,"subject":subject,"claim":crate::scrub::scrub(&claim)?,"confidence":confidence,"verdict":verdict,"detail":crate::scrub::scrub(&detail)?}));
     }
-    Ok(json!({"rows":rows}))
+    Ok(json!({"rows":rows,"legacy_audit_outcomes":legacy}))
 }
 pub fn derive_graph(cfg: &Config, req: &Value) -> Result<Value> {
     let subjects = match req.get("subject") {
@@ -1099,7 +1110,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
     let backup = crate::sync_admin::backup(cfg, &conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let tables = if req["all"] == true {
-        let mut stmt=tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'msg_%' AND name NOT LIKE 'belief_fts_%' ORDER BY name LIMIT 101")?;
+        let mut stmt=tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'msg_%' AND name NOT LIKE 'belief_fts_%' AND name NOT LIKE 'tool_action_fts_%' ORDER BY name LIMIT 101")?;
         let names = stmt
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1110,7 +1121,9 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
     } else {
         let mut names = Vec::new();
         if req["index"] == true {
-            names.extend(["msg", "sessions", "files"].map(String::from));
+            names.extend(
+                ["msg", "sessions", "files", "tool_action_fts", "tool_actions"].map(String::from),
+            );
         }
         if req["beliefs"] == true {
             names.extend(
@@ -1120,6 +1133,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
                     "belief_edges",
                     "belief_outcomes",
                     "belief_evidence",
+                    "belief_call_evidence",
                     "dream_reviewed",
                     "beliefs",
                 ]
@@ -1601,7 +1615,7 @@ pub fn consult(cfg: &Config, req: &Value, ask: bool) -> Result<Value> {
     let limit = cap(req, "limit", if ask { 12 } else { 8 }, 100)?;
     let conn = store::connect(cfg)?;
     let dormant = ask && cfg.disabled("LORE_INCLUDE_DORMANT");
-    let mut statement=conn.prepare("SELECT b.id,b.subject,b.claim,b.confidence,b.status,(SELECT count(*) FROM belief_outcomes o WHERE o.belief_id=b.id),(SELECT coalesce(sum(event='confirmed'),0) FROM belief_outcomes o WHERE o.belief_id=b.id),(SELECT coalesce(sum(event='contradicted'),0) FROM belief_outcomes o WHERE o.belief_id=b.id),(SELECT count(*) FROM belief_evidence e WHERE e.belief_id=b.id),(SELECT count(DISTINCT session_id) FROM belief_evidence e WHERE e.belief_id=b.id) FROM beliefs b JOIN belief_fts f ON b.id=f.belief_id WHERE belief_fts MATCH ? AND (status='active' OR (? AND status='dormant')) ORDER BY bm25(belief_fts) LIMIT ?")?;
+    let mut statement=conn.prepare("SELECT b.id,b.subject,b.claim,b.confidence,b.status,(SELECT count(*) FROM belief_calibration_outcomes o WHERE o.belief_id=b.id),(SELECT coalesce(sum(event='confirmed'),0) FROM belief_calibration_outcomes o WHERE o.belief_id=b.id),(SELECT coalesce(sum(event='contradicted'),0) FROM belief_calibration_outcomes o WHERE o.belief_id=b.id),(SELECT count(*) FROM belief_evidence e WHERE e.belief_id=b.id),(SELECT count(DISTINCT session_id) FROM belief_evidence e WHERE e.belief_id=b.id) FROM beliefs b JOIN belief_fts f ON b.id=f.belief_id WHERE belief_fts MATCH ? AND (status='active' OR (? AND status='dormant')) ORDER BY bm25(belief_fts) LIMIT ?")?;
     let mut cursor = statement.query(params![expression, dormant, limit as i64])?;
     let mut budget = 8 * 1024 * 1024;
     let mut steer = Vec::new();
@@ -1814,6 +1828,8 @@ pub fn belief_show(cfg: &Config, req: &Value) -> Result<Value> {
         ));
     }
     result["evidence"] = beliefs::evidence(cfg, req)?;
+    // Tool calls cited as evidence, with whether their output was kept.
+    result["calls"] = crate::tool_actions::belief_calls(&conn, id)?;
     result["relations"] = crate::standalone_graph::edges(cfg, req)?;
     Ok(result)
 }

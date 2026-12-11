@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.62.38 — 2026-12-12
+
+**Tool-call index**
+
+- Index tool-call names and scrubbed arguments from Claude Code, Codex and Antigravity
+  transcripts. List them with `lore session <id> --actions`; search with `lore search --actions`.
+- Output stays in the transcript. `lore session <id> --call <id>` reads it back only while its
+  recorded byte range still matches its SHA-256. Action rows never enter `msg` or the sync log.
+- Antigravity's `Stop` hook pairs each `PLANNER_RESPONSE` call with the `GENERIC` step holding
+  its result, as `step-N`, the id its `PostToolUse` observation already carries.
+
+**Tool-call evidence for beliefs**
+
+- The review digest tags each call. A derived conclusion can cite up to 3 calls, and LORE keeps
+  a scrubbed excerpt of each, at most 5 calls per belief. User-model conclusions cite no calls.
+- A reviewer's `lore tool-evidence link` copies a scrubbed excerpt of up to 4,000 characters.
+  Credential-file reads and commands such as `printenv` or `gh auth token` are never copied.
+- `lore belief show` lists a belief's cited calls and whether their output was kept;
+  `lore tool-evidence list` shows each observation's excerpt status.
+
+**Upgrading**
+
+- Sessions indexed before this release gain actions only for new lines. Run `lore index --force`
+  once to index existing transcripts. Stores from the first build of this feature migrate on use.
+- `lore reset --index` also clears the action index; `lore reset --beliefs` clears call citations.
+
+## 0.62.37 — 2026-12-01
+
+**Reviewed team sharing**
+
+- Draft shares from selected sessions, project beliefs, and skills with `lore team draft`.
+- Review the exact draft before publishing, then pull and search the project's team feed.
+- Activate exact skill revisions locally and apply publisher retractions from lore-hub 0.4.0.
+
+**Private hub validation**
+
+- Verify four signed facts across two clients over a Tailnet SSH forward, including
+  repeat sync, stored cursors, and disposable deployment cleanup.
+
+## 0.62.36 — 2026-11-26
+
+**Standalone Antigravity**
+
+- Load workspace memory through the native `SessionStart` hook.
+- Index completed transcript messages locally through the native `Stop` hook.
+
+**AST codegraph**
+
+- Add `lore codegraph` queries for Rust and Python definitions, imports,
+  calls, symbols, and modules in a Git worktree.
+
+## 0.62.35 — 2026-11-25
+
+- Exclude historical heuristic audit outcomes from belief calibration, graph ranking, and the STEER threshold. Preserve signed ledger history.
+- Report the excluded audit count and the eligible calibration total in `lore stats`.
+
+## 0.62.34 — 2026-11-25
+
+- Fix **`lore audit`** writing belief outcomes from path existence and literal Git matches. Report fragment matches for review and count historical audit outcomes.
+
+## 0.62.33 — 2026-11-25
+
+- Fix Claude Code `SessionEnd` cancellations by running the final review in LORE's detached supervisor.
+- Review transcripts from linked Git worktrees under the shared project memory scope.
+- Exit cleanly when Claude Code ends a session without a saved transcript.
+
 ## 0.62.32 — 2026-11-21
 
 - Record provider-reported tool outcomes by default in Claude Code, Codex, Antigravity and DOXA.

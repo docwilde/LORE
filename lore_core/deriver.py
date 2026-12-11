@@ -347,6 +347,8 @@ is unbounded and nothing retires it, so a claim that goes stale sits there indef
 answers questions wrongly, whereas a memory at least competes for a slot. The durability \
 test above applies here in full, and task narration is still excluded.
 
+When the evidence for a conclusion is a tool call -- a command and what it returned, an error, a test run -- put that T: line's tag (the 8 characters inside [#...]) in "calls". LORE keeps a scrubbed excerpt of that call's output with the belief, so a later session can check the claim against what actually happened. Cite only calls whose result supports the claim; never cite a call for context, and never cite a call for a user-model conclusion.
+
 Before writing a conclusion, check it against "Existing beliefs that may already state your conclusion" below (when present). If one of those already says what you were about to conclude, do NOT restate it as a new conclusion -- instead cite its id in "evidence_for" and this session becomes another confirmation of that belief, not a fourth copy of it. Independent convergent derivations of the SAME fact across sessions are honestly counted as repeated evidence for ONE belief, never as separate beliefs each with evidence one -- four sessions re-deriving one lesson is one well-evidenced belief, not four unconfirmed ones.
 
 Three ways a conclusion goes stale, each seen in practice:
@@ -432,7 +434,10 @@ _SCHEMA_CONCLUSIONS = ('"conclusions":[{{"scope":"user (the user STATED it) |pro
                        ' this conclusion confirms rather than restates; when set, this session is'
                        ' recorded as evidence for that id instead of a new belief",'
                        '"relates":[{{"to":<id of a belief listed below>,"rel":"depends_on|'
-                       'specializes|explains|contradicts|applies_when"}}]}}]')
+                       'specializes|explains|contradicts|applies_when"}}],'
+                       '"calls":["optional -- up to 3 tags such as 1a2b3c4d, from the [#...] at'
+                       ' the end of T: lines whose command and result are the evidence for this'
+                       ' claim"]}}]')
 
 
 def review_prompt_template() -> str:

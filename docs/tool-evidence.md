@@ -1,6 +1,6 @@
 # Tool evidence
 
-Tool recording is on by default. Each observation records the provider, project, session, call ID, tool name and reported outcome. LORE stores these observations locally and deduplicates repeated deliveries of the same call. Hook arguments, command output and error text stay out of the evidence store. Set **LORE_TOOL_EVIDENCE=0** in the environment that launches the agent to turn recording off.
+Tool recording is on by default. Each observation records the provider, project, session, call ID, tool name and reported outcome. LORE stores these observations locally and deduplicates repeated deliveries of the same call. Hook arguments, command output and error text stay out of the observation itself; the transcript index records what each call ran and where its output is (below), and output enters the store only as a reviewed excerpt. Set **LORE_TOOL_EVIDENCE=0** in the environment that launches the agent to turn recording off.
 
 ## Provider support
 
@@ -11,7 +11,7 @@ Tool recording is on by default. Each observation records the provider, project,
 | Antigravity | The companion plugin uses **PostToolUse**, which reports success or failure in its **error** field. LORE uses the conversation and step IDs to identify each call. |
 | DOXA | The daemon records structured tool results from Claude, Codex, Antigravity, DeepSeek and GLM. Router observations carry the active worker engine. DOXA writes up to 128 observations at the end of each turn. |
 
-For Antigravity, build and install the LORE CLI from this checkout with **./task install**, then run **agy plugin install "$PWD/antigravity"**. Launch Antigravity with **lore-rs** on **PATH**. The companion plugin records tool evidence. DOXA supplies LORE memory to its own Antigravity sessions.
+For Antigravity, build and install the LORE CLI from this checkout with **./task install**, then run **agy plugin install "$PWD/antigravity"**. Launch Antigravity with **lore-rs** on **PATH**. The plugin includes memory and indexing hooks for standalone conversations. DOXA handles LORE integration for its own Antigravity sessions. [Antigravity setup](../README.md#google-antigravity)
 
 DOXA uses its embedded LORE core when it supports tool evidence. A build with an older core looks for an updated **lore-rs** on **PATH**. Set **DOXA_LORE_RS** to an absolute path to select the executable explicitly. **DOXA_LORE=0** also disables recording for that DOXA session.
 
@@ -27,5 +27,20 @@ lore tool-evidence list --recipe verify-build
 ~~~
 
 The link lets you retrieve the tool result with the selected belief or recipe. Each recipe link identifies the exact recipe revision. It carries the provider’s reported success or failure. Belief confidence, belief outcomes and recipe success counters retain their existing review and evaluation paths.
+
+## Actions, outputs and excerpts
+
+`lore index` also records each tool call from Claude Code and Codex transcripts, and Antigravity's `Stop` hook does the same for its transcript: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. Results are not copied.
+
+Antigravity writes one step per line. Each call listed in a `PLANNER_RESPONSE` step is paired with the next `GENERIC` step, which holds its result, and is named after that step: `step-N`, the same id its `PostToolUse` observation records. A step still `RUNNING` has no result yet; the next `Stop` re-reads the transcript and replaces the session's actions.
+
+- **lore tool-evidence list** shows each observation's action line once its session is indexed, and its excerpt status.
+- **lore session ID --call CALL_ID** reads the result back from the transcript, scrubbed and cropped to 16,000 characters, while the recorded bytes still match. It reports **changed** or **missing** otherwise. The output is labelled as untrusted data from a past session.
+- **The review worker** copies excerpts on its own for calls it cites as evidence. Each `T:` line in its digest ends with a tag, the first 8 hex digits of the SHA-256 of the call id, and a derived conclusion may list up to 3 tags in `calls`. LORE resolves each tag to one call of the reviewed session and keeps a scrubbed excerpt of up to 4,000 characters, marked **derived**, at most 5 calls per belief. A tag that names a session not yet indexed waits and resolves when the session is indexed. **lore belief show ID** lists the calls and whether their output was kept.
+- **lore tool-evidence link** copies the same excerpt the first time a reviewer links an observation, marked **reviewed**; a derived copy of that call becomes reviewed. Either way the excerpt keeps the hash of the line it came from and outlives the transcript. Actions that read credential files (`.env`, keys, `~/.ssh`, `~/.aws`, `.netrc` and similar) or print secrets (`printenv`, `env`, `gh auth token`, `aws sts`, `kubectl get secret` and similar) are recorded as **withheld** and no output is stored. When the call cannot be resolved yet, nothing is stored and a later link tries again.
+
+Action rows, pointers and excerpts are local. They are never written to the session message index or the sync log.
+
+A store indexed before actions existed records them only for lines written since. Run **lore index --force** once to index the calls of existing transcripts.
 
 [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Antigravity hooks](https://antigravity.google/docs/build-plugins/#lifecycle-hooks)
