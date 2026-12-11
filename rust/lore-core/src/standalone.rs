@@ -175,6 +175,7 @@ fn parse(args: &[String]) -> Result<(Value, Vec<String>)> {
                         | "asserted"
                         | "mermaid"
                         | "no_open"
+                        | "actions"
                 ) {
                     json!(true)
                 } else {
@@ -255,8 +256,8 @@ fn validate_flags(group: &str, sub: &str, req: &Value) -> Result<()> {
         ("graph", "context") => "prompt cap hops",
         ("graph", "edge") => "src dst rel source session_id note",
         ("graph",_) => "belief belief_id src dst hops max_hops rel history limit out mermaid no_open max_nodes max_clusters",
-        ("search",_) => "query all limit",
-        ("session",_) => "session_id grep context limit trunc offset",
+        ("search",_) => "query all limit actions",
+        ("session",_) => "session_id grep context limit trunc offset actions call",
         ("index",_) => "force live",
         ("history",_) => "limit offset prefix session_id",
         ("review",_) => "transcript latest foreground dry_run workers full incremental engine session_id model expected_source provider_thread",
@@ -593,11 +594,20 @@ pub fn run(args: &[String]) -> Result<()> {
         ("graph", "edge") => crate::graph::edge_insert(&cfg, &req, &auth)?,
         ("search", _) => {
             pos(&mut req, "query", &p, true)?;
-            crate::standalone_ops::search(&cfg, &req)?
+            if req["actions"] == true {
+                crate::tool_actions::search(&cfg, &req)?
+            } else {
+                crate::standalone_ops::search(&cfg, &req)?
+            }
         }
         ("session", _) => {
             pos(&mut req, "session_id", &p, false)?;
-            crate::standalone_ops::session(&cfg, &req)?
+            match (req["actions"] == true, req.get("call").is_some()) {
+                (true, true) => return Err(Error::InvalidRequest),
+                (true, false) => crate::tool_actions::session_actions(&cfg, &req)?,
+                (false, true) => crate::tool_actions::call(&cfg, &req)?,
+                (false, false) => crate::standalone_ops::session(&cfg, &req)?,
+            }
         }
         ("index", _) => {
             if let Some(path) = req["live"].as_str() {

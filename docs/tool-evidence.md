@@ -1,6 +1,6 @@
 # Tool evidence
 
-Tool recording is on by default. Each observation records the provider, project, session, call ID, tool name and reported outcome. LORE stores these observations locally and deduplicates repeated deliveries of the same call. Hook arguments, command output and error text stay out of the evidence store. Set **LORE_TOOL_EVIDENCE=0** in the environment that launches the agent to turn recording off.
+Tool recording is on by default. Each observation records the provider, project, session, call ID, tool name and reported outcome. LORE stores these observations locally and deduplicates repeated deliveries of the same call. Hook arguments, command output and error text stay out of the observation itself; the transcript index records what each call ran and where its output is (below), and output enters the store only as a reviewed excerpt. Set **LORE_TOOL_EVIDENCE=0** in the environment that launches the agent to turn recording off.
 
 ## Provider support
 
@@ -27,5 +27,17 @@ lore tool-evidence list --recipe verify-build
 ~~~
 
 The link lets you retrieve the tool result with the selected belief or recipe. Each recipe link identifies the exact recipe revision. It carries the provider’s reported success or failure. Belief confidence, belief outcomes and recipe success counters retain their existing review and evaluation paths.
+
+## Actions, outputs and excerpts
+
+`lore index` also records each tool call from Claude Code and Codex transcripts: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. Results are not copied.
+
+- **lore tool-evidence list** shows each observation's action line once its session is indexed, and its excerpt status.
+- **lore session ID --call CALL_ID** reads the result back from the transcript, scrubbed and cropped to 16,000 characters, while the recorded bytes still match. It reports **changed** or **missing** otherwise. The output is labelled as untrusted data from a past session.
+- **lore tool-evidence link** copies a scrubbed excerpt of up to 4,000 characters the first time a reviewer links an observation, with the hash of the line it came from. The excerpt outlives the transcript. Actions that read credential files (`.env`, keys, `~/.ssh`, `~/.aws`, `.netrc` and similar) or print secrets (`printenv`, `env`, `gh auth token`, `aws sts`, `kubectl get secret` and similar) are recorded as **withheld** and no output is stored. When the call cannot be resolved yet, nothing is stored and a later link tries again.
+
+Action rows, pointers and excerpts are local. They are never written to the session message index or the sync log.
+
+A store indexed before actions existed records them only for lines written since. Run **lore index --force** once to index the calls of existing transcripts.
 
 [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Antigravity hooks](https://antigravity.google/docs/build-plugins/#lifecycle-hooks)

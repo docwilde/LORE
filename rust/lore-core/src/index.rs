@@ -312,15 +312,38 @@ fn stamp(st: &fs::Metadata) -> String {
     )
 }
 pub fn parse_transcript_fd(file: &File, codex: bool) -> Result<(Metadata, Vec<Message>)> {
+    let (meta, rows, _) = parse_transcript_inner(file, codex, false)?;
+    Ok((meta, rows))
+}
+/// The indexing parse: messages for `msg`, plus each tool call and the
+/// location of its result for `tool_actions`.
+pub(crate) fn parse_transcript_actions_fd(
+    file: &File,
+    codex: bool,
+) -> Result<(Metadata, Vec<Message>, crate::tool_actions::Extracted)> {
+    parse_transcript_inner(file, codex, true)
+}
+fn parse_transcript_inner(
+    file: &File,
+    codex: bool,
+    want_actions: bool,
+) -> Result<(Metadata, Vec<Message>, crate::tool_actions::Extracted)> {
     let st = descriptor(file)?;
     let mut meta = Metadata {
         engine: if codex { "codex" } else { "claude" }.into(),
         ..Metadata::default()
     };
     let mut rows = Vec::new();
-    lines(file, st.len(), |_, raw, _| {
+    let mut actions = crate::tool_actions::Extracted::default();
+    let mut offset = 0u64;
+    lines(file, st.len(), |number, raw, _| {
+        let at = offset;
+        offset += raw.len() as u64;
         if let Ok(v) = serde_json::from_str(raw) {
-            parse_record(&mut meta, &mut rows, &v, codex)?
+            parse_record(&mut meta, &mut rows, &v, codex)?;
+            if want_actions {
+                crate::tool_actions::extract(&mut actions, &v, raw, number, at, codex)
+            }
         }
         Ok(())
     })?;
@@ -328,7 +351,7 @@ pub fn parse_transcript_fd(file: &File, codex: bool) -> Result<(Metadata, Vec<Me
     meta.title = safe_optional(&meta.title)?;
     meta.first_ts = safe_optional(&meta.first_ts)?;
     meta.last_ts = safe_optional(&meta.last_ts)?;
-    Ok((meta, rows))
+    Ok((meta, rows, actions))
 }
 
 /// Import a snapshot of the owned native conversation admitted by the hook.
@@ -591,19 +614,26 @@ pub fn index_live_fd(
         };
         let original = (meta.cwd.clone(), meta.title.clone(), meta.engine.clone());
         let mut rows = Vec::new();
+        let mut actions = crate::tool_actions::Extracted::default();
+        let mut offset = 0u64;
         let mut consumed = start;
         let mut incomplete = false;
         if start == 0 {
             conn.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+            crate::tool_actions::delete_session(conn, &sid)?;
         }
         let total = lines(file, st.len(), |i, raw, newline| {
+            // Every line advances the offset, including those already indexed.
+            let at = offset;
+            offset += raw.len() as u64;
             if i <= start {
                 return Ok(());
             }
             match serde_json::from_str::<Value>(raw) {
                 Ok(v) => {
                     consumed = i;
-                    parse_record(&mut meta, &mut rows, &v, false)?
+                    parse_record(&mut meta, &mut rows, &v, false)?;
+                    crate::tool_actions::extract(&mut actions, &v, raw, i, at, false)
                 }
                 Err(_) => {
                     if newline {
@@ -629,6 +659,11 @@ pub fn index_live_fd(
         meta.first_ts = safe_optional(&meta.first_ts)?;
         meta.last_ts = safe_optional(&meta.last_ts)?;
         write_rows(conn, &sid, &project, &rows)?;
+        if meta.internal {
+            crate::tool_actions::delete_session(conn, &sid)?;
+        } else {
+            crate::tool_actions::write(conn, &sid, &project, logical_path, &actions)?;
+        }
         if !rows.is_empty()
             || (meta.cwd.clone(), meta.title.clone(), meta.engine.clone()) != original
             || start == 0
@@ -774,6 +809,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
     for thread in &threads {
         let sid = format!("codex:{thread}");
         tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+        crate::tool_actions::delete_session(&tx, &sid)?;
         tx.execute("DELETE FROM sessions WHERE session_id=?", [sid])?;
     }
     let mut claude = Vec::new();
@@ -796,7 +832,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         // Full parsing precedes native-cache admission: session_meta may occur
         // after a large preamble, and a new sidecar must still remove duplicates.
         let parsed = if native {
-            match parse_transcript_fd(&file, true) {
+            match parse_transcript_actions_fd(&file, true) {
                 Ok(parsed) => Some(parsed),
                 Err(Error::TooLarge) => {
                     refused += 1;
@@ -807,7 +843,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         } else {
             None
         };
-        if let Some((meta, _)) = &parsed {
+        if let Some((meta, _, _)) = &parsed {
             if meta
                 .session_id
                 .as_ref()
@@ -823,9 +859,9 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         }
         // A file past the size limits is refused alone; one such transcript
         // must not roll back the whole run and freeze every other session.
-        let (meta, rows) = match parsed {
+        let (meta, rows, actions) = match parsed {
             Some(v) => v,
-            None => match parse_transcript_fd(&file, false) {
+            None => match parse_transcript_actions_fd(&file, false) {
                 Ok(parsed) => parsed,
                 Err(Error::TooLarge) => {
                     refused += 1;
@@ -838,6 +874,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             let (sid, project) = identity(&path)?;
             mark_internal_reviewed(&tx, &sid, &project)?;
             tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+            crate::tool_actions::delete_session(&tx, &sid)?;
             tx.execute("DELETE FROM sessions WHERE session_id=?", [&sid])?;
             tx.execute(
                 "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
@@ -862,6 +899,8 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         };
         tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
         write_rows(&tx, &sid, &project, &rows)?;
+        crate::tool_actions::delete_session(&tx, &sid)?;
+        crate::tool_actions::write(&tx, &sid, &project, &path, &actions)?;
         tx.execute("INSERT OR REPLACE INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?)",params![sid,project,meta.cwd,meta.title,meta.first_ts,meta.last_ts,crate::beliefs::sql_integer(rows.len())?,meta.engine])?;
         tx.execute(
             "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
