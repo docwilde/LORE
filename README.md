@@ -33,8 +33,8 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.38 indexes tool calls and keeps excerpts of the calls a belief cites.
-[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.38)
+LORE 0.62.39 runs reviews and signed sync on macOS and loads memory in oh-my-pi.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.39)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.

@@ -9,8 +9,8 @@ decisions were made, see [`user-model-channel-separation.md`](user-model-channel
 ## Platform support
 
 - **Linux:** The native CLI, launcher and full test suite run in CI.
-- **macOS:** The native Rust carrier is checked in CI; the full CLI and plugin
-  workflows are not yet exercised there.
+- **macOS:** The full Rust suite and the native launcher test run in CI. The
+  Python suite and live agent plugin sessions are not exercised there.
 - **Native Windows:** Not supported. `bin/lore`, `./task` and the Codex skill
   launcher use POSIX shell, while the Rust carrier relies on Unix ownership,
   descriptor, locking and process APIs. There is no Windows build or CI job.
