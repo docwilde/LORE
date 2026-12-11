@@ -561,6 +561,7 @@ pub(crate) fn supersede_in_transaction(
             "UPDATE belief_evidence SET belief_id=? WHERE belief_id=?",
             params![by, bid],
         )?;
+        crate::tool_actions::move_citations(conn, bid, by)?;
         crate::graph::repoint(conn, bid, by)?;
         let pk = key(conn, &subject)?;
         store::append_op(

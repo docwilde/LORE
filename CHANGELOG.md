@@ -19,6 +19,16 @@
 - Antigravity's `Stop` hook pairs each call in a `PLANNER_RESPONSE` step with
   the `GENERIC` step that holds its result. The call takes that step's id,
   `step-N`, which is the id its `PostToolUse` observation already carries.
+- The review digest tags each tool call (`T: Bash: cargo test [#1a2b3c4d]`). A
+  derived conclusion can cite up to 3 calls whose result backs it, and LORE
+  keeps a scrubbed excerpt of each cited call's output automatically, at most
+  5 calls per belief, with the same never-copy list. Citations made before a
+  session is indexed resolve when it is. User-model conclusions cite no calls.
+- `lore belief show` lists a belief's cited calls and whether their output was
+  kept. Excerpts are keyed by call; a reviewer's `link` marks a derived copy
+  `reviewed`, and stores from the first build of this feature migrate on use.
+- `lore reset --index` also clears the action index, `--beliefs` clears call
+  citations, and `--all` skips the action index's FTS shadow tables.
 - Sessions indexed before this release gain actions only for new lines. Run
   `lore index --force` once to index the calls of existing transcripts.
 

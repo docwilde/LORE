@@ -1110,7 +1110,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
     let backup = crate::sync_admin::backup(cfg, &conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let tables = if req["all"] == true {
-        let mut stmt=tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'msg_%' AND name NOT LIKE 'belief_fts_%' ORDER BY name LIMIT 101")?;
+        let mut stmt=tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'msg_%' AND name NOT LIKE 'belief_fts_%' AND name NOT LIKE 'tool_action_fts_%' ORDER BY name LIMIT 101")?;
         let names = stmt
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1121,7 +1121,9 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
     } else {
         let mut names = Vec::new();
         if req["index"] == true {
-            names.extend(["msg", "sessions", "files"].map(String::from));
+            names.extend(
+                ["msg", "sessions", "files", "tool_action_fts", "tool_actions"].map(String::from),
+            );
         }
         if req["beliefs"] == true {
             names.extend(
@@ -1131,6 +1133,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
                     "belief_edges",
                     "belief_outcomes",
                     "belief_evidence",
+                    "belief_call_evidence",
                     "dream_reviewed",
                     "beliefs",
                 ]
@@ -1825,6 +1828,8 @@ pub fn belief_show(cfg: &Config, req: &Value) -> Result<Value> {
         ));
     }
     result["evidence"] = beliefs::evidence(cfg, req)?;
+    // Tool calls cited as evidence, with whether their output was kept.
+    result["calls"] = crate::tool_actions::belief_calls(&conn, id)?;
     result["relations"] = crate::standalone_graph::edges(cfg, req)?;
     Ok(result)
 }
