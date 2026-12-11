@@ -241,7 +241,7 @@ pub(crate) fn list(cfg: &config::Config, req: &Value) -> Result<Value> {
     let before = req.get("before").map(positive).transpose()?;
     let db = store::connect(cfg)?;
     db.execute_batch(SCHEMA)?;
-    db.execute_batch(crate::tool_actions::SCHEMA)?;
+    crate::tool_actions::ensure(&db)?;
     // The action line and excerpt status ride along; an observation whose
     // session is not indexed yet shows neither.
     let mut query = db.prepare(
@@ -251,7 +251,8 @@ pub(crate) fn list(cfg: &config::Config, req: &Value) -> Result<Value> {
          LEFT JOIN tool_actions a
            ON a.session_id = CASE WHEN o.engine = 'codex' THEN 'codex:' || o.session_id ELSE o.session_id END
           AND a.call_id = o.call_id AND a.project = o.project
-         LEFT JOIN tool_observation_excerpts e ON e.observation_id = o.id
+         LEFT JOIN tool_call_excerpts e
+           ON e.session_id = a.session_id AND e.call_id = a.call_id
          WHERE o.project=?1 AND (?2 IS NULL OR o.id < ?2)
            AND (?4 IS NULL OR EXISTS (
              SELECT 1 FROM tool_observation_links

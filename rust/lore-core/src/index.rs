@@ -456,7 +456,7 @@ pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str
     write_rows(&tx, sid, &project, &rows)?;
     // Each Stop reads the whole transcript, so its actions replace the last set.
     crate::tool_actions::delete_session(&tx, sid)?;
-    crate::tool_actions::write(&tx, sid, &project, path, &actions)?;
+    crate::tool_actions::write(cfg, &tx, sid, &project, path, &actions)?;
     tx.execute(
         "INSERT INTO sessions(session_id,project,cwd,first_ts,last_ts,messages,engine)
          VALUES(?,?,?,?,?,?,'antigravity') ON CONFLICT(session_id) DO UPDATE
@@ -672,7 +672,7 @@ pub fn index_live_fd(
         if meta.internal {
             crate::tool_actions::delete_session(conn, &sid)?;
         } else {
-            crate::tool_actions::write(conn, &sid, &project, logical_path, &actions)?;
+            crate::tool_actions::write(cfg, conn, &sid, &project, logical_path, &actions)?;
         }
         if !rows.is_empty()
             || (meta.cwd.clone(), meta.title.clone(), meta.engine.clone()) != original
@@ -910,7 +910,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
         write_rows(&tx, &sid, &project, &rows)?;
         crate::tool_actions::delete_session(&tx, &sid)?;
-        crate::tool_actions::write(&tx, &sid, &project, &path, &actions)?;
+        crate::tool_actions::write(cfg, &tx, &sid, &project, &path, &actions)?;
         tx.execute("INSERT OR REPLACE INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?)",params![sid,project,meta.cwd,meta.title,meta.first_ts,meta.last_ts,crate::beliefs::sql_integer(rows.len())?,meta.engine])?;
         tx.execute(
             "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",

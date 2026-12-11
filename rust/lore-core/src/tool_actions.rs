@@ -40,14 +40,87 @@ pub(crate) const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS tool_actions_project ON tool_actions(project, id);
     CREATE VIRTUAL TABLE IF NOT EXISTS tool_action_fts USING fts5(
         tool, action, tokenize='porter unicode61');
-    CREATE TABLE IF NOT EXISTS tool_observation_excerpts (
-        observation_id INTEGER PRIMARY KEY REFERENCES tool_observations(id),
+    CREATE TABLE IF NOT EXISTS tool_call_excerpts (
+        session_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        origin TEXT NOT NULL CHECK (origin IN ('reviewed', 'derived')),
         status TEXT NOT NULL CHECK (status IN ('copied', 'withheld')),
         excerpt TEXT,
         source_sha256 TEXT,
         reason TEXT,
-        captured_at TEXT NOT NULL
-    );";
+        captured_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, call_id)
+    );
+    CREATE TABLE IF NOT EXISTS belief_call_evidence (
+        belief_id INTEGER NOT NULL,
+        session_id TEXT NOT NULL,
+        call_ref TEXT NOT NULL,
+        call_id TEXT,
+        created TEXT NOT NULL,
+        PRIMARY KEY (belief_id, session_id, call_ref)
+    );
+    CREATE INDEX IF NOT EXISTS belief_call_evidence_pending
+        ON belief_call_evidence(session_id) WHERE call_id IS NULL;";
+
+/// Calls one conclusion may cite, and calls one belief keeps across sessions.
+const CITED_PER_CONCLUSION: usize = 3;
+const CITED_PER_BELIEF: i64 = 5;
+
+/// Create the tables and bring a store written by an earlier build up to date:
+/// `tool_actions` gains `call_ref`, and reviewed excerpts keyed by observation
+/// move to `tool_call_excerpts`, keyed by call.
+pub(crate) fn ensure(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    let has_ref: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('tool_actions') WHERE name='call_ref'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_ref == 0 {
+        conn.execute_batch("ALTER TABLE tool_actions ADD COLUMN call_ref TEXT")?;
+        let rows: Vec<(i64, String)> = conn
+            .prepare("SELECT id, call_id FROM tool_actions")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut update = conn.prepare("UPDATE tool_actions SET call_ref=? WHERE id=?")?;
+        for (id, call_id) in rows {
+            update.execute(params![call_ref(&call_id), id])?;
+        }
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS tool_actions_ref ON tool_actions(call_ref)")?;
+    let legacy: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tool_observation_excerpts'",
+        [],
+        |r| r.get(0),
+    )?;
+    if legacy > 0 {
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO tool_call_excerpts
+               (session_id, call_id, origin, status, excerpt, source_sha256, reason, captured_at)
+             SELECT CASE WHEN o.engine = 'codex' THEN 'codex:' || o.session_id ELSE o.session_id END,
+                    o.call_id, 'reviewed', e.status, e.excerpt, e.source_sha256, e.reason, e.captured_at
+             FROM tool_observation_excerpts e JOIN tool_observations o ON o.id = e.observation_id;
+             DROP TABLE tool_observation_excerpts;",
+        )?;
+    }
+    Ok(())
+}
+
+/// The tag a review digest shows for a call: the first 8 hex digits of the
+/// SHA-256 of its id. Short enough for every `T:` line, and resolved back to
+/// one call within the cited session.
+pub(crate) fn call_ref(call_id: &str) -> String {
+    crate::digest(call_id.as_bytes())[..8].to_owned()
+}
+
+/// The ` [#ref]` suffix for a review digest's tool row. `Skill` rows stay
+/// bare: skill usage is counted from their exact text.
+pub(crate) fn digest_ref(tool: &str, id: &Value) -> String {
+    match token(id, 256) {
+        Some(id) if tool != "Skill" => format!(" [#{}]", call_ref(&id)),
+        _ => String::new(),
+    }
+}
 
 /// One action line: enough to see what ran, never a file body.
 const ACTION_CHARS: usize = 600;
@@ -563,7 +636,7 @@ fn antigravity_transcript(path: &Path) -> bool {
 }
 
 pub(crate) fn delete_session(conn: &Connection, sid: &str) -> Result<()> {
-    conn.execute_batch(SCHEMA)?;
+    ensure(conn)?;
     conn.execute(
         "DELETE FROM tool_action_fts WHERE rowid IN (SELECT id FROM tool_actions WHERE session_id=?)",
         [sid],
@@ -576,13 +649,14 @@ pub(crate) fn delete_session(conn: &Connection, sid: &str) -> Result<()> {
 /// a result fills in the pointer of a call already indexed, in this batch or an
 /// earlier one.
 pub(crate) fn write(
+    cfg: &Config,
     conn: &Connection,
     sid: &str,
     project: &str,
     transcript: &Path,
     ex: &Extracted,
 ) -> Result<()> {
-    conn.execute_batch(SCHEMA)?;
+    ensure(conn)?;
     if ex.overflow {
         return delete_session(conn, sid);
     }
@@ -591,15 +665,23 @@ pub(crate) fn write(
     }
     let transcript = transcript.to_str().ok_or(Error::InvalidRequest)?;
     let mut insert = conn.prepare(
-        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
+        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
     )?;
     let mut fts =
         conn.prepare("INSERT INTO tool_action_fts(rowid, tool, action) VALUES (?, ?, ?)")?;
     for c in &ex.calls {
         let line = crate::beliefs::sql_integer(c.line)?;
         if insert.execute(params![
-            sid, c.call_id, project, transcript, c.ts, c.tool, c.action, line
+            sid,
+            c.call_id,
+            project,
+            transcript,
+            c.ts,
+            c.tool,
+            c.action,
+            line,
+            call_ref(&c.call_id)
         ])? == 1
         {
             fts.execute(params![conn.last_insert_rowid(), c.tool, c.action])?;
@@ -620,7 +702,9 @@ pub(crate) fn write(
             r.call_id
         ])?;
     }
-    Ok(())
+    drop((insert, fts, update));
+    // A review may have cited calls of this session before they were indexed.
+    resolve_citations(cfg, conn, sid)
 }
 
 #[derive(Debug)]
@@ -811,7 +895,7 @@ fn lookup(
     call_id: &str,
     project: Option<&str>,
 ) -> Result<Option<Row>> {
-    conn.execute_batch(SCHEMA)?;
+    ensure(conn)?;
     Ok(conn
         .query_row(
             &format!("SELECT {ROW_COLUMNS} FROM tool_actions WHERE session_id=? AND call_id=? AND (?3 IS NULL OR project=?3)"),
@@ -821,26 +905,69 @@ fn lookup(
         .optional()?)
 }
 
-/// Called by `tool-evidence link` after a reviewer links an observation. The
-/// first link copies a scrubbed excerpt, or records that it was withheld;
-/// later links keep that row. An unresolvable call stores nothing, so a later
-/// link can still copy it once the session is indexed.
-pub(crate) fn pin(cfg: &Config, conn: &Connection, observation_id: i64) -> Result<&'static str> {
-    conn.execute_batch(SCHEMA)?;
+/// Copy one call's output into the store, once. `reviewed` comes from a
+/// human `tool-evidence link`, `derived` from a review that cited the call for
+/// a belief; a reviewed link upgrades a derived copy's origin. The never-copy
+/// list applies to both. An unresolvable call stores nothing, so a later
+/// attempt can still copy it once the session is indexed.
+pub(crate) fn pin_call(
+    cfg: &Config,
+    conn: &Connection,
+    sid: &str,
+    call_id: &str,
+    project: Option<&str>,
+    origin: &str,
+) -> Result<&'static str> {
+    ensure(conn)?;
+    if !matches!(origin, "reviewed" | "derived") {
+        return Err(Error::InvalidRequest);
+    }
     if let Some(status) = conn
         .query_row(
-            "SELECT status FROM tool_observation_excerpts WHERE observation_id=?",
-            [observation_id],
+            "SELECT status FROM tool_call_excerpts WHERE session_id=? AND call_id=?",
+            params![sid, call_id],
             |r| r.get::<_, String>(0),
         )
         .optional()?
     {
+        if origin == "reviewed" {
+            conn.execute(
+                "UPDATE tool_call_excerpts SET origin='reviewed' WHERE session_id=? AND call_id=?",
+                params![sid, call_id],
+            )?;
+        }
         return Ok(if status == "copied" {
             "copied"
         } else {
             "withheld"
         });
     }
+    let Some(found) = lookup(conn, sid, call_id, project)? else {
+        return Ok("unavailable");
+    };
+    if withheld(&found.action) {
+        conn.execute(
+            "INSERT INTO tool_call_excerpts(session_id, call_id, origin, status, reason, captured_at)
+             VALUES (?, ?, ?, 'withheld', 'never-copy list', ?)",
+            params![sid, call_id, origin, crate::utcnow()],
+        )?;
+        return Ok("withheld");
+    }
+    match resolve(cfg, &found) {
+        Ok(Resolved::Live(text, sha)) => {
+            conn.execute(
+                "INSERT INTO tool_call_excerpts(session_id, call_id, origin, status, excerpt, source_sha256, captured_at)
+                 VALUES (?, ?, ?, 'copied', ?, ?, ?)",
+                params![sid, call_id, origin, crop(&text, EXCERPT_CHARS), sha, crate::utcnow()],
+            )?;
+            Ok("copied")
+        }
+        _ => Ok("unavailable"),
+    }
+}
+
+/// Called by `tool-evidence link` after a reviewer links an observation.
+pub(crate) fn pin(cfg: &Config, conn: &Connection, observation_id: i64) -> Result<&'static str> {
     let (project, engine, session, call_id): (String, String, String, String) = conn.query_row(
         "SELECT project, engine, session_id, call_id FROM tool_observations WHERE id=?",
         [observation_id],
@@ -851,28 +978,151 @@ pub(crate) fn pin(cfg: &Config, conn: &Connection, observation_id: i64) -> Resul
     } else {
         session
     };
-    let Some(found) = lookup(conn, &sid, &call_id, Some(&project))? else {
-        return Ok("unavailable");
-    };
-    if withheld(&found.action) {
-        conn.execute(
-            "INSERT INTO tool_observation_excerpts(observation_id, status, reason, captured_at)
-             VALUES (?, 'withheld', 'never-copy list', ?)",
-            params![observation_id, crate::utcnow()],
+    pin_call(cfg, conn, &sid, &call_id, Some(&project), "reviewed")
+}
+
+/// Record the calls a derived conclusion cites as its evidence, by the tags
+/// its review digest showed, and copy their excerpts. `sid` is the reviewed
+/// session as the review job names it: a Codex session without its `codex:`
+/// prefix, or a part of a long transcript as `<sid>-<part>`.
+pub(crate) fn cite_calls(
+    cfg: &Config,
+    conn: &Connection,
+    bid: i64,
+    sid: &str,
+    refs: &Value,
+) -> Result<usize> {
+    ensure(conn)?;
+    let refs: Vec<String> = refs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|r| r.trim().trim_start_matches('#').to_ascii_lowercase())
+        .filter(|r| r.len() == 8 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+        .take(CITED_PER_CONCLUSION)
+        .collect();
+    let mut cited = 0;
+    for r in refs {
+        let have: i64 = conn.query_row(
+            "SELECT count(*) FROM belief_call_evidence WHERE belief_id=?",
+            [bid],
+            |row| row.get(0),
         )?;
-        return Ok("withheld");
-    }
-    match resolve(cfg, &found) {
-        Ok(Resolved::Live(text, sha)) => {
-            conn.execute(
-                "INSERT INTO tool_observation_excerpts(observation_id, status, excerpt, source_sha256, captured_at)
-                 VALUES (?, 'copied', ?, ?, ?)",
-                params![observation_id, crop(&text, EXCERPT_CHARS), sha, crate::utcnow()],
-            )?;
-            Ok("copied")
+        if have >= CITED_PER_BELIEF {
+            break;
         }
-        _ => Ok("unavailable"),
+        cited += conn.execute(
+            "INSERT OR IGNORE INTO belief_call_evidence(belief_id, session_id, call_ref, created)
+             VALUES (?, ?, ?, ?)",
+            params![bid, sid, r, crate::utcnow()],
+        )?;
     }
+    if cited > 0 {
+        resolve_citations(cfg, conn, sid)?;
+    }
+    Ok(cited)
+}
+
+/// Match pending citations of a session against its indexed calls. A tag
+/// resolves only when it names exactly one call of the cited session, its
+/// Codex form, or the session it is a part of.
+fn resolve_citations(cfg: &Config, conn: &Connection, sid: &str) -> Result<()> {
+    let bare = sid.strip_prefix("codex:").unwrap_or(sid);
+    let pending: Vec<(i64, String, String)> = conn
+        .prepare(
+            "SELECT belief_id, session_id, call_ref FROM belief_call_evidence
+             WHERE call_id IS NULL
+               AND (session_id = ?1 OR session_id = ?2 OR session_id LIKE ?2 || '-%')
+             LIMIT 1000",
+        )?
+        .query_map(params![sid, bare], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    for (bid, cited_sid, r) in pending {
+        let cited_bare = cited_sid.strip_prefix("codex:").unwrap_or(&cited_sid);
+        let matches: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT session_id, call_id FROM tool_actions
+                 WHERE call_ref = ?1
+                   AND (session_id = ?2 OR session_id = 'codex:' || ?2
+                        OR ?2 LIKE session_id || '-%'
+                        OR 'codex:' || ?2 LIKE session_id || '-%')
+                 LIMIT 2",
+            )?
+            .query_map(params![r, cited_bare], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let [(action_sid, call_id)] = matches.as_slice() else {
+            continue;
+        };
+        // The citation takes the indexed session's id, so it resolves to the
+        // same row `session --call` reads.
+        let moved = conn.execute(
+            "UPDATE OR IGNORE belief_call_evidence SET session_id=?, call_id=?
+             WHERE belief_id=? AND session_id=? AND call_ref=?",
+            params![action_sid, call_id, bid, cited_sid, r],
+        )?;
+        if moved == 0 {
+            // Another part of the transcript already cited this call for the
+            // same belief.
+            conn.execute(
+                "DELETE FROM belief_call_evidence WHERE belief_id=? AND session_id=? AND call_ref=?",
+                params![bid, cited_sid, r],
+            )?;
+            continue;
+        }
+        pin_call(cfg, conn, action_sid, call_id, None, "derived")?;
+    }
+    Ok(())
+}
+
+/// A superseded belief's call citations follow its evidence to the belief
+/// that replaced it.
+pub(crate) fn move_citations(conn: &Connection, from: i64, to: i64) -> Result<()> {
+    ensure(conn)?;
+    conn.execute(
+        "UPDATE OR IGNORE belief_call_evidence SET belief_id=? WHERE belief_id=?",
+        params![to, from],
+    )?;
+    conn.execute("DELETE FROM belief_call_evidence WHERE belief_id=?", [from])?;
+    Ok(())
+}
+
+/// The calls a belief cites, for `belief show`.
+pub(crate) fn belief_calls(conn: &Connection, bid: i64) -> Result<Value> {
+    ensure(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT c.session_id, c.call_id, c.call_ref, a.tool, a.action, e.origin, e.status
+         FROM belief_call_evidence c
+         LEFT JOIN tool_actions a ON a.session_id = c.session_id AND a.call_id = c.call_id
+         LEFT JOIN tool_call_excerpts e ON e.session_id = c.session_id AND e.call_id = c.call_id
+         WHERE c.belief_id = ? ORDER BY c.created, c.rowid LIMIT 50",
+    )?;
+    let mut calls = Vec::new();
+    for row in stmt.query_map([bid], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+        ))
+    })? {
+        let (sid, call_id, r, tool, action, origin, status) = row?;
+        calls.push(json!({
+            "session_id": scrub::scrub(&sid)?,
+            "call_id": call_id,
+            "ref": r,
+            "tool": tool,
+            "action": action.as_deref().map(scrub::scrub).transpose()?,
+            "excerpt": status,
+            "excerpt_origin": origin,
+        }));
+    }
+    Ok(json!(calls))
 }
 
 fn session_id(req: &Value) -> Result<&str> {
@@ -905,7 +1155,7 @@ pub(crate) fn session_actions(cfg: &Config, req: &Value) -> Result<Value> {
         .filter(|n| *n <= MAX_ACTIONS as u64)
         .ok_or(Error::InvalidRequest)?;
     let conn = store::connect(cfg)?;
-    conn.execute_batch(SCHEMA)?;
+    ensure(&conn)?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {ROW_COLUMNS} FROM tool_actions WHERE session_id=? ORDER BY call_line, id LIMIT ? OFFSET ?"
     ))?;
@@ -947,34 +1197,33 @@ pub(crate) fn call(cfg: &Config, req: &Value) -> Result<Value> {
         value["output"] = json!(crop(text, OUTPUT_CHARS));
         value["truncated"] = json!(text.chars().count() > OUTPUT_CHARS);
     }
-    conn.execute_batch(crate::tool_evidence::SCHEMA)?;
-    let bare = sid.strip_prefix("codex:").unwrap_or(sid);
-    let mut stmt = conn.prepare(
-        "SELECT o.id, e.status, e.excerpt, e.source_sha256, e.captured_at
-         FROM tool_observations o JOIN tool_observation_excerpts e ON e.observation_id = o.id
-         WHERE o.call_id = ? AND o.session_id = ? AND ((o.engine = 'codex') = (? <> ?))
-         ORDER BY o.id",
-    )?;
-    let mut excerpts = Vec::new();
-    for e in stmt.query_map(params![call_id, bare, sid, bare], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, String>(4)?,
-        ))
-    })? {
-        let (id, status, excerpt, sha, at) = e?;
-        excerpts.push(json!({
-            "observation_id": id,
-            "status": status,
-            "excerpt": excerpt.as_deref().map(scrub::scrub).transpose()?,
-            "source_sha256": sha,
-            "captured_at": at,
-        }));
-    }
-    value["excerpts"] = json!(excerpts);
+    value["excerpt"] = conn
+        .query_row(
+            "SELECT origin, status, excerpt, source_sha256, captured_at FROM tool_call_excerpts
+             WHERE session_id=? AND call_id=?",
+            params![found.session_id, found.call_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?
+        .map(|(origin, status, excerpt, sha, at)| -> Result<Value> {
+            Ok(json!({
+                "origin": origin,
+                "status": status,
+                "excerpt": excerpt.as_deref().map(scrub::scrub).transpose()?,
+                "source_sha256": sha,
+                "captured_at": at,
+            }))
+        })
+        .transpose()?
+        .unwrap_or(Value::Null);
     bounded(value)
 }
 
@@ -993,7 +1242,7 @@ pub(crate) fn search(cfg: &Config, req: &Value) -> Result<Value> {
     let slug = config::project_slug(Path::new(cwd));
     let all = req["all"] == true;
     let conn = store::connect(cfg)?;
-    conn.execute_batch(SCHEMA)?;
+    ensure(&conn)?;
     let scopes: &[Option<&str>] = if all {
         &[None]
     } else {
@@ -1343,7 +1592,7 @@ mod tests {
         );
         let excerpt: String = conn
             .query_row(
-                "SELECT excerpt FROM tool_observation_excerpts WHERE observation_id=1",
+                "SELECT excerpt FROM tool_call_excerpts WHERE call_id='toolu_ok' AND origin='reviewed'",
                 [],
                 |r| r.get(0),
             )
@@ -1355,20 +1604,17 @@ mod tests {
         assert_eq!(
             count(
                 &conn,
-                "SELECT count(*) FROM tool_observation_excerpts WHERE excerpt IS NOT NULL"
+                "SELECT count(*) FROM tool_call_excerpts WHERE excerpt IS NOT NULL"
             ),
             1
         );
-        assert_eq!(count(&conn, "SELECT count(*) FROM tool_observation_excerpts WHERE excerpt LIKE '%hunter2%' OR excerpt LIKE '%API=1%'"), 0);
+        assert_eq!(count(&conn, "SELECT count(*) FROM tool_call_excerpts WHERE excerpt LIKE '%hunter2%' OR excerpt LIKE '%API=1%'"), 0);
         // Linking again keeps the first copy.
         assert_eq!(
             crate::tool_evidence::link(&cfg, &request(1), &human).unwrap()["excerpt"],
             "copied"
         );
-        assert_eq!(
-            count(&conn, "SELECT count(*) FROM tool_observation_excerpts"),
-            3
-        );
+        assert_eq!(count(&conn, "SELECT count(*) FROM tool_call_excerpts"), 3);
         let listed =
             crate::tool_evidence::list(&cfg, &json!({"cwd":temp.path(),"belief":1})).unwrap();
         let rows = listed.as_array().unwrap();
@@ -1378,7 +1624,8 @@ mod tests {
         assert_eq!(by_id(1)["excerpt"], "copied");
         assert_eq!(by_id(4)["action"], Value::Null);
         let got = call(&cfg, &json!({"session_id":"s4","call":"toolu_ok"})).unwrap();
-        assert_eq!(got["excerpts"][0]["status"], "copied");
+        assert_eq!(got["excerpt"]["status"], "copied");
+        assert_eq!(got["excerpt"]["origin"], "reviewed");
     }
 
     #[test]
@@ -1486,6 +1733,290 @@ mod tests {
             &temp.path().join("logs/transcript.jsonl")
         ));
         assert!(!antigravity_transcript(&dir.join("transcript_full.jsonl")));
+    }
+
+    fn derived() -> Authority {
+        Authority::Derived {
+            agent: "fixture-reviewer".into(),
+            engine: "claude".into(),
+        }
+    }
+
+    fn conclusion(claim: &str, scope: &str, calls: Value) -> Value {
+        json!({"conclusions":[{"scope":scope,"claim":claim,"confidence":0.7,
+            "evidence":"from the run","calls":calls}]})
+    }
+
+    fn belief_id(conn: &Connection, claim: &str) -> i64 {
+        conn.query_row("SELECT id FROM beliefs WHERE claim=?", [claim], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn digest_tags_name_calls_and_leave_skill_rows_bare() {
+        assert_eq!(
+            digest_ref("Bash", &json!("toolu_a")),
+            format!(" [#{}]", call_ref("toolu_a"))
+        );
+        assert_eq!(call_ref("toolu_a").len(), 8);
+        assert_eq!(digest_ref("Skill", &json!("toolu_a")), "");
+        assert_eq!(digest_ref("Bash", &Value::Null), "");
+        assert_eq!(digest_ref("Bash", &json!("bad id with spaces")), "");
+    }
+
+    #[test]
+    fn a_derived_conclusion_keeps_excerpts_of_the_calls_it_cites() {
+        let (temp, cfg, slug) = fixture();
+        let body = [
+            tool_use("toolu_test", "Bash", json!({"command":"cargo test"})),
+            tool_result(
+                "toolu_test",
+                &format!("error: database not running {SECRET}"),
+                true,
+            ),
+            tool_use("toolu_env", "Bash", json!({"command":"cat .env"})),
+            tool_result("toolu_env", "DATABASE_URL=postgres://u:hunter2@db/x", false),
+            tool_use("toolu_ls", "Bash", json!({"command":"ls"})),
+            tool_result("toolu_ls", "src", false),
+        ]
+        .concat();
+        transcript(&cfg, &slug, "s5", &body);
+        crate::index::index(&cfg, &json!({})).unwrap();
+        // Three cited tags, one malformed, one per conclusion over the cap.
+        let calls = json!([
+            call_ref("toolu_test"),
+            format!("#{}", call_ref("toolu_env").to_uppercase()),
+            "not-a-tag",
+            call_ref("toolu_ls"),
+            "0123abcd"
+        ]);
+        let claim = "the test suite needs a running database";
+        let result = crate::review::derive_conclusions(
+            &cfg,
+            &conclusion(claim, "project", calls),
+            &slug,
+            "s5",
+            &derived(),
+        )
+        .unwrap();
+        assert_eq!(result["calls_cited"], 3);
+        let conn = store::connect(&cfg).unwrap();
+        let bid = belief_id(&conn, claim);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM belief_call_evidence WHERE call_id IS NOT NULL"
+            ),
+            3
+        );
+        let (origin, excerpt): (String, String) = conn
+            .query_row(
+                "SELECT origin, excerpt FROM tool_call_excerpts WHERE call_id='toolu_test'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(origin, "derived");
+        assert!(excerpt.contains("database not running") && !excerpt.contains(SECRET));
+        let env: (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, excerpt FROM tool_call_excerpts WHERE call_id='toolu_env'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(env, ("withheld".into(), None));
+        let shown = crate::standalone_ops::belief_show(&cfg, &json!({"belief_id":bid})).unwrap();
+        let calls: Vec<(String, String)> = shown["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["action"].as_str().unwrap().to_owned(),
+                    c["excerpt"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("cargo test", "copied"),
+                ("cat .env", "withheld"),
+                ("ls", "copied")
+            ]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        );
+        // A later session folding into the same belief stops at five calls.
+        let more = json!([call_ref("toolu_test"), call_ref("toolu_ls")]);
+        transcript(&cfg, &slug, "s5b", &body);
+        crate::index::index(&cfg, &json!({})).unwrap();
+        crate::review::derive_conclusions(
+            &cfg,
+            &conclusion(claim, "project", more.clone()),
+            &slug,
+            "s5b",
+            &derived(),
+        )
+        .unwrap();
+        crate::review::derive_conclusions(
+            &cfg,
+            &conclusion(claim, "project", json!([call_ref("toolu_env")])),
+            &slug,
+            "s5b",
+            &derived(),
+        )
+        .unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                &format!("SELECT count(*) FROM belief_call_evidence WHERE belief_id={bid}")
+            ),
+            5
+        );
+        // A reviewer's link upgrades the derived copy without recopying it.
+        conn.execute_batch(crate::tool_evidence::SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO tool_observations(id,project,source,engine,session_id,call_id,tool,outcome)
+             VALUES (1,?,'hook','claude','s5','toolu_test','Bash','failure')",
+            params![slug],
+        )
+        .unwrap();
+        let human = Authority::HumanReview {
+            agent: "fixture".into(),
+            engine: "human".into(),
+        };
+        let linked = crate::tool_evidence::link(
+            &cfg,
+            &json!({"cwd":temp.path(),"observation_id":1,"belief":bid}),
+            &human,
+        )
+        .unwrap();
+        assert_eq!(linked["excerpt"], "copied");
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM tool_call_excerpts WHERE call_id='toolu_test' AND origin='reviewed'"),
+            1
+        );
+    }
+
+    #[test]
+    fn citations_wait_for_their_session_and_resolve_across_transcript_parts() {
+        let (_temp, cfg, slug) = fixture();
+        let claim = "deploys need the region flag";
+        // Reviewed as part 2 of a long transcript, before the session is indexed.
+        crate::review::derive_conclusions(
+            &cfg,
+            &conclusion(claim, "project", json!([call_ref("toolu_dep")])),
+            &slug,
+            "s6-2",
+            &derived(),
+        )
+        .unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM belief_call_evidence WHERE call_id IS NULL"
+            ),
+            1
+        );
+        let body = [
+            tool_use("toolu_dep", "Bash", json!({"command":"./deploy"})),
+            tool_result("toolu_dep", "error: --region is required", true),
+        ]
+        .concat();
+        transcript(&cfg, &slug, "s6", &body);
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let (sid, call_id): (String, String) = conn
+            .query_row(
+                "SELECT session_id, call_id FROM belief_call_evidence",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((sid.as_str(), call_id.as_str()), ("s6", "toolu_dep"));
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM tool_call_excerpts WHERE origin='derived' AND excerpt LIKE '%--region%'"),
+            1
+        );
+        // Superseding the belief carries its citations to the replacement.
+        let old = belief_id(&conn, claim);
+        conn.execute(
+            "INSERT INTO beliefs(id,subject,claim,confidence,status) VALUES (900,?,'deploys need --region eu',0.6,'active')",
+            [format!("project:{slug}")],
+        )
+        .unwrap();
+        move_citations(&conn, old, 900).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM belief_call_evidence WHERE belief_id=900"
+            ),
+            1
+        );
+        // A behavioural inference never cites calls.
+        let result = crate::review::derive_conclusions(
+            &cfg,
+            &conclusion(
+                "prefers terse answers",
+                "user-model",
+                json!([call_ref("toolu_dep")]),
+            ),
+            &slug,
+            "s6",
+            &derived(),
+        )
+        .unwrap();
+        assert_eq!(result["calls_cited"], 0);
+    }
+
+    #[test]
+    fn stores_from_the_first_build_migrate_refs_and_reviewed_excerpts() {
+        let (_temp, cfg, _slug) = fixture();
+        let conn = store::connect(&cfg).unwrap();
+        conn.execute_batch(crate::tool_evidence::SCHEMA).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tool_actions (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL,
+               call_id TEXT NOT NULL, project TEXT NOT NULL, transcript TEXT NOT NULL, ts TEXT,
+               tool TEXT NOT NULL, action TEXT NOT NULL, call_line INTEGER NOT NULL,
+               result_line INTEGER, result_offset INTEGER, result_len INTEGER,
+               result_sha256 TEXT, is_error INTEGER, UNIQUE (session_id, call_id));
+             CREATE TABLE tool_observation_excerpts (
+               observation_id INTEGER PRIMARY KEY, status TEXT NOT NULL, excerpt TEXT,
+               source_sha256 TEXT, reason TEXT, captured_at TEXT NOT NULL);
+             INSERT INTO tool_actions(session_id,call_id,project,transcript,tool,action,call_line)
+               VALUES ('codex:t1','call_1','p','/x','shell','pytest',1);
+             INSERT INTO tool_observations(id,project,source,engine,session_id,call_id,tool,outcome)
+               VALUES (7,'p','hook','codex','t1','call_1','shell','failure');
+             INSERT INTO tool_observation_excerpts VALUES (7,'copied','2 failed','abc',NULL,'t');",
+        )
+        .unwrap();
+        ensure(&conn).unwrap();
+        let r: String = conn
+            .query_row("SELECT call_ref FROM tool_actions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(r, call_ref("call_1"));
+        let moved: (String, String, String) = conn
+            .query_row(
+                "SELECT session_id, origin, excerpt FROM tool_call_excerpts WHERE call_id='call_1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            moved,
+            ("codex:t1".into(), "reviewed".into(), "2 failed".into())
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM sqlite_master WHERE name='tool_observation_excerpts'"
+            ),
+            0
+        );
+        ensure(&conn).unwrap();
     }
 
     #[test]
