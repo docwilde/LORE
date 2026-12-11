@@ -355,7 +355,8 @@ fn parse_transcript_inner(
 }
 
 /// Import a snapshot of the owned native conversation admitted by the hook.
-/// Provider tool steps, reasoning and injected system context stay out of FTS.
+/// Provider tool steps, reasoning and injected system context stay out of the
+/// message FTS; tool calls go to the separate action index.
 pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str) -> Result<()> {
     let Some(file) = crate::files::open_regular_if_exists(path, MAX_FILE as usize)? else {
         return Ok(());
@@ -373,11 +374,17 @@ pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str
     };
     let st = descriptor(&file)?;
     let mut rows = Vec::new();
-    lines(&file, st.len(), |_, raw, _| {
+    let mut actions = crate::tool_actions::Extracted::default();
+    let mut calls = crate::tool_actions::AntigravityCalls::default();
+    let mut offset = 0u64;
+    lines(&file, st.len(), |number, raw, _| {
+        let at = offset;
+        offset += raw.len() as u64;
         if raw.trim().is_empty() {
             return Ok(());
         }
         let row: Value = serde_json::from_str(raw).map_err(|_| Error::Changed)?;
+        crate::tool_actions::extract_antigravity(&mut actions, &mut calls, &row, raw, number, at);
         if row["status"] != "DONE" {
             return Ok(());
         }
@@ -447,6 +454,9 @@ pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str
     }
     tx.execute("DELETE FROM msg WHERE session_id=?", [sid])?;
     write_rows(&tx, sid, &project, &rows)?;
+    // Each Stop reads the whole transcript, so its actions replace the last set.
+    crate::tool_actions::delete_session(&tx, sid)?;
+    crate::tool_actions::write(&tx, sid, &project, path, &actions)?;
     tx.execute(
         "INSERT INTO sessions(session_id,project,cwd,first_ts,last_ts,messages,engine)
          VALUES(?,?,?,?,?,?,'antigravity') ON CONFLICT(session_id) DO UPDATE

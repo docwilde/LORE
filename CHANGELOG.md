@@ -4,8 +4,8 @@
 
 **Tool actions and output pointers**
 
-- Index each tool call's name and scrubbed arguments from Claude Code and Codex
-  transcripts. `lore session <id> --actions` lists a session's calls with their
+- Index each tool call's name and scrubbed arguments from Claude Code, Codex
+  and Antigravity transcripts. `lore session <id> --actions` lists a session's calls with their
   outcome; `lore search --actions <terms>` searches them.
 - Keep tool output in the transcript. Each call records the byte range and
   SHA-256 of the line that holds its result, and `lore session <id> --call <id>`
@@ -16,6 +16,9 @@
   withheld. `lore tool-evidence list` shows each observation's action and
   excerpt status.
 - Action rows never enter `msg` or the sync log.
+- Antigravity's `Stop` hook pairs each call in a `PLANNER_RESPONSE` step with
+  the `GENERIC` step that holds its result. The call takes that step's id,
+  `step-N`, which is the id its `PostToolUse` observation already carries.
 - Sessions indexed before this release gain actions only for new lines. Run
   `lore index --force` once to index the calls of existing transcripts.
 
