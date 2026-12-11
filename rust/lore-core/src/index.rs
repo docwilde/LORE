@@ -312,15 +312,38 @@ fn stamp(st: &fs::Metadata) -> String {
     )
 }
 pub fn parse_transcript_fd(file: &File, codex: bool) -> Result<(Metadata, Vec<Message>)> {
+    let (meta, rows, _) = parse_transcript_inner(file, codex, false)?;
+    Ok((meta, rows))
+}
+/// The indexing parse: messages for `msg`, plus each tool call and the
+/// location of its result for `tool_actions`.
+pub(crate) fn parse_transcript_actions_fd(
+    file: &File,
+    codex: bool,
+) -> Result<(Metadata, Vec<Message>, crate::tool_actions::Extracted)> {
+    parse_transcript_inner(file, codex, true)
+}
+fn parse_transcript_inner(
+    file: &File,
+    codex: bool,
+    want_actions: bool,
+) -> Result<(Metadata, Vec<Message>, crate::tool_actions::Extracted)> {
     let st = descriptor(file)?;
     let mut meta = Metadata {
         engine: if codex { "codex" } else { "claude" }.into(),
         ..Metadata::default()
     };
     let mut rows = Vec::new();
-    lines(file, st.len(), |_, raw, _| {
+    let mut actions = crate::tool_actions::Extracted::default();
+    let mut offset = 0u64;
+    lines(file, st.len(), |number, raw, _| {
+        let at = offset;
+        offset += raw.len() as u64;
         if let Ok(v) = serde_json::from_str(raw) {
-            parse_record(&mut meta, &mut rows, &v, codex)?
+            parse_record(&mut meta, &mut rows, &v, codex)?;
+            if want_actions {
+                crate::tool_actions::extract(&mut actions, &v, raw, number, at, codex)
+            }
         }
         Ok(())
     })?;
@@ -328,8 +351,122 @@ pub fn parse_transcript_fd(file: &File, codex: bool) -> Result<(Metadata, Vec<Me
     meta.title = safe_optional(&meta.title)?;
     meta.first_ts = safe_optional(&meta.first_ts)?;
     meta.last_ts = safe_optional(&meta.last_ts)?;
-    Ok((meta, rows))
+    Ok((meta, rows, actions))
 }
+
+/// Import a snapshot of the owned native conversation admitted by the hook.
+/// Provider tool steps, reasoning and injected system context stay out of the
+/// message FTS; tool calls go to the separate action index.
+pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str) -> Result<()> {
+    let Some(file) = crate::files::open_regular_if_exists(path, MAX_FILE as usize)? else {
+        return Ok(());
+    };
+    let version = |st: &fs::Metadata| {
+        (
+            st.dev(),
+            st.ino(),
+            st.len(),
+            st.mtime(),
+            st.mtime_nsec(),
+            st.ctime(),
+            st.ctime_nsec(),
+        )
+    };
+    let st = descriptor(&file)?;
+    let mut rows = Vec::new();
+    let mut actions = crate::tool_actions::Extracted::default();
+    let mut calls = crate::tool_actions::AntigravityCalls::default();
+    let mut offset = 0u64;
+    lines(&file, st.len(), |number, raw, _| {
+        let at = offset;
+        offset += raw.len() as u64;
+        if raw.trim().is_empty() {
+            return Ok(());
+        }
+        let row: Value = serde_json::from_str(raw).map_err(|_| Error::Changed)?;
+        crate::tool_actions::extract_antigravity(&mut actions, &mut calls, &row, raw, number, at);
+        if row["status"] != "DONE" {
+            return Ok(());
+        }
+        let Some(text) = row["content"].as_str() else {
+            return Ok(());
+        };
+        let (role, text) = match (row["type"].as_str(), row["source"].as_str()) {
+            (Some("USER_INPUT"), Some("USER_EXPLICIT")) => {
+                // The CLI appends clock and settings annotations to wrapped input.
+                let request = text.strip_prefix("<USER_REQUEST>\n")
+                    .and_then(|body| body.rsplit_once("\n</USER_REQUEST>"))
+                    .map_or(text, |(request, _)| request);
+                ("user", request)
+            }
+            (Some("PLANNER_RESPONSE"), Some("MODEL")) => ("assistant", text),
+            _ => return Ok(()),
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(());
+        }
+        if rows.len() == MAX_MESSAGES {
+            return Err(Error::TooLarge);
+        }
+        rows.push(Message {
+            ts: scrub::scrub(&string(&row["created_at"], 128).unwrap_or_default())?,
+            role: role.into(),
+            content: clean_text(text)?,
+        });
+        Ok(())
+    })?;
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Ok(());
+    };
+    let cwd_text = scrub::scrub(cwd.to_str().ok_or(Error::InvalidRequest)?)?;
+    let project = config::project_slug(cwd);
+    let mut conn = store::connect(cfg)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Recheck under the index lock so a late hook cannot replace newer rows
+    // with a snapshot captured before another Stop notification.
+    let current = crate::files::open_regular(path, MAX_FILE as usize)?;
+    if version(&st) != version(&current.metadata()?) {
+        return Err(Error::Changed);
+    }
+    let existing = tx
+        .query_row(
+            "SELECT engine,project,cwd FROM sessions WHERE session_id=?",
+            [sid],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    if existing
+        .as_ref()
+        .is_some_and(|(engine, saved_project, saved_cwd)| {
+            engine != "antigravity"
+                || saved_project.as_deref() != Some(project.as_str())
+                || saved_cwd.as_deref() != Some(cwd_text.as_str())
+        })
+    {
+        return Err(Error::Changed);
+    }
+    tx.execute("DELETE FROM msg WHERE session_id=?", [sid])?;
+    write_rows(&tx, sid, &project, &rows)?;
+    // Each Stop reads the whole transcript, so its actions replace the last set.
+    crate::tool_actions::delete_session(&tx, sid)?;
+    crate::tool_actions::write(cfg, &tx, sid, &project, path, &actions)?;
+    tx.execute(
+        "INSERT INTO sessions(session_id,project,cwd,first_ts,last_ts,messages,engine)
+         VALUES(?,?,?,?,?,?,'antigravity') ON CONFLICT(session_id) DO UPDATE
+         SET first_ts=excluded.first_ts,last_ts=excluded.last_ts,messages=excluded.messages",
+        params![sid, project, cwd_text, first.ts, last.ts, crate::beliefs::sql_integer(rows.len())?],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn msgs_payload(conn: &Connection, sid: &str) -> Result<Value> {
     // Read the current persisted snapshot inside the caller's mutation lock.
     let mut stmt = conn
@@ -487,19 +624,26 @@ pub fn index_live_fd(
         };
         let original = (meta.cwd.clone(), meta.title.clone(), meta.engine.clone());
         let mut rows = Vec::new();
+        let mut actions = crate::tool_actions::Extracted::default();
+        let mut offset = 0u64;
         let mut consumed = start;
         let mut incomplete = false;
         if start == 0 {
             conn.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+            crate::tool_actions::delete_session(conn, &sid)?;
         }
         let total = lines(file, st.len(), |i, raw, newline| {
+            // Every line advances the offset, including those already indexed.
+            let at = offset;
+            offset += raw.len() as u64;
             if i <= start {
                 return Ok(());
             }
             match serde_json::from_str::<Value>(raw) {
                 Ok(v) => {
                     consumed = i;
-                    parse_record(&mut meta, &mut rows, &v, false)?
+                    parse_record(&mut meta, &mut rows, &v, false)?;
+                    crate::tool_actions::extract(&mut actions, &v, raw, i, at, false)
                 }
                 Err(_) => {
                     if newline {
@@ -525,6 +669,11 @@ pub fn index_live_fd(
         meta.first_ts = safe_optional(&meta.first_ts)?;
         meta.last_ts = safe_optional(&meta.last_ts)?;
         write_rows(conn, &sid, &project, &rows)?;
+        if meta.internal {
+            crate::tool_actions::delete_session(conn, &sid)?;
+        } else {
+            crate::tool_actions::write(cfg, conn, &sid, &project, logical_path, &actions)?;
+        }
         if !rows.is_empty()
             || (meta.cwd.clone(), meta.title.clone(), meta.engine.clone()) != original
             || start == 0
@@ -670,6 +819,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
     for thread in &threads {
         let sid = format!("codex:{thread}");
         tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+        crate::tool_actions::delete_session(&tx, &sid)?;
         tx.execute("DELETE FROM sessions WHERE session_id=?", [sid])?;
     }
     let mut claude = Vec::new();
@@ -692,7 +842,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         // Full parsing precedes native-cache admission: session_meta may occur
         // after a large preamble, and a new sidecar must still remove duplicates.
         let parsed = if native {
-            match parse_transcript_fd(&file, true) {
+            match parse_transcript_actions_fd(&file, true) {
                 Ok(parsed) => Some(parsed),
                 Err(Error::TooLarge) => {
                     refused += 1;
@@ -703,7 +853,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         } else {
             None
         };
-        if let Some((meta, _)) = &parsed {
+        if let Some((meta, _, _)) = &parsed {
             if meta
                 .session_id
                 .as_ref()
@@ -719,9 +869,9 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         }
         // A file past the size limits is refused alone; one such transcript
         // must not roll back the whole run and freeze every other session.
-        let (meta, rows) = match parsed {
+        let (meta, rows, actions) = match parsed {
             Some(v) => v,
-            None => match parse_transcript_fd(&file, false) {
+            None => match parse_transcript_actions_fd(&file, false) {
                 Ok(parsed) => parsed,
                 Err(Error::TooLarge) => {
                     refused += 1;
@@ -734,6 +884,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             let (sid, project) = identity(&path)?;
             mark_internal_reviewed(&tx, &sid, &project)?;
             tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+            crate::tool_actions::delete_session(&tx, &sid)?;
             tx.execute("DELETE FROM sessions WHERE session_id=?", [&sid])?;
             tx.execute(
                 "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
@@ -758,6 +909,8 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         };
         tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
         write_rows(&tx, &sid, &project, &rows)?;
+        crate::tool_actions::delete_session(&tx, &sid)?;
+        crate::tool_actions::write(cfg, &tx, &sid, &project, &path, &actions)?;
         tx.execute("INSERT OR REPLACE INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?)",params![sid,project,meta.cwd,meta.title,meta.first_ts,meta.last_ts,crate::beliefs::sql_integer(rows.len())?,meta.engine])?;
         tx.execute(
             "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",

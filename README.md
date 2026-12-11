@@ -3,7 +3,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/status-beta-f59f00" alt="beta: the store migrates itself; command surfaces can still change">
   <a href="https://github.com/docwilde/LORE/releases"><img src="https://img.shields.io/github/v/release/docwilde/LORE?label=release&color=ff7f50" alt="latest release"></a>
-  <img src="https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20DOXA-shared%20memory-d97757" alt="shared memory for Claude Code, Codex, and DOXA">
+  <img src="https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-shared%20memory-d97757" alt="shared memory for Claude Code, Codex, and Google Antigravity">
   <img src="https://img.shields.io/badge/curated%20proposals-reviewed-2f9e44" alt="curated memory proposals require review">
   <img src="https://img.shields.io/badge/search-SQLite%20FTS5-044a64" alt="SQLite FTS5 search">
   <img src="https://img.shields.io/badge/search-no%20embeddings%20or%20API%20calls-555" alt="search uses no embeddings or API calls">
@@ -12,9 +12,12 @@
 
 # LORE — Lots Of Reconciled Engrams
 
-**Persistent memory shared by Claude Code, Codex, and DOXA.** Curated facts
-are hard-capped; curated proposals wait for review. Derived beliefs retain their
-evidence and appear on request or through explicitly enabled context.
+**Shared local memory for Claude Code, Codex, and Gemini via Google Antigravity.**
+LORE carries curated facts across sessions, keeps citations on derived beliefs,
+and makes earlier conversations searchable. Each agent loads memory through
+native hooks when configured.
+
+[Claude Code setup](#claude-code) · [Codex setup](#codex) · [Google Antigravity setup](#google-antigravity)
 
 > [!WARNING]
 > **Beta.** Commands, caps, and configuration may change between releases.
@@ -30,22 +33,20 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-[LORE 0.62.32](https://github.com/docwilde/LORE/releases/tag/v0.62.32) records
-tool outcomes by default and lets reviewers link them to beliefs and learned
-recipes.
+LORE 0.62.38 indexes tool calls and keeps excerpts of the calls a belief cites.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.38)
 
-[LORE 0.62.31](https://github.com/docwilde/LORE/releases/tag/v0.62.31) documents
-shared memory for Gemini sessions through Google Antigravity in DOXA.
-
-[LORE 0.62.30](https://github.com/docwilde/LORE/releases/tag/v0.62.30) adds
-paged pending review, protected cleanup, and optional shared skill usage.
-
-- **Claude Code, Codex, and DOXA memory.** Share one native store for capped
-  user and project facts across engines; host facts stay local.
+- **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
+  user and project facts from the same local store. Host facts stay local.
 - **Beliefs with evidence.** Query conclusions, citations, and their graph on
   demand, or enable experimental, bounded graph context.
-- **Session search.** Local FTS5 index of Claude Code, DOXA, and Codex transcripts.
+- **Session search.** SQLite FTS5 searches indexed Claude Code, Codex,
+  Antigravity, and DOXA transcripts locally.
+- **Team sharing.** Publish selected session summaries, project beliefs, and
+  exact skill revisions to a team account. [Team sharing guide](docs/team-sharing.md)
 - **File maps.** A short `path — purpose` guide to important project files.
+- **AST codegraph.** Inspect Rust and Python definitions, imports, call sites,
+  and module layout in the current Git worktree. [Codegraph commands](docs/manual.md#ast-codegraph)
 - **Bounded pending review.** [Page through large queues](docs/pending-pages.md)
   while preserving human review of each complete, exact proposal.
 - **Reviewed cleanup.** [Preview diagnostic retention and select orphaned
@@ -58,8 +59,10 @@ paged pending review, protected cleanup, and optional shared skill usage.
   attempted calls and independent verification.
 - **Cross-machine sync.** Signed hub, peer, or offline transfer, with optional
   [skill usage counters](docs/skill-usage-sync.md); off by default.
-- **Agent integration.** Claude Code and Codex plugins inject startup context;
-  interactive CLI writes apply directly, while hooks and model tools stage proposals.
+- **Project sharing pilot.** Publish reviewed beliefs, skill revisions, and
+  session summaries to a project-bound team account. [Team sharing](docs/team-sharing.md)
+- **Native startup hooks.** Claude Code, Codex, and Google Antigravity load
+  workspace memory when a session starts.
 
 Engine-origin labels add context, not authority. The [manual](docs/manual.md)
 explains the write gates, hooks, and belief model.
@@ -68,15 +71,20 @@ Use `/lore:filemap` to inspect file maps; `LORE_FILEMAP_CAP` and
 
 ## Install
 
-```
-/plugin marketplace add docwilde/lore
-/plugin install lore
+### Claude Code
+
+Install Rust if you need to build the native carrier. [Rust installation](https://rustup.rs)
+
+In a Claude Code session, run these commands in order.
+
+```text
+/plugin marketplace add docwilde/LORE
+/plugin install lore@lore
 /lore:setup
 ```
 
-The plugin uses the native Rust CLI. Install Rust with [rustup](https://rustup.rs)
-if `lore-rs` is not already installed; the first `/lore:setup` builds it once
-in a private disk cache. Hooks use the installed carrier and never build during
+The first `/lore:setup` builds the native carrier in a private disk cache
+when a compatible `lore-rs` is unavailable. Hooks use the installed carrier and never build during
 startup. From a checkout, use `./task build` or `./task install`.
 The carrier may use a newer patch release within the plugin’s major/minor
 version; preview versions require an exact match.
@@ -95,6 +103,110 @@ directory. Store paths and identity remain process configuration. Saved credenti
 
 **First run:** review only looks forward, so run `/lore:backfill project` once to derive existing sessions into the belief store.
 
+### Codex
+
+With Rust and the Codex CLI installed, build the native carrier and register
+LORE’s MCP server from your terminal.
+
+```sh
+git clone https://github.com/docwilde/LORE.git
+cd LORE
+./task install
+codex mcp add lore --env LORE_ENGINE=codex -- \
+  "$HOME/.local/bin/lore-rs" mcp --engine codex
+```
+
+Start a fresh Codex session to use LORE’s memory, beliefs, evidence, and session
+search tools. Run `codex mcp list` to check the registration. Set `LORE_ROOT` if
+your shared store lives outside `~/.claude/lore`.
+
+#### Load memory at startup
+
+Keep `~/.local/bin` on `PATH`. Add this `SessionStart` entry to `hooks.json`
+in `${CODEX_HOME:-$HOME/.codex}`. Keep any hooks you already have.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "lore-rs hook --engine codex --event session-start",
+            "timeout": 10,
+            "additionalContextLimit": 16000
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Open Codex in your project and use `/hooks` to review and trust the LORE hook.
+Start a fresh session to load the shared user and project snapshot. Review the
+hook again after its command changes. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+
+#### Recall past sessions
+
+Run `lore index` to index local Codex, Claude Code, and DOXA transcripts. Use
+`lore search "terms" --all` to find a match and `lore session <id>` to read it.
+Indexing and search stay local and use SQLite FTS5.
+
+Interactive CLI writes can apply directly. Hook and model writers stage
+proposals for review with `lore pending`. The MCP tool `lore_remember` always
+stages a proposal.
+
+#### Install the local skill
+
+From the checkout, link the [Codex skill](codex/skills/lore/SKILL.md) to give
+Codex instructions for explicit recall and memory writes.
+
+```sh
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+ln -s "$(pwd)/codex/skills/lore" "${CODEX_HOME:-$HOME/.codex}/skills/lore"
+```
+
+### Google Antigravity
+
+With Rust and the Antigravity CLI (`agy`) installed, build LORE and install the
+standalone plugin. Keep `agy` and the native `lore-rs` carrier on `PATH`. The
+carrier installs to `~/.local/bin` by default.
+
+```sh
+git clone https://github.com/docwilde/LORE.git
+cd LORE
+./task install
+agy plugin install "$PWD/antigravity"
+```
+
+Start a new Gemini conversation with one workspace open. Use the same LORE store
+as your other agents. Set `LORE_ROOT` if you keep the store outside `~/.claude/lore`.
+
+| Native hook | What it does |
+| --- | --- |
+| `SessionStart` | Loads the shared user and workspace memory into a new conversation. |
+| `Stop` | Indexes scrubbed user and assistant messages locally when the agent is idle. |
+| `PostToolUse` | Records reported tool outcomes for later review. |
+
+Use `lore search "terms"` from the workspace to find indexed messages. Start
+a fresh conversation to load an updated snapshot. Antigravity may retain the
+startup context in its own history. Set `LORE_DISABLE_INJECT=1` to turn off
+startup memory, `LORE_DISABLE_INDEX=1` to turn off transcript indexing, or
+`LORE_TOOL_EVIDENCE=0` to turn off tool evidence recording. [Tool evidence guide](docs/tool-evidence.md)
+
+### oh-my-pi
+
+[`omp/lore.ts`](omp/lore.ts) injects the shared user and project snapshot with the first prompt and after clear and compaction. It reads context only: no transcript indexing, review or tool evidence. `LORE_RS` overrides the carrier path.
+
+```sh
+./task install
+mkdir -p ~/.omp/agent/extensions
+ln -s "$(pwd)/omp/lore.ts" ~/.omp/agent/extensions/lore.ts
+```
+
 ### Windows
 
 Native Windows is not supported yet. The `bin/lore` launcher and `./task`
@@ -109,72 +221,12 @@ filesystem (for example, under `~/`), then follow the install steps above.
 This WSL 2 setup has not been verified in LORE CI; see the
 [platform notes](docs/manual.md#platform-support) before relying on it.
 
-### Antigravity in DOXA
-
-[DOXA](https://github.com/docwilde/doxa/blob/main/docs/antigravity.md) connects to Google Antigravity on native Linux. Gemini sessions in DOXA receive LORE memory with their first prompt and contribute scrubbed transcripts to local LORE session search. Use `DOXA_LORE=0` to disable memory injection and indexing for a session.
-
-### Codex
-
-LORE supports Codex through the portable [`plugin.json`](plugin.json) and
-its [startup, prompt and tool hooks](codex/hooks/hooks.json). Enable the full plugin,
-then review and trust its hooks with `/hooks` in Codex. Once trusted, the startup
-hook injects the shared user and current project snapshot at startup, resume,
-clear, compaction, and fork. Codex requires a new review when a hook changes; see its
-[hook trust documentation](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks).
-Claude Code, Codex, and DOXA read the same store; set `LORE_ROOT` when using a
-store other than `~/.claude/lore`.
-
-The [Codex skill](codex/skills/lore/SKILL.md) supports explicit recall and
-memory writes. Index local Codex, Claude Code, and DOXA transcripts with
-`lore index`, search them with `lore search "terms" --all`, and read a match
-with `lore session <id>`. Indexing and search stay local and use SQLite FTS5.
-The Codex injection hooks read context without indexing transcripts or
-scheduling review.
-
-Interactive Codex sessions can apply CLI memory writes directly. Calls
-classified as hooks or detached/model writers stage proposals; inspect them
-with `lore pending` and resolve the exact reviewed
-proposal in the native terminal or DOXA. The MCP tool `lore_remember` always
-stages a proposal. A proposal or search result is not an approved fact.
-
-The plugin declares its startup and prompt hooks and skills. Register the native
-MCP server separately to give Codex tools for curated memory, beliefs and evidence,
-graph traversal, session search, and staged memory proposals. From this checkout:
-
-```sh
-./task install
-codex mcp add lore --env LORE_ENGINE=codex -- "$HOME/.local/bin/lore-rs" mcp --engine codex
-```
-
-Restart Codex to load the registered server.
-
-For a skill-only local setup from this checkout:
-
-```sh
-mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
-ln -s "$(pwd)/codex/skills/lore" "${CODEX_HOME:-$HOME/.codex}/skills/lore"
-```
-
-The skill calls LORE's CLI against the shared store when a task needs recall.
-This skill-only setup does not install the automatic SessionStart hook;
-install the full Codex plugin for startup context injection.
-
-### oh-my-pi
-
-[`omp/lore.ts`](omp/lore.ts) injects the shared user and project snapshot with the first prompt and after clear and compaction. It reads context only: no transcript indexing, review or tool evidence. `LORE_RS` overrides the carrier path.
-
-```sh
-./task install
-mkdir -p ~/.omp/agent/extensions
-ln -s "$(pwd)/omp/lore.ts" ~/.omp/agent/extensions/lore.ts
-```
-
 ## Memory and graph context
 
 Claude Code refreshes curated memory on prompt submission when its content
-changes by default (`LORE_REFRESH_ON_CHANGE=0` opts out). The bundled Codex
-hook supplies startup snapshots; read back changes during a session with
-`lore memory show` or the MCP tool `lore_memory_list`.
+changes by default (`LORE_REFRESH_ON_CHANGE=0` opts out). Codex and Antigravity
+load startup snapshots. Read back current memory with `lore memory show` or
+the MCP tool `lore_memory_list` where the server is configured.
 
 Replacements and removals require a unique `--match`. Empty or whitespace-only
 replacement text is refused; use `memory remove` to delete an entry:
@@ -190,10 +242,10 @@ An absent entry reports `match_not_found`; multiple matches report
 Graph context is experimental and off by default. Enable it in the shared
 settings with `lore config set LORE_GRAPH_CONTEXT 1`. Its defaults are a
 1,200-character budget (`LORE_GRAPH_CONTEXT_CAP`) and one relation hop
-(`LORE_GRAPH_CONTEXT_HOPS`). The Claude prompt hook and bundled Codex startup
-and `UserPromptSubmit` hooks inject the bounded block. Codex retrieves graph
-context on the first prompt and subsequent prompts; retrieval failures leave
-startup memory available and omit the graph block.
+(`LORE_GRAPH_CONTEXT_HOPS`). The Claude Code prompt hook injects the bounded
+block. In Codex, use the startup hook above and add a `UserPromptSubmit` hook
+that calls `lore-rs hook --engine codex --event prompt` to retrieve graph
+context on prompts. Startup memory stays available if graph retrieval fails.
 With graph context enabled, `lore graph context --prompt "topic terms"` reads
 the block explicitly. `lore graph stats`, `lore graph neighbours <id>`, and the
 MCP tool `lore_belief_neighbours` support on-demand inspection and traversal.
@@ -284,8 +336,8 @@ LORE provides a canonical **Rust module** for
 [DOXA](https://github.com/docwilde/doxa): memory, beliefs, review, context and
 session search share the existing files, SQLite store and signed sync log.
 See the [native core guide](docs/native-core.md) for build commands and contracts.
-Claude Code and Codex hooks, the standalone CLI, MCP, review and sync transports
-use this native core. The Python `lore_core`
+The standalone CLI, provider hooks, MCP, review, and sync transports use
+this native core. The Python `lore_core`
 [library](docs/manual.md#lore_core-as-a-library) remains a compatibility reference
 and interoperability test oracle.
 
@@ -302,7 +354,7 @@ and interoperability test oracle.
 Curated memory follows the [Hermes Agent](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory)
 pattern: hard caps, a reviewer that proposes but never applies, and stable
 context with change-detected refresh in Claude Code and startup snapshots in
-Codex. The belief layer uses [Honcho](https://github.com/plastic-labs/honcho)'s
+Codex and Antigravity. The belief layer uses [Honcho](https://github.com/plastic-labs/honcho)'s
 deriver/dreamer/dialectic split, stored locally in SQLite.
 
 The name means the accumulated knowledge of a craft — and, coincidentally, Data's brother in TNG. The logo's amber is a positronic wink at that.

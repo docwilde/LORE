@@ -98,9 +98,49 @@
     "completed_run": "a1e62fb000d061a80f4ee643164acc4a23a875fc77dab5c7142ba95701f0e0ca",
     "later_status_check": "01a14a15a29506e7a286152a8f25d61cb6d046921f585925e970d57e897b4f92"
   },
+  "strict_tailnet_rerun": {
+    "date_utc": "2026-12-01",
+    "result": "passed",
+    "transport": "loopback_ssh_forward_over_tailnet",
+    "distinct_tailnet_peers": true,
+    "ssh_server_matches_api_ip": true,
+    "strict_host_key_checking": true,
+    "direct_http_reachable": false,
+    "native_cli": "0.62.36",
+    "native_cli_sha256": "2ca829ecc62bdbcb3dcb7e8549619a55f0e294acb26d6e217f8f7be7e750d20e",
+    "hub": "0.3.0",
+    "hub_source_commit": "9e8890d9ffae2b218489c1c88f7c3362395d2780",
+    "source_archive_sha256": "8676b2d5ecabca3ad8b8e8592eadf7598e9ff175507752aacd5bd6fe4670cbc6",
+    "staged_source_files_verified": 54,
+    "installed_package_files_verified": 13,
+    "successful_native_commands": 18,
+    "health_status": 200,
+    "unauthenticated_get_ops_status": 401,
+    "unauthenticated_post_ops_status": 401,
+    "exact_fixture_facts": 4,
+    "independently_verified_signed_ops_per_store": 4,
+    "curated_byte_identical": true,
+    "ledger_curated_bytes_and_cursors_stable_on_repeat": true,
+    "forced_replay_duplicates_per_client": 2,
+    "banked_cursors": {
+      "A": {"pushed_seq": 2, "pulled_cursor": "4"},
+      "B": {"pushed_seq": 4, "pulled_cursor": "2"}
+    },
+    "cleanup": {
+      "containers_absent": true,
+      "volume_absent": true,
+      "networks_absent": true,
+      "client_fixture_roots_removed": true,
+      "temporary_ssh_forward_stopped": true,
+      "test_image_and_sentinel_removed": true,
+      "remote_workspace_removed": true,
+      "published_port_closed": true
+    },
+    "receipt_sha256": "5656b8ec79cf8fb78953e3e508543d2f4d61848c6fff5f7f44021f3ab948f658",
+    "direct_http_probe_receipt_sha256": "b4e09e1a0655ec17db0a9118b9cadb53909f1e0ec3b17215742a4913d2c5776c"
+  },
   "remaining_gaps": [
-    "No successful strict Tailnet-only control and tunnel convergence receipt.",
-    "Later Tailnet SSH timeout prevented fresh remote cleanup confirmation.",
+    "Direct HTTP was unreachable in the December 1 Tailnet test. The loopback SSH forward passed.",
     "Synthetic user-memory results do not establish project mapping, pagination, retention, or real-data recovery."
   ]
 }

@@ -154,6 +154,16 @@ class TestDormancyFlip(DBTest):
         conn.commit()
         self.assertEqual(self._status(conn, bid), "active")
 
+    def test_legacy_audit_contradiction_does_not_count_toward_dormancy(self):
+        conn = self.connect()
+        bid = _belief(conn, "legacy audit contradicted a belief", 0.9)
+        lore.record_outcome(conn, bid, "contradicted", "audit")
+        lore.record_outcome(conn, bid, "contradicted", "user")
+        self.assertEqual(self._status(conn, bid), "active")
+        self.assertEqual(lore.outcome_counts(conn, bid), (0, 1, 0))
+        lore.record_outcome(conn, bid, "contradicted", "user")
+        self.assertEqual(self._status(conn, bid), "dormant")
+
     def test_terminal_status_is_not_overwritten(self):
         conn = self.connect()
         bid = _belief(conn, "dormancy superseded claim", 0.9)
@@ -180,25 +190,41 @@ class TestStatsBuckets(DBTest):
         with contextlib.redirect_stdout(buf):
             self.assertEqual(lore.cmd_stats(argparse.Namespace()), 0)
         out = buf.getvalue()
-        # 2 beliefs, 4 outcomes, precision 2/(2+1+1) = 0.50
-        self.assertRegex(out, re.compile(r"^\s*0\.3\s+2\s+4\s+0\.50\s*$", re.MULTILINE))
+        # 2 beliefs, 2 eligible outcomes, precision 1/(1+1) = 0.50
+        self.assertRegex(out, re.compile(r"^\s*0\.3\s+2\s+2\s+0\.50\s*$", re.MULTILINE))
         m = re.search(r"UNCALIBRATED — n=(\d+), display gate at 100", out)
         self.assertIsNotNone(m)  # this test DB never reaches 100 rows
         total = lore.db_connect().execute(
-            "SELECT count(*) FROM belief_outcomes").fetchone()[0]
+            "SELECT count(*) FROM belief_outcomes WHERE source <> 'audit'").fetchone()[0]
         self.assertEqual(int(m.group(1)), total)
+
+    def test_consult_uses_only_eligible_outcomes(self):
+        conn = self.connect()
+        bid = _belief(conn, "consultcalibration fixture claim", 0.7)
+        for event, source in (("confirmed", "audit"), ("stale", "audit"),
+                              ("confirmed", "user")):
+            lore.record_outcome(conn, bid, event, source)
+        conn.commit()
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            lore.cmd_consult(argparse.Namespace(query=["consultcalibration"], limit=8))
+        self.assertIn("CITE ONLY", report.getvalue())
+        self.assertIn("(uncalibrated, n=1)", report.getvalue())
+        self.assertEqual(conn.execute(
+            "SELECT count(*) FROM belief_outcomes WHERE belief_id = ?", (bid,)
+        ).fetchone()[0], 3)
 
 
 class TestAuditSampler(DBTest):
-    def test_path_check_pass_and_fail(self):
+    def test_path_check_match_and_no_match(self):
         present = Path(TMP) / "artifact-present.txt"
         present.write_text("x", encoding="utf-8")
         verdict, detail = lore.audit_check(f"the artifact lives at {present}", TMP)
-        self.assertEqual(verdict, "PASS")
+        self.assertEqual(verdict, "MATCH")
         self.assertIn(str(present), detail)
         verdict, _ = lore.audit_check(
             f"the artifact lives at {TMP}/no-such-file-zz.txt.", TMP)
-        self.assertEqual(verdict, "FAIL")  # trailing sentence dot stripped, then missing
+        self.assertEqual(verdict, "NO_MATCH")  # trailing sentence dot stripped
 
     def test_token_check_greps_the_repo(self):
         repo = Path(TMP) / "auditrepo"
@@ -206,35 +232,35 @@ class TestAuditSampler(DBTest):
         subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
         (repo / "flags.txt").write_text("run with --my-odd-flag always\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=repo, check=True)
-        self.assertEqual(lore.audit_check("invoke it with --my-odd-flag", str(repo))[0], "PASS")
-        self.assertEqual(lore.audit_check("invoke it with --absent-flag-zz", str(repo))[0], "FAIL")
+        self.assertEqual(lore.audit_check("invoke it with --my-odd-flag", str(repo))[0], "MATCH")
+        self.assertEqual(lore.audit_check("invoke it with --absent-flag-zz", str(repo))[0], "NO_MATCH")
 
     def test_prose_is_uncheckable(self):
         self.assertEqual(lore.audit_check("the user prefers terse answers", TMP)[0],
                          "UNCHECKABLE")
 
-    def test_cmd_audit_records_confirmed_and_stale(self):
+    def test_cmd_audit_reports_matches_without_changing_outcomes(self):
         conn = self.connect()
         present = Path(TMP) / "audit-live-artifact.txt"
         present.write_text("x", encoding="utf-8")
-        good = _belief(conn, f"corpus checkpoint kept at {present}", 0.7)
-        bad = _belief(conn, f"old dump kept at {TMP}/gone/removed-dump.jsonl", 0.7)
-        prose = _belief(conn, "audit prose claim nothing checkable here", 0.7)
+        _belief(conn, f"config {present} sets replica count to 1000", 0.7)
+        _belief(conn, f"old dump kept at {TMP}/gone/removed-dump.jsonl", 0.7)
+        _belief(conn, "audit prose claim nothing checkable here", 0.7)
+        outcomes = "SELECT * FROM belief_outcomes ORDER BY id"
+        before = conn.execute(outcomes).fetchall()
+        legacy = conn.execute(
+            "SELECT count(*) FROM belief_outcomes WHERE source = 'audit'"
+        ).fetchone()[0]
         conn.close()
         # sample far above the belief count so every active belief is drawn
         args = argparse.Namespace(sample=1000, cwd=TMP)
-        with contextlib.redirect_stdout(io.StringIO()):
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
             self.assertEqual(lore.cmd_audit(args), 0)
-        conn = self.connect()
-
-        def audit_events(bid):
-            return [r[0] for r in conn.execute(
-                "SELECT event FROM belief_outcomes WHERE belief_id = ?"
-                " AND source = 'audit'", (bid,))]
-
-        self.assertEqual(audit_events(good), ["confirmed"])
-        self.assertEqual(audit_events(bad), ["stale"])
-        self.assertEqual(audit_events(prose), [])  # UNCHECKABLE records nothing
+        self.assertIn("      MATCH — path", report.getvalue())
+        self.assertIn("      NO_MATCH — path", report.getvalue())
+        self.assertIn(f"Legacy audit outcomes: {legacy}.", report.getvalue())
+        self.assertEqual(self.connect().execute(outcomes).fetchall(), before)
 
 
 if __name__ == "__main__":

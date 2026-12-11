@@ -53,6 +53,25 @@ current project; they do not include proposals for unrelated projects. A
 file-map, skill, or belief proposal with a project identity is reviewed only
 from that project.
 
+## AST codegraph
+
+`lore codegraph` queries the current Git worktree through the same bounded
+Rust and Python AST engine used by DOXA. The engine is built into `lore-rs`.
+
+```sh
+lore codegraph file src/lib.rs
+lore codegraph symbol parse_config
+lore codegraph imports tools/importer.py
+lore codegraph calls src/lib.rs
+lore codegraph modules src/lib.rs --cwd /path/to/worktree
+```
+
+The result includes source hashes, line locations, scan coverage, and omitted
+counts. Imports are declarations. Call and module candidates describe syntax
+or worktree layout. Compiler bindings and runtime import resolution stay
+unknown. Queries read source without executing it and the index stays in
+memory for the query. [DOXA AST engine notes](https://github.com/docwilde/doxa/blob/v2.0.0-beta.90/docs/plans/code-graph.md)
+
 ## Six stores
 
 | Store | Location | Cap | Gate |
@@ -78,6 +97,8 @@ lore filemap remove --match "<substring>"
 The match is only ever the flag; positional words are the new text (memory) or path and purpose (file map). A missing or empty `--match`, or a positional the command does not take, is `invalid_request`. A match that hits no entry is `match_not_found`; one that hits several is `match_ambiguous` and changes nothing — use a longer substring. `review_changed` is reserved for a reviewed snapshot that changed underneath you.
 
 `lore index` and `lore search` read Claude transcripts from `~/.claude/projects` and native Codex transcripts from `${CODEX_HOME:-~/.codex}/sessions`. Both use the same project-scoped FTS5 index. Search hits and `lore session` display the source engine; it is provenance, not a separate memory scope. Codex sessions use ids prefixed with `codex:` in LORE. DOXA's Codex transcripts are already indexed in Claude-shaped form, so their matching native Codex rollouts are skipped when DOXA's thread sidecar is present. Override the native directory with `LORE_CODEX_SESSIONS_DIR`.
+
+The same pass indexes each tool call: its tool name and scrubbed arguments (the command, path, pattern, URL, plan or to-do items, never a file body) go into a separate, local action index, and its result stays in the transcript behind the byte range and SHA-256 of the line that holds it. `lore session <id> --actions` lists a session's calls in order with their outcome; `lore session <id> --call <call_id>` reads one result back, scrubbed and cropped to 16,000 characters, and reports `changed` or `missing` instead when the transcript no longer holds the indexed bytes; `lore search --actions <terms>` searches the actions, current project first. Antigravity's `Stop` hook indexes the calls in its transcript the same way, named `step-N` after the step that holds each result. Action rows are never written to `msg` and never sync. [Tool evidence](tool-evidence.md) explains when an excerpt of a result is copied into the store.
 
 - A project-scoped fact defaults to the repo it was learned in. When a session is clearly about a different repo (reviewing another repo's PR, discussing a plugin from its consumer), the reviewer can name that project explicitly; a resolvable name retargets the write and shows as a cross-project note in `/lore:pending`. An unresolvable name stays filed under the session's own project rather than guessing, flagged the same way.
 - `lore memory move --scope project --match "<substring>" --to <slug>` relocates an already-mis-scoped entry, cap-enforced on the destination like any other write.
@@ -142,12 +163,14 @@ Four rules keep the loop honest:
 
 The deriver writes beliefs straight to SQLite, ungated. The gate sits on the read side instead:
 
-- **World beliefs** — projects, systems, environment — reach the agent only on demand: `/lore:ask`, or `lore consult` at act time (opt in with `LORE_CONSULT=1`). Consult splits results into **STEER** (≥3 rows in the outcomes ledger, may shape the decision) and **CITE ONLY** (deriver-claimed — mention, never follow).
+- **World beliefs** — projects, systems, environment — reach the agent only on demand: `/lore:ask`, or `lore consult` at act time (opt in with `LORE_CONSULT=1`). Consult splits results into **STEER** (at least three calibration-eligible outcomes, may shape the decision) and **CITE ONLY** (deriver-claimed — mention, never follow).
 - **User-model beliefs** (`subject: user-model`) ride into the snapshot openly, labeled uncalibrated. They shape tone and approach, never authorize an action, and stamp `last_referenced` so the influence stays auditable.
 
 **`user` and `user-model` are separate channels.** A preference the user stated goes to `user`, where a later session may act on it; a pattern the reviewer inferred from behaviour goes to `user-model`, which authorizes nothing. A conclusion already covered by the other channel is dropped before it is written. Rationale, the channel rule, and the containment check behind the drop logic: [`user-model-channel-separation.md`](user-model-channel-separation.md). `lore crosscheck` lists cross-channel near-duplicate pairs, read-only, for a human to resolve.
 
 LORE measures confidence instead of asserting it: `lore stats` prints per-bucket empirical precision from the outcomes ledger, and shouts UNCALIBRATED below 100 outcomes.
+
+`lore audit` samples active beliefs for review. `MATCH` and `NO_MATCH` describe a path or literal token in the current environment. Record verified claim outcomes with `lore outcome`. The audit reports historical heuristic outcomes. LORE keeps those entries in the ledger and excludes them from calibration and the STEER threshold.
 
 **The cost, plainly.** A belief goes live the moment the deriver writes it; no human sees it first. Beliefs unreferenced for 45 days go dormant (`LORE_BELIEF_DORMANT_DAYS`; confidence ≥0.95 exempt) and two recorded contradictions retire one — but nothing re-verifies a claim that keeps getting cited. Read the store yourself now and then:
 
