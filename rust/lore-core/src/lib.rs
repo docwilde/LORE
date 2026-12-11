@@ -8,6 +8,7 @@ pub mod context;
 mod core;
 pub mod dream;
 pub mod diagnostics;
+mod tool_actions;
 mod tool_evidence;
 pub mod team;
 pub mod filemap;

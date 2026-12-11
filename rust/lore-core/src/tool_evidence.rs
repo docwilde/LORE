@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 const MAX_BATCH: usize = 128;
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS tool_observations (
         id INTEGER PRIMARY KEY,
         project TEXT NOT NULL,
@@ -241,14 +241,22 @@ pub(crate) fn list(cfg: &config::Config, req: &Value) -> Result<Value> {
     let before = req.get("before").map(positive).transpose()?;
     let db = store::connect(cfg)?;
     db.execute_batch(SCHEMA)?;
+    db.execute_batch(crate::tool_actions::SCHEMA)?;
+    // The action line and excerpt status ride along; an observation whose
+    // session is not indexed yet shows neither.
     let mut query = db.prepare(
-        "SELECT id, source, engine, session_id, call_id, tool, outcome, recorded_at
-         FROM tool_observations
-         WHERE project=?1 AND (?2 IS NULL OR id < ?2)
+        "SELECT o.id, o.source, o.engine, o.session_id, o.call_id, o.tool, o.outcome, o.recorded_at,
+                a.action, e.status
+         FROM tool_observations o
+         LEFT JOIN tool_actions a
+           ON a.session_id = CASE WHEN o.engine = 'codex' THEN 'codex:' || o.session_id ELSE o.session_id END
+          AND a.call_id = o.call_id AND a.project = o.project
+         LEFT JOIN tool_observation_excerpts e ON e.observation_id = o.id
+         WHERE o.project=?1 AND (?2 IS NULL OR o.id < ?2)
            AND (?4 IS NULL OR EXISTS (
              SELECT 1 FROM tool_observation_links
-             WHERE observation_id=tool_observations.id AND target_kind=?4 AND target_id=?5))
-         ORDER BY id DESC LIMIT ?3",
+             WHERE observation_id=o.id AND target_kind=?4 AND target_id=?5))
+         ORDER BY o.id DESC LIMIT ?3",
     )?;
     let rows = query.query_map(
         params![
@@ -263,11 +271,18 @@ pub(crate) fn list(cfg: &config::Config, req: &Value) -> Result<Value> {
                 json!({"id":row.get::<_, i64>(0)?, "source":row.get::<_, String>(1)?,
             "engine":row.get::<_, String>(2)?, "session_id":row.get::<_, String>(3)?,
             "call_id":row.get::<_, String>(4)?, "tool":row.get::<_, String>(5)?,
-            "outcome":row.get::<_, String>(6)?, "recorded_at":row.get::<_, String>(7)?}),
+            "outcome":row.get::<_, String>(6)?, "recorded_at":row.get::<_, String>(7)?,
+            "action":row.get::<_, Option<String>>(8)?, "excerpt":row.get::<_, Option<String>>(9)?}),
             )
         },
     )?;
-    Ok(json!(rows.collect::<std::result::Result<Vec<_>, _>>()?))
+    let mut rows = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    for row in &mut rows {
+        if let Some(action) = row["action"].as_str() {
+            row["action"] = json!(scrub::scrub(action)?);
+        }
+    }
+    Ok(json!(rows))
 }
 
 pub(crate) fn link(
@@ -302,8 +317,11 @@ pub(crate) fn link(
         "INSERT OR IGNORE INTO tool_observation_links VALUES (?, ?, ?)",
         params![id, kind, target],
     )?;
+    // A reviewed link is the one place a tool's output enters the store: a
+    // scrubbed, bounded excerpt, or a record that it was withheld.
+    let excerpt = crate::tool_actions::pin(cfg, &tx, id)?;
     tx.commit()?;
-    Ok(json!({"observation_id":id,"target_kind":kind,"target_id":target}))
+    Ok(json!({"observation_id":id,"target_kind":kind,"target_id":target,"excerpt":excerpt}))
 }
 
 #[cfg(test)]

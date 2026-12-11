@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+**Tool actions and output pointers**
+
+- Index each tool call's name and scrubbed arguments from Claude Code and Codex
+  transcripts. `lore session <id> --actions` lists a session's calls with their
+  outcome; `lore search --actions <terms>` searches them.
+- Keep tool output in the transcript. Each call records the byte range and
+  SHA-256 of the line that holds its result, and `lore session <id> --call <id>`
+  reads it back only while those bytes are unchanged.
+- Copy a scrubbed excerpt of up to 4,000 characters into the store only when a
+  reviewer links the observation with `lore tool-evidence link`. Reads of
+  credential files and commands such as `printenv` or `gh auth token` are
+  withheld. `lore tool-evidence list` shows each observation's action and
+  excerpt status.
+- Action rows never enter `msg` or the sync log.
+- Sessions indexed before this release gain actions only for new lines. Run
+  `lore index --force` once to index the calls of existing transcripts.
+
 ## 0.62.37 — 2026-12-01
 
 **Reviewed team sharing**
