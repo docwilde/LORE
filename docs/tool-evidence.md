@@ -30,7 +30,9 @@ The link lets you retrieve the tool result with the selected belief or recipe. E
 
 ## Actions, outputs and excerpts
 
-`lore index` also records each tool call from Claude Code and Codex transcripts: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. Results are not copied.
+`lore index` also records each tool call from Claude Code and Codex transcripts, and Antigravity's `Stop` hook does the same for its transcript: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. Results are not copied.
+
+Antigravity writes one step per line. Each call listed in a `PLANNER_RESPONSE` step is paired with the next `GENERIC` step, which holds its result, and is named after that step: `step-N`, the same id its `PostToolUse` observation records. A step still `RUNNING` has no result yet; the next `Stop` re-reads the transcript and replaces the session's actions.
 
 - **lore tool-evidence list** shows each observation's action line once its session is indexed, and its excerpt status.
 - **lore session ID --call CALL_ID** reads the result back from the transcript, scrubbed and cropped to 16,000 characters, while the recorded bytes still match. It reports **changed** or **missing** otherwise. The output is labelled as untrusted data from a past session.

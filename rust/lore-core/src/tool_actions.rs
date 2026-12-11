@@ -12,7 +12,12 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::{os::unix::fs::FileExt, path::Path, sync::OnceLock};
+use std::{
+    collections::{HashSet, VecDeque},
+    os::unix::fs::FileExt,
+    path::{Component, Path},
+    sync::OnceLock,
+};
 
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS tool_actions (
@@ -162,6 +167,39 @@ fn describe(tool: &str, input: &Value) -> String {
                 .map(|t| format!("[{}] {}", field(t, "status"), field(t, "step"))),
             "; ",
         ),
+        "run_command" => field(input, "CommandLine").into(),
+        "view_file"
+        | "read_file"
+        | "write_to_file"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "edit_file" => first_of(
+            input,
+            &[
+                "AbsolutePath",
+                "TargetFile",
+                "file_path",
+                "FilePath",
+                "path",
+            ],
+        ),
+        "list_dir" => field(input, "DirectoryPath").into(),
+        "grep_search" => joined(
+            [
+                field(input, "Query").into(),
+                field(input, "SearchPath").into(),
+            ],
+            " ",
+        ),
+        "find_by_name" => joined(
+            [
+                field(input, "Pattern").into(),
+                field(input, "SearchDirectory").into(),
+            ],
+            " ",
+        ),
+        "read_url_content" => field(input, "Url").into(),
+        "search_web" => field(input, "query").into(),
         "apply_patch" => {
             let text = input
                 .as_str()
@@ -184,9 +222,58 @@ fn describe(tool: &str, input: &Value) -> String {
             } else if let Some(s) = input.as_str() {
                 s.to_owned()
             } else {
-                serde_json::to_string(input).unwrap_or_default()
+                let named = first_of(input, FALLBACK_KEYS);
+                if named.is_empty() {
+                    serde_json::to_string(&without_bodies(input)).unwrap_or_default()
+                } else {
+                    named
+                }
             }
         }
+    }
+}
+
+/// Argument names that say what an unknown tool acted on, in order.
+const FALLBACK_KEYS: &[&str] = &[
+    "CommandLine",
+    "AbsolutePath",
+    "TargetFile",
+    "file_path",
+    "FilePath",
+    "path",
+    "DirectoryPath",
+    "Url",
+    "url",
+    "Query",
+    "query",
+    "Pattern",
+    "pattern",
+];
+
+fn first_of(input: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .map(|k| field(input, k))
+        .find(|v| !v.is_empty())
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// An unknown tool's arguments without the fields that usually carry a file
+/// body or an edit, so a fallback action line never holds them.
+fn without_bodies(input: &Value) -> Value {
+    match input {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(k, _)| {
+                    let k = k.to_ascii_lowercase();
+                    !["content", "code", "chunk", "body", "patch", "diff"]
+                        .iter()
+                        .any(|part| k.contains(part))
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -360,6 +447,121 @@ pub(crate) fn extract(
     }
 }
 
+/// Antigravity writes one step per line, each with its own `step_index`;
+/// indices can skip, so line numbers are not step numbers. A
+/// `PLANNER_RESPONSE` step lists its `tool_calls`, and each call's result is
+/// the next `GENERIC` step, in order. The call id is that result step's index,
+/// `step-N`, which is also the `stepIdx` the `PostToolUse` hook reports.
+#[derive(Debug, Default)]
+pub struct AntigravityCalls {
+    pending: VecDeque<(Option<String>, Value, String)>,
+    seen: HashSet<i64>,
+}
+
+/// `args` may be an object or a JSON-encoded string, and string values inside
+/// it may themselves be JSON-encoded.
+fn antigravity_args(value: Option<&Value>) -> Value {
+    let value = match value {
+        Some(Value::String(s)) => {
+            serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone()))
+        }
+        Some(v) => v.clone(),
+        None => Value::Null,
+    };
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| match v {
+                    Value::String(s) if s.starts_with('"') => {
+                        let decoded = serde_json::from_str::<String>(&s).unwrap_or(s);
+                        (k, Value::String(decoded))
+                    }
+                    v => (k, v),
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn antigravity_error(v: &Value) -> Option<bool> {
+    if matches!(v["status"].as_str(), Some("ERROR" | "FAILED")) {
+        return Some(true);
+    }
+    let content = v["content"].as_str()?;
+    let (_, rest) = content.split_once("exited with code ")?;
+    let code: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    code.parse::<i64>().ok().map(|code| code != 0)
+}
+
+pub(crate) fn extract_antigravity(
+    out: &mut Extracted,
+    state: &mut AntigravityCalls,
+    v: &Value,
+    raw: &str,
+    line: usize,
+    offset: u64,
+) {
+    let Some(step) = v["step_index"].as_i64().filter(|n| *n >= 0) else {
+        return;
+    };
+    let ts = v["created_at"].as_str().unwrap_or("").to_owned();
+    match v["type"].as_str() {
+        Some("PLANNER_RESPONSE") => {
+            state.pending.clear();
+            for call in v["tool_calls"].as_array().into_iter().flatten() {
+                let args = antigravity_args(call.get("args").or_else(|| call.get("arguments")));
+                state
+                    .pending
+                    .push_back((token(&call["name"], 128), args, ts.clone()));
+            }
+        }
+        Some("USER_INPUT") => state.pending.clear(),
+        Some("GENERIC") => {
+            let call_id = format!("step-{step}");
+            if !state.seen.contains(&step) {
+                let Some((tool, args, call_ts)) = state.pending.pop_front() else {
+                    return;
+                };
+                state.seen.insert(step);
+                out.push_call(Some(call_id.clone()), tool, &args, &call_ts, line);
+            }
+            // A step still running has no result yet; a later line for the
+            // same step replaces the pointer.
+            if !matches!(v["status"].as_str(), Some("RUNNING" | "PENDING")) {
+                out.push_result(Some(call_id), raw, line, offset, antigravity_error(v));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `~/.gemini/<app>/brain/<uuid>/.system_generated/logs/transcript.jsonl`,
+/// the only Antigravity file the `Stop` hook indexes.
+fn antigravity_transcript(path: &Path) -> bool {
+    let parts: Vec<_> = path.components().collect();
+    let n = parts.len();
+    let name = |i: usize| match parts.get(i) {
+        Some(Component::Normal(s)) => s.to_str(),
+        _ => None,
+    };
+    n >= 8
+        && name(n - 1) == Some("transcript.jsonl")
+        && name(n - 2) == Some("logs")
+        && name(n - 3) == Some(".system_generated")
+        && name(n - 4)
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id))
+        && name(n - 5) == Some("brain")
+        && matches!(
+            name(n - 6),
+            Some("antigravity-cli" | "antigravity" | "antigravity-ide")
+        )
+        && name(n - 7) == Some(".gemini")
+}
+
 pub(crate) fn delete_session(conn: &Connection, sid: &str) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     conn.execute(
@@ -485,6 +687,12 @@ fn block_text(content: &Value) -> String {
 }
 
 fn output_text(v: &Value, call_id: &str) -> Option<String> {
+    if let Some(step) = v["step_index"].as_i64() {
+        if v["type"] != "GENERIC" || call_id != format!("step-{step}") {
+            return None;
+        }
+        return Some(block_text(&v["content"]));
+    }
     if v["type"] == "response_item" {
         let p = &v["payload"];
         if p["call_id"] != call_id {
@@ -521,7 +729,9 @@ fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
     };
     let path = Path::new(&row.transcript);
     if !path.is_absolute()
-        || !(path.starts_with(&cfg.projects) || path.starts_with(&cfg.codex_sessions))
+        || !(path.starts_with(&cfg.projects)
+            || path.starts_with(&cfg.codex_sessions)
+            || antigravity_transcript(path))
     {
         return Err(Error::UnsafePath);
     }
@@ -1169,6 +1379,113 @@ mod tests {
         assert_eq!(by_id(4)["action"], Value::Null);
         let got = call(&cfg, &json!({"session_id":"s4","call":"toolu_ok"})).unwrap();
         assert_eq!(got["excerpts"][0]["status"], "copied");
+    }
+
+    #[test]
+    fn antigravity_steps_pair_tool_calls_with_their_generic_results() {
+        let (temp, cfg, slug) = fixture();
+        let sid = "5b200830-3bc3-4e5b-aa56-4e0649feaddb";
+        let dir = temp
+            .path()
+            .join(".gemini/antigravity-cli/brain")
+            .join(sid)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("transcript.jsonl");
+        // transcript.jsonl carries args as a JSON-encoded string whose string
+        // values are JSON-encoded again.
+        let encoded = json!({"CommandLine":"\"npm test\"","Cwd":"\"/w\""}).to_string();
+        let body = [
+            line(json!({"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE",
+                "created_at":"t0","content":"<USER_REQUEST>\nrun the tests\n</USER_REQUEST>"})),
+            line(json!({"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE",
+                "created_at":"t1","thinking":"private reasoning","tool_calls":[
+                    {"name":"run_command","args":encoded},
+                    {"name":"view_file","args":{"AbsolutePath":"/w/README.md"}},
+                    {"name":"write_to_file","args":{"TargetFile":"/w/x.py","CodeContent":"BODY_NEVER_INDEXED"}}]})),
+            line(json!({"step_index":2,"type":"GENERIC","source":"MODEL","status":"RUNNING","content":"Created At: t2"})),
+            line(json!({"step_index":2,"type":"GENERIC","source":"MODEL","status":"DONE",
+                "content":format!("Command exited with code 1.\nCommand output: 3 failed {SECRET}")})),
+            // Step 3 was never written; indices skip.
+            line(json!({"step_index":4,"type":"GENERIC","source":"MODEL","status":"DONE","content":"Showing lines 1-1 of 1\n1: # app"})),
+            line(json!({"step_index":5,"type":"GENERIC","source":"MODEL","status":"DONE","content":"wrote it"})),
+            line(json!({"step_index":6,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"t6","content":"the tests fail"})),
+            line(json!({"step_index":7,"type":"GENERIC","source":"MODEL","status":"DONE","content":"stray output"})),
+        ]
+        .concat();
+        fs::write(&path, body).unwrap();
+        for _ in 0..2 {
+            // Every Stop re-reads the snapshot; the second must not duplicate.
+            crate::index::index_antigravity(&cfg, &path, temp.path(), sid).unwrap();
+        }
+        let listed = session_actions(&cfg, &json!({"session_id":sid})).unwrap();
+        let got: Vec<(String, String, String)> = listed["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                let s = |k: &str| a[k].as_str().unwrap().to_owned();
+                (s("call_id"), s("action"), s("outcome"))
+            })
+            .collect();
+        let want = [
+            ("step-2", "npm test", "error"),
+            ("step-4", "/w/README.md", "unknown"),
+            ("step-5", "/w/x.py", "unknown"),
+        ]
+        .map(|(a, b, c)| (a.to_owned(), b.to_owned(), c.to_owned()));
+        assert_eq!(got, want);
+        let conn = store::connect(&cfg).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE action LIKE '%BODY_NEVER%'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM msg WHERE content LIKE '%3 failed%' OR content LIKE '%private reasoning%'"),
+            0
+        );
+        let out = call(&cfg, &json!({"session_id":sid,"call":"step-2"})).unwrap();
+        assert_eq!(out["status"], "live");
+        let text = out["output"].as_str().unwrap();
+        assert!(
+            text.contains("3 failed") && !text.contains(SECRET),
+            "{text}"
+        );
+        // The PostToolUse hook records the same step as `step-2`.
+        conn.execute_batch(crate::tool_evidence::SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO beliefs(id,subject,claim,confidence) VALUES (1,?,'npm test needs a db',0.5)",
+            [format!("project:{slug}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tool_observations(id,project,source,engine,session_id,call_id,tool,outcome)
+             VALUES (1,?,'hook','antigravity',?,'step-2','run_command','failure')",
+            params![slug, sid],
+        )
+        .unwrap();
+        let human = Authority::HumanReview {
+            agent: "fixture".into(),
+            engine: "human".into(),
+        };
+        let linked = crate::tool_evidence::link(
+            &cfg,
+            &json!({"cwd":temp.path(),"observation_id":1,"belief":1}),
+            &human,
+        )
+        .unwrap();
+        assert_eq!(linked["excerpt"], "copied");
+        let listed = crate::tool_evidence::list(&cfg, &json!({"cwd":temp.path()})).unwrap();
+        assert_eq!(listed[0]["action"], "npm test");
+        // Only the hook's own transcript shape is readable.
+        assert!(antigravity_transcript(&path));
+        assert!(!antigravity_transcript(
+            &temp.path().join("logs/transcript.jsonl")
+        ));
+        assert!(!antigravity_transcript(&dir.join("transcript_full.jsonl")));
     }
 
     #[test]
