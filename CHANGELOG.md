@@ -1,36 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.62.38 — 2026-12-12
 
-**Tool actions and output pointers**
+**Tool-call index**
 
-- Index each tool call's name and scrubbed arguments from Claude Code, Codex
-  and Antigravity transcripts. `lore session <id> --actions` lists a session's calls with their
-  outcome; `lore search --actions <terms>` searches them.
-- Keep tool output in the transcript. Each call records the byte range and
-  SHA-256 of the line that holds its result, and `lore session <id> --call <id>`
-  reads it back only while those bytes are unchanged.
-- Copy a scrubbed excerpt of up to 4,000 characters into the store only when a
-  reviewer links the observation with `lore tool-evidence link`. Reads of
-  credential files and commands such as `printenv` or `gh auth token` are
-  withheld. `lore tool-evidence list` shows each observation's action and
-  excerpt status.
-- Action rows never enter `msg` or the sync log.
-- Antigravity's `Stop` hook pairs each call in a `PLANNER_RESPONSE` step with
-  the `GENERIC` step that holds its result. The call takes that step's id,
-  `step-N`, which is the id its `PostToolUse` observation already carries.
-- The review digest tags each tool call (`T: Bash: cargo test [#1a2b3c4d]`). A
-  derived conclusion can cite up to 3 calls whose result backs it, and LORE
-  keeps a scrubbed excerpt of each cited call's output automatically, at most
-  5 calls per belief, with the same never-copy list. Citations made before a
-  session is indexed resolve when it is. User-model conclusions cite no calls.
-- `lore belief show` lists a belief's cited calls and whether their output was
-  kept. Excerpts are keyed by call; a reviewer's `link` marks a derived copy
-  `reviewed`, and stores from the first build of this feature migrate on use.
-- `lore reset --index` also clears the action index, `--beliefs` clears call
-  citations, and `--all` skips the action index's FTS shadow tables.
-- Sessions indexed before this release gain actions only for new lines. Run
-  `lore index --force` once to index the calls of existing transcripts.
+- Index tool-call names and scrubbed arguments from Claude Code, Codex and Antigravity
+  transcripts. List them with `lore session <id> --actions`; search with `lore search --actions`.
+- Output stays in the transcript. `lore session <id> --call <id>` reads it back only while its
+  recorded byte range still matches its SHA-256. Action rows never enter `msg` or the sync log.
+- Antigravity's `Stop` hook pairs each `PLANNER_RESPONSE` call with the `GENERIC` step holding
+  its result, as `step-N`, the id its `PostToolUse` observation already carries.
+
+**Tool-call evidence for beliefs**
+
+- The review digest tags each call. A derived conclusion can cite up to 3 calls, and LORE keeps
+  a scrubbed excerpt of each, at most 5 calls per belief. User-model conclusions cite no calls.
+- A reviewer's `lore tool-evidence link` copies a scrubbed excerpt of up to 4,000 characters.
+  Credential-file reads and commands such as `printenv` or `gh auth token` are never copied.
+- `lore belief show` lists a belief's cited calls and whether their output was kept;
+  `lore tool-evidence list` shows each observation's excerpt status.
+
+**Upgrading**
+
+- Sessions indexed before this release gain actions only for new lines. Run `lore index --force`
+  once to index existing transcripts. Stores from the first build of this feature migrate on use.
+- `lore reset --index` also clears the action index; `lore reset --beliefs` clears call citations.
 
 ## 0.62.37 — 2026-12-01
 
