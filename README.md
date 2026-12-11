@@ -197,6 +197,16 @@ startup context in its own history. Set `LORE_DISABLE_INJECT=1` to turn off
 startup memory, `LORE_DISABLE_INDEX=1` to turn off transcript indexing, or
 `LORE_TOOL_EVIDENCE=0` to turn off tool evidence recording. [Tool evidence guide](docs/tool-evidence.md)
 
+### oh-my-pi
+
+[`omp/lore.ts`](omp/lore.ts) injects the shared user and project snapshot with the first prompt and after clear and compaction. It reads context only: no transcript indexing, review or tool evidence. `LORE_RS` overrides the carrier path.
+
+```sh
+./task install
+mkdir -p ~/.omp/agent/extensions
+ln -s "$(pwd)/omp/lore.ts" ~/.omp/agent/extensions/lore.ts
+```
+
 ### Windows
 
 Native Windows is not supported yet. The `bin/lore` launcher and `./task`
