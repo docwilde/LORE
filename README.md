@@ -33,8 +33,8 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.37 adds reviewed sharing of project knowledge through lore-hub.
-[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.37)
+LORE 0.62.38 indexes tool calls and keeps excerpts of the calls a belief cites.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.38)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.
