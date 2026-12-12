@@ -156,7 +156,7 @@ fn review_one(cfg: &Config, req: &Value) -> Result<Value> {
     .map_err(|_| Error::MayHaveApplied)?;
     Ok(result)
 }
-fn prefix_hash(file: &std::fs::File, size: u64) -> Result<String> {
+pub(crate) fn prefix_hash(file: &std::fs::File, size: u64) -> Result<String> {
     use sha2::Digest;
     #[cfg(unix)]
     {
@@ -247,7 +247,7 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         req["span"] = json!([lo, count]);
     }
     if req.get("expected_source").is_none() {
-        req["expected_source"] = proof.clone();
+        req["reviewed_prefix"] = proof.clone();
     }
     let result = review_prepared(cfg, &req)?;
     if req["dry_run"] != true

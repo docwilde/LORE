@@ -83,6 +83,9 @@ pub struct ReviewJob {
     cwd: PathBuf,
     authority: Authority,
     source: SourceProof,
+    /// The caller proved the whole transcript and relies on that proof, as DOXA
+    /// does before it compacts. Otherwise the session may keep writing.
+    exact_source: bool,
     diagnostic_trace: Option<String>,
 }
 impl ReviewJob {
@@ -95,7 +98,14 @@ impl ReviewJob {
     pub fn to_value(&self) -> Value {
         json!({"prompt":self.prompt,"project":self.project,"session_id":self.session_id,"cwd":self.cwd,"agent":self.authority.agent(),"source_engine":self.authority.engine(),"source":{"path":self.source.path,"sha256":self.source.hash,"inode":self.source.inode,"device":self.source.device,"size":self.source.size,"ctime":self.source.ctime,"ctime_nsec":self.source.ctime_nsec}})
     }
+    /// Refuse a transcript whose reviewed bytes changed. A transcript only
+    /// grows, so what a running session adds meanwhile is left to the next
+    /// review: a review takes a minute or more, and discarding it for one new
+    /// line would end every review of an active session.
     pub fn validate_source(&self) -> Result<()> {
+        if !self.exact_source {
+            return prefix_source(&self.source.path, &self.source).map(|_| ());
+        }
         let (file, proof) = open_source(&self.source.path)?;
         let _ = file;
         if proof.hash != self.source.hash
@@ -110,6 +120,17 @@ impl ReviewJob {
         Ok(())
     }
 }
+/// The transcript at `path` if it still starts with the bytes in `reviewed`.
+fn prefix_source(path: &Path, reviewed: &SourceProof) -> Result<File> {
+    let (file, now) = open_source(path)?;
+    let grown = now.inode == reviewed.inode
+        && now.device == reviewed.device
+        && now.size >= reviewed.size
+        && (now.hash == reviewed.hash
+            || crate::standalone_ops::prefix_hash(&file, reviewed.size)? == reviewed.hash);
+    grown.then_some(file).ok_or(Error::Changed)
+}
+
 fn open_source(path: &Path) -> Result<(File, SourceProof)> {
     if !path.is_absolute() {
         return Err(Error::UnsafePath);
@@ -889,14 +910,30 @@ pub fn build_review_job(
     if provider_thread.is_some() && (!codex || authority.engine() != "codex") {
         return Err(Error::Untrusted);
     }
-    let (file, source) = open_source(path)?;
+    let (mut file, mut source) = open_source(path)?;
     if source.size == 0 {
         return Err(Error::Changed);
     }
-    // PreCompact carries a previously verified source proof. It may not cause
-    // provider work for bytes which changed between the hook and this process.
-    match req.get("expected_source") {
-        Some(proof) if proof.is_object() => {
+    // A caller may carry a previously verified source proof. It may not cause
+    // provider work for bytes which changed between that proof and this process.
+    let mut exact_source = false;
+    match (req.get("reviewed_prefix"), req.get("expected_source")) {
+        // `review` counted the messages of this prefix; review exactly those.
+        (Some(prefix), None) => {
+            let number = |key: &str| prefix[key].as_u64().ok_or(Error::InvalidRequest);
+            let reviewed = SourceProof {
+                path: source.path.clone(),
+                hash: prefix["sha256"].as_str().ok_or(Error::InvalidRequest)?.into(),
+                inode: number("inode")?,
+                device: number("device")?,
+                size: number("size")?,
+                ctime: source.ctime,
+                ctime_nsec: source.ctime_nsec,
+            };
+            file = prefix_source(path, &reviewed)?;
+            source = reviewed;
+        }
+        (None, Some(proof)) if proof.is_object() => {
             if proof["sha256"].as_str() != Some(source.hash.as_str())
                 || proof["inode"].as_u64() != Some(source.inode)
                 || proof["device"].as_u64() != Some(source.device)
@@ -906,8 +943,9 @@ pub fn build_review_job(
             {
                 return Err(Error::Changed);
             }
+            exact_source = true;
         }
-        None if provider_thread.is_none() => {}
+        (None, None) if provider_thread.is_none() => {}
         _ => return Err(Error::InvalidRequest),
     }
     let messages = format.parse(&file, source.size)?;
@@ -1077,6 +1115,7 @@ pub fn build_review_job(
         cwd: cwd.into(),
         authority: authority.clone(),
         source,
+        exact_source,
         diagnostic_trace,
     };
     job.validate_source()?;
