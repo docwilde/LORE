@@ -135,6 +135,10 @@ def run_claude(claude: str, prompt: str, model: str, role: str
     no tokens are spent on it. LORE_SKIP=1 still guards our own re-entry in the
     fallback, where the SessionStart hooks do run.
     """
+    # A private folder outside every project: no project settings apply to it.
+    workspace = ROOT / ".reviewer" / "claude"
+    workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+
     def call(bare: bool) -> subprocess.CompletedProcess[str]:
         cmd = [claude]
         if bare:
@@ -144,12 +148,15 @@ def run_claude(claude: str, prompt: str, model: str, role: str
         # 2026-08-22). `claude -p` with no inline prompt reads stdin.
         # Internal reviews must stay out of provider/Desktop session history,
         # including the OAuth retry without --bare.
+        # `--allowedTools ""` would leave every tool that needs no grant.
         cmd += ["-p", "--no-session-persistence", "--model", model,
-                "--allowedTools", ""]
+                "--tools", "", "--strict-mcp-config",
+                "--mcp-config", '{"mcpServers":{}}']
         return subprocess.run(
             cmd, capture_output=True, text=True, timeout=600,
-            input=prompt,
-            env={**os.environ, "LORE_SKIP": "1"},
+            input=prompt, cwd=workspace,
+            env={**os.environ, "LORE_SKIP": "1",
+                 "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"},
         )
 
     proc = call(bare=True)

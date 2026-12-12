@@ -15,8 +15,8 @@ extern "C" fn worker_parent_lost(_: libc::c_int) {
         libc::kill(-libc::getpgrp(), libc::SIGKILL);
     }
 }
-/// Commands whose provider work ends with them. A `session-end` hook is not
-/// one: it hands its review to a detached job, which is supervised itself.
+/// Commands whose provider work ends with them. No hook is one: it hands its
+/// review to a detached job, which is supervised itself.
 pub fn required(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
@@ -26,8 +26,6 @@ pub fn required(args: &[String]) -> bool {
             .get(1)
             .is_some_and(|a| matches!(a.as_str(), "pull" | "push" | "bootstrap"))
         || args.first().is_some_and(|a| a == "graph") && args.get(1).is_some_and(|a| a == "derive")
-        || args.first().is_some_and(|a| a == "hook")
-            && args.windows(2).any(|a| a == ["--event", "pre-compact"])
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn enter_worker() -> Result<bool> {
@@ -136,8 +134,7 @@ pub fn run(args: &[String]) -> Result<i32> {
     }
     let mut child = command.spawn()?;
     let pid = child.id() as libc::pid_t;
-    let hook = args.first().is_some_and(|s| s == "hook");
-    let deadline = Instant::now() + Duration::from_secs(if hook { 25 } else { 3600 });
+    let deadline = Instant::now() + Duration::from_secs(3600);
     let mut cancelled = false;
     let observation = (|| -> Result<()> {
         loop {

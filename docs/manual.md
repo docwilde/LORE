@@ -339,7 +339,7 @@ Off until `LORE_SYNC_URL` is set. With it set, every write to a synced class app
 | `lore sync` | pull, then push |
 | `lore sync status` | machine id and label, unpushed count, classes on/off, waiting, unverified and quarantined operations, conflicts, peer cursors. No network call. |
 | `lore sync push` | send this machine's own ops from the peer cursor, page by page. `--from <seq>` re-sends from there instead (`--from 0` re-seeds a hub that lost its data). |
-| `lore sync pull` | drain everything past the cursor — from the hub and from every configured peer — sort into canonical order, apply, then advance each cursor. `--peer <name>` pulls from that one peer alone. |
+| `lore sync pull` | drain everything past the cursor — from the hub and from every configured peer — sort into canonical order, apply, then advance each cursor. A large history is received, applied and saved in parts of at most 128 MiB, so an interrupted pull continues after the last part. `--peer <name>` pulls from that one peer alone. |
 | `lore sync bootstrap` | fill a fresh `LORE_ROOT` from the hub, or from `--peer <name>`. Refuses a populated one and says what is in it; `--merge` proceeds as an ordinary pull. |
 | `lore sync serve` | Transport B: serve this machine's op log to a peer. Pull side only, loopback unless told otherwise, and started by nothing but this command. |
 | `lore sync login <token>` | store this machine's bearer token in `settings.json` → `"env"`. The token is never echoed. |
@@ -404,7 +404,7 @@ What Transport B does not do: a cloud sandbox is not a tailnet node and cannot p
 |---|---|---|
 | `SessionStart` (startup, resume, clear, compact) | `lore inject` — the curated snapshot into context | `LORE_DISABLE_INJECT` |
 | `UserPromptSubmit` | `lore refresh` — re-inject on content change, plus the mid-session deriver on `LORE_REVIEW_SECS`; `lore index --live` when `LORE_STREAM_INDEX=1` | `LORE_DISABLE_INJECT` / `LORE_DISABLE_INDEX` |
-| `PreCompact` (Claude Code, Codex) | `lore review` — derive before the summarizer drops the detail | `LORE_DISABLE_PRECOMPACT` (or `LORE_DISABLE_REVIEW`) |
+| `PreCompact` (Claude Code, Codex) | `lore review` — the same detached worker; compaction does not wait for it, because the transcript keeps the messages it summarizes | `LORE_DISABLE_PRECOMPACT` (or `LORE_DISABLE_REVIEW`) |
 | `SessionEnd` (Claude Code, Codex) | `lore review` — the detached worker: index the session, digest, deriver, staged proposals, dreamer | `LORE_DISABLE_REVIEW` |
 
 Antigravity has no `SessionEnd`. Its `SessionStart` hook reviews the workspace's finished conversations instead. [When sessions are reviewed](tool-evidence.md#when-sessions-are-reviewed)
@@ -424,7 +424,7 @@ A session is reviewed by the harness that wrote it, so one subscription is enoug
 
 A digest quotes transcripts, so every reviewer runs without tools:
 
-- **`claude`** runs with no allowed tools and saves no session.
+- **`claude`** runs with an empty tool list, no MCP servers and no advisor, in a private folder of LORE's own, and saves no session.
 - **`codex`** runs `codex exec` with its tools, web search, hooks, plugins and subagents turned off, in a read-only sandbox. It ignores `config.toml`, so a custom model provider set there is not used. It saves no session. LORE reads its `--json` event stream and discards the answer if any item in it is not text, so a tool a later Codex adds under a new name cannot feed a review either.
 - **`agy`** runs as an agent with an empty tool list, behind a hook that refuses every tool call. `agy` saves each run, so LORE deletes that conversation afterwards.
 

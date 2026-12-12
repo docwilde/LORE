@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.62.41 — 2026-12-12
+
+**Reviews**
+
+- Fix the review before compaction: its hook stopped after 25 seconds, so a longer review was paid
+  for and lost. It now runs in the background, and compaction no longer waits for it.
+- Keep a review when the session went on writing meanwhile. Before, one new line discarded it. The
+  new messages are left for the next review.
+- Start the reviews at session end and before compaction on macOS too. Only CI has run this there.
+
+**Reviewers**
+
+- Start `claude` with no tools, MCP servers or advisor, in a folder of LORE's own. Before, a review
+  could read files of the project it ran in.
+- Retry without the configured model only when the CLI's own error refuses that model. Before, the
+  text of the reviewed session could trigger the second call.
+
+**Tool evidence**
+
+- Withhold the output of `env`, `printenv`, `export` and `set` wherever they start in a command,
+  also past the 600 characters LORE keeps of it.
+- Scrub the arguments of other tools before they are cut for a review. A token across the cut used
+  to reach the reviewer in part.
+
+**Sync**
+
+- Pull a history over 128 MiB in parts. Before, the pull was refused, so a new machine could never
+  catch up. An interrupted pull continues after the last part.
+- Log a session only when it changed. On one store 63 of 108 MiB were identical copies; those stay
+  in the log.
+- Not covered: one page of operations over 32 MiB is still refused.
+
 ## 0.62.40 — 2026-12-12
 
 **Codex and Antigravity reviews**

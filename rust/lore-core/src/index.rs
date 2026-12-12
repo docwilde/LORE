@@ -530,12 +530,32 @@ fn emit(
             ))
         },
     )?;
-    store::append_op(
-        cfg,
-        conn,
-        "session",
+    // An index pass often finds the session as it was: a tool call adds no
+    // message, and `--force` reads everything again. Each copy holds the whole
+    // session, so log only one that differs from the last.
+    let log = |op: &str, payload: &Value| -> Result<()> {
+        let digest = crate::digest(
+            &serde_json::to_vec(&json!([mid, pk, payload])).map_err(|_| Error::Unavailable)?,
+        );
+        let last: Option<String> = conn
+            .query_row(
+                "SELECT digest FROM sync_session_log WHERE session_id=? AND op=?",
+                [sid, op],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if last.as_ref() == Some(&digest) {
+            return Ok(());
+        }
+        store::append_op(cfg, conn, "session", op, Some(&pk), payload)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_session_log(session_id,op,digest) VALUES(?,?,?)",
+            [sid, op, &digest],
+        )?;
+        Ok(())
+    };
+    log(
         "upsert",
-        Some(&pk),
         &json!({"session_id":sid,"project_key":pk,"machine_id":mid,"cwd":cwd,"title":title,"first_ts":first,"last_ts":last,"messages":count,"engine":engine}),
     )?;
     // Canonical msgs is a complete replacement, never a tail or a chunk, so a
@@ -547,8 +567,7 @@ fn emit(
         Err(Error::TooLarge) => return Ok(()),
         Err(error) => return Err(error),
     };
-    store::append_op(cfg, conn, "session", "msgs", Some(&pk), &payload)?;
-    Ok(())
+    log("msgs", &payload)
 }
 fn identity(path: &Path) -> Result<(String, String)> {
     let sid = path
@@ -1188,12 +1207,14 @@ mod tests {
         assert_eq!(count(&conn), 2);
         let ops: u64 = conn
             .query_row(
-                "SELECT count(*) FROM sync_ops WHERE class='session'",
+                "SELECT count(*) FROM sync_ops WHERE class='session' AND op='msgs'",
                 [],
                 |r| crate::beliefs::sql_count(r, 0),
             )
             .unwrap();
-        assert!(ops >= 8);
+        // One per change. The forced pass and the live pass after it found the
+        // same messages and logged no further copy.
+        assert_eq!(ops, 2);
         let raw:String=conn.query_row("SELECT payload FROM sync_ops WHERE class='session' AND op='msgs' ORDER BY seq DESC LIMIT 1",[],|r|r.get(0)).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&raw).unwrap()["rows"]

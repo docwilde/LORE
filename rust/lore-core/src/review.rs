@@ -83,6 +83,9 @@ pub struct ReviewJob {
     cwd: PathBuf,
     authority: Authority,
     source: SourceProof,
+    /// The caller proved the whole transcript and relies on that proof, as DOXA
+    /// does before it compacts. Otherwise the session may keep writing.
+    exact_source: bool,
     diagnostic_trace: Option<String>,
 }
 impl ReviewJob {
@@ -95,7 +98,14 @@ impl ReviewJob {
     pub fn to_value(&self) -> Value {
         json!({"prompt":self.prompt,"project":self.project,"session_id":self.session_id,"cwd":self.cwd,"agent":self.authority.agent(),"source_engine":self.authority.engine(),"source":{"path":self.source.path,"sha256":self.source.hash,"inode":self.source.inode,"device":self.source.device,"size":self.source.size,"ctime":self.source.ctime,"ctime_nsec":self.source.ctime_nsec}})
     }
+    /// Refuse a transcript whose reviewed bytes changed. A transcript only
+    /// grows, so what a running session adds meanwhile is left to the next
+    /// review: a review takes a minute or more, and discarding it for one new
+    /// line would end every review of an active session.
     pub fn validate_source(&self) -> Result<()> {
+        if !self.exact_source {
+            return prefix_source(&self.source.path, &self.source).map(|_| ());
+        }
         let (file, proof) = open_source(&self.source.path)?;
         let _ = file;
         if proof.hash != self.source.hash
@@ -110,6 +120,17 @@ impl ReviewJob {
         Ok(())
     }
 }
+/// The transcript at `path` if it still starts with the bytes in `reviewed`.
+fn prefix_source(path: &Path, reviewed: &SourceProof) -> Result<File> {
+    let (file, now) = open_source(path)?;
+    let grown = now.inode == reviewed.inode
+        && now.device == reviewed.device
+        && now.size >= reviewed.size
+        && (now.hash == reviewed.hash
+            || crate::standalone_ops::prefix_hash(&file, reviewed.size)? == reviewed.hash);
+    grown.then_some(file).ok_or(Error::Changed)
+}
+
 fn open_source(path: &Path) -> Result<(File, SourceProof)> {
     if !path.is_absolute() {
         return Err(Error::UnsafePath);
@@ -524,10 +545,11 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
                                     .filter(|value| !value.is_null() && value.as_str() != Some(""))
                                     .unwrap_or(&input["name"]),
                             ),
-                            _ => crop(
+                            // Scrub before the cut: half a token matches no pattern.
+                            _ => crate::tool_actions::clean(
                                 &serde_json::to_string(input).map_err(|_| Error::InvalidRequest)?,
                                 160,
-                            ),
+                            )?,
                         };
                         let detail = crop(&gate::one_line(&crate::scrub::scrub(&detail)?), 280);
                         let reference = crate::tool_actions::digest_ref(name, &block["id"]);
@@ -888,14 +910,30 @@ pub fn build_review_job(
     if provider_thread.is_some() && (!codex || authority.engine() != "codex") {
         return Err(Error::Untrusted);
     }
-    let (file, source) = open_source(path)?;
+    let (mut file, mut source) = open_source(path)?;
     if source.size == 0 {
         return Err(Error::Changed);
     }
-    // PreCompact carries a previously verified source proof. It may not cause
-    // provider work for bytes which changed between the hook and this process.
-    match req.get("expected_source") {
-        Some(proof) if proof.is_object() => {
+    // A caller may carry a previously verified source proof. It may not cause
+    // provider work for bytes which changed between that proof and this process.
+    let mut exact_source = false;
+    match (req.get("reviewed_prefix"), req.get("expected_source")) {
+        // `review` counted the messages of this prefix; review exactly those.
+        (Some(prefix), None) if provider_thread.is_none() => {
+            let number = |key: &str| prefix[key].as_u64().ok_or(Error::InvalidRequest);
+            let reviewed = SourceProof {
+                path: source.path.clone(),
+                hash: prefix["sha256"].as_str().ok_or(Error::InvalidRequest)?.into(),
+                inode: number("inode")?,
+                device: number("device")?,
+                size: number("size")?,
+                ctime: source.ctime,
+                ctime_nsec: source.ctime_nsec,
+            };
+            file = prefix_source(path, &reviewed)?;
+            source = reviewed;
+        }
+        (None, Some(proof)) if proof.is_object() => {
             if proof["sha256"].as_str() != Some(source.hash.as_str())
                 || proof["inode"].as_u64() != Some(source.inode)
                 || proof["device"].as_u64() != Some(source.device)
@@ -905,8 +943,9 @@ pub fn build_review_job(
             {
                 return Err(Error::Changed);
             }
+            exact_source = true;
         }
-        None if provider_thread.is_none() => {}
+        (None, None) if provider_thread.is_none() => {}
         _ => return Err(Error::InvalidRequest),
     }
     let messages = format.parse(&file, source.size)?;
@@ -1076,6 +1115,7 @@ pub fn build_review_job(
         cwd: cwd.into(),
         authority: authority.clone(),
         source,
+        exact_source,
         diagnostic_trace,
     };
     job.validate_source()?;
@@ -1604,6 +1644,20 @@ mod tests {
         assert!(digest.contains("T: Bash: echo working") && digest.contains("E: exit code 1"));
     }
     #[test]
+    fn a_token_across_the_argument_cut_never_reaches_the_digest() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fixture.jsonl");
+        // `{"url":"` and the padding put the cut inside the token.
+        let url = format!("https://owned.test/{}?t=ghp_{}", "p".repeat(105), "A1b2".repeat(10));
+        let row = json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"toolu_1","name":"WebFetch","input":{"url":url}}]}});
+        files::atomic_write(&path, format!("{row}\n").as_bytes()).unwrap();
+        let (file, proof) = open_source(&path).unwrap();
+        let messages = parse_review_fd(&file, proof.size, false).unwrap();
+        assert!(messages[0].content.starts_with("WebFetch: "));
+        assert!(!messages[0].content.contains("ghp_"), "{}", messages[0].content);
+    }
+    #[test]
     fn changed_transcript_cannot_stage_and_model_cannot_build_reviewer_job() {
         let temp = tempfile::tempdir().unwrap();
         let cfg = Config::for_root(temp.path().join("lore"));
@@ -1794,6 +1848,24 @@ mod tests {
             let job = build_review_job(&cfg, &req, &auth()).unwrap().unwrap();
             assert_eq!(job.session_id(), "doxa-session");
             assert!(job.prompt().contains(RECENCY_NOTE));
+            // Naming the provider's thread keeps the whole transcript exact,
+            // also when LORE takes the proof itself.
+            bad = req.clone();
+            let proof = bad.as_object_mut().unwrap().remove("expected_source");
+            bad["dry_run"] = json!(true);
+            assert!(crate::standalone_ops::review(&cfg, &bad).unwrap()["prompt"].is_string());
+            bad["reviewed_prefix"] = proof.unwrap();
+            assert!(matches!(
+                build_review_job(&cfg, &bad, &auth()),
+                Err(Error::InvalidRequest)
+            ));
+            // One more line is a change here.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, b"{}\n"))
+                .unwrap();
+            assert_eq!(job.validate_source(), Err(Error::Changed));
             files::atomic_write(&path, b"changed transcript").unwrap();
             assert_eq!(
                 process_result(&cfg, &job, "{\"memory\":[]}"),

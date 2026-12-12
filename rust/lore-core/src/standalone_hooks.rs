@@ -124,7 +124,7 @@ fn review_finished_antigravity(cfg: &Config, cwd: &Path, current: Option<&str>) 
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|mark| mark["size"].as_u64() == Some(size));
         if !reviewed {
-            review_at_session_end(
+            review_in_background(
                 cfg,
                 &json!({"cwd":cwd,"session_id":sid,"transcript":path,
                     "engine":"antigravity","incremental":true}),
@@ -297,7 +297,10 @@ pub fn review_at_prompt(
     Ok(())
 }
 
-pub(crate) fn review_at_session_end(cfg: &Config, req: &Value) -> Result<()> {
+/// Review a session that ended or is about to be compacted, in a job of its
+/// own. A review takes longer than a hook may, and a compaction need not wait
+/// for it: the transcript keeps every message the compaction summarizes.
+pub(crate) fn review_in_background(cfg: &Config, req: &Value) -> Result<()> {
     if cfg.disabled("LORE_DISABLE_REVIEW") {
         return Ok(());
     }
@@ -337,7 +340,8 @@ pub(crate) fn review_at_session_end(cfg: &Config, req: &Value) -> Result<()> {
     if json.len() > 16 * 1024 {
         return Err(Error::TooLarge);
     }
-    if !cfg!(target_os = "linux") {
+    // The job needs `supervisor::run`, which exists on these two.
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(Error::Unsupported);
     }
     spawn(
