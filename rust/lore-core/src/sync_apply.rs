@@ -901,6 +901,9 @@ fn session(conn: &Connection, op: &Value) -> Result<Applied> {
     if newer(conn, op, verb, "session_id", sid)? {
         return Ok(Applied::Complete);
     }
+    // This copy replaces the local one, so an index pass that brings the local
+    // one back has to log it again.
+    conn.execute("DELETE FROM sync_session_log WHERE session_id=?", [sid])?;
     let slug = local_slug(conn, optional(op, "project_key", 2048)?.as_deref())?;
     match verb {
         "upsert" => {

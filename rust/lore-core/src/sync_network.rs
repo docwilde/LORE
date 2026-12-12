@@ -460,6 +460,18 @@ fn empty_report() -> Value {
 /// All framing is checked before the first receiver call. Split by bytes and
 /// count only after canonical ordering, retaining cross-page merge ordering.
 fn apply_drained(cfg: &Config, ops: &[Value]) -> Result<Value> {
+    let mut report = empty_report();
+    let mut deferred = BTreeSet::new();
+    apply_part(cfg, ops, &mut report, &mut deferred)?;
+    settle_deferred(cfg, &mut report, deferred)?;
+    Ok(report)
+}
+fn apply_part(
+    cfg: &Config,
+    ops: &[Value],
+    report: &mut Value,
+    deferred_ids: &mut BTreeSet<String>,
+) -> Result<()> {
     let ordered = sync_apply::canonical_order(ops);
     let mut chunks = Vec::new();
     let mut start = 0;
@@ -484,8 +496,6 @@ fn apply_drained(cfg: &Config, ops: &[Value]) -> Result<Value> {
     if start < ordered.len() {
         chunks.push(start..ordered.len());
     }
-    let mut report = empty_report();
-    let mut deferred_ids = BTreeSet::new();
     for range in chunks {
         // Receipt/application may fail after earlier rows in the first chunk
         // have landed. Once the receiver is entered, its global error cannot
@@ -512,8 +522,11 @@ fn apply_drained(cfg: &Config, ops: &[Value]) -> Result<Value> {
                 json!(report[k].as_u64().unwrap_or(0) + v.as_u64().ok_or(Error::Unavailable)?);
         }
     }
-    // A later chunk can resolve a dependency held by an earlier chunk.
-    // Reconcile those provisional counts against the final durable states.
+    Ok(())
+}
+/// A later chunk can resolve a dependency held by an earlier chunk.
+/// Reconcile those provisional counts against the final durable states.
+fn settle_deferred(cfg: &Config, report: &mut Value, deferred_ids: BTreeSet<String>) -> Result<()> {
     if !deferred_ids.is_empty() {
         let conn = store::connect(cfg)?;
         for id in deferred_ids {
@@ -534,7 +547,7 @@ fn apply_drained(cfg: &Config, ops: &[Value]) -> Result<Value> {
             }
         }
     }
-    Ok(report)
+    Ok(())
 }
 fn wire(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let payload: String = row.get(8)?;
@@ -585,101 +598,43 @@ pub fn pull_from(
     from: Option<i64>,
     exclude_self: bool,
 ) -> Result<Value> {
+    pull_parts(cfg, transport, from, exclude_self, DRAIN_BYTES)
+}
+/// A history larger than one drain arrives in parts. Each part is received,
+/// applied and banked like a pull of its own, so a part behaves as if another
+/// pull had followed, memory stays bounded and a failure keeps what landed.
+fn pull_parts(
+    cfg: &Config,
+    transport: &Transport,
+    from: Option<i64>,
+    exclude_self: bool,
+    part_bytes: usize,
+) -> Result<Value> {
     if !cfg.sync.enabled {
         return Err(Error::Untrusted);
     }
     let conn = store::connect(cfg)?;
     let machine = store::machine_id(&conn)?;
     let (_, saved) = peer_state(&conn, transport.cursor_key())?;
-    let initial = from.unwrap_or(saved);
-    if initial < 0 {
+    let mut cursor = from.unwrap_or(saved);
+    if cursor < 0 {
         return Err(Error::InvalidRequest);
     }
-    let mut cursor = initial;
-    let mut drained = initial;
-    let mut ops = Vec::new();
-    let mut bytes = 0;
-    let started = Instant::now();
-    let mut pages = 0;
-    let fetched = (|| -> Result<()> {
-        loop {
-            if pages >= 10000 || started.elapsed() > Duration::from_secs(600) {
-                return Err(Error::TooLarge);
+    let exclude = if exclude_self { machine } else { String::new() };
+    let mut report = empty_report();
+    let mut deferred = BTreeSet::new();
+    let (mut pages, mut fetched) = (0, 0);
+    let retry = loop {
+        let part = match drain(transport, &exclude, cursor, part_bytes, &mut pages) {
+            Ok(part) => part,
+            Err(e) => {
+                note(&conn, transport.cursor_key(), None, None, Some(e.code()))?;
+                return Err(e);
             }
-            let response = transport
-                .request(
-                    "GET",
-                    "ops",
-                    &[
-                        ("since", cursor.to_string()),
-                        ("limit", "500".into()),
-                        (
-                            "exclude",
-                            if exclude_self {
-                                machine.clone()
-                            } else {
-                                String::new()
-                            },
-                        ),
-                    ],
-                    None,
-                )
-                .map_err(|_| Error::Unavailable)?;
-            let page = response["ops"]
-                .as_array()
-                .filter(|p| p.len() <= 512)
-                .ok_or(Error::InvalidRequest)?;
-            bytes += serde_json::to_vec(page)
-                .map_err(|_| Error::InvalidRequest)?
-                .len();
-            if bytes > DRAIN_BYTES || ops.len() + page.len() > MAX_OPS {
-                return Err(Error::TooLarge);
-            }
-            let mut previous = cursor;
-            for op in page {
-                let position = op["hub_seq"]
-                    .as_i64()
-                    .filter(|n| *n > previous)
-                    .ok_or(Error::InvalidRequest)?;
-                previous = position;
-                drained = drained.max(position);
-                ops.push(op.clone());
-            }
-            if let Some(scanned) = response.get("scanned_to") {
-                let scanned = scanned
-                    .as_i64()
-                    .filter(|n| *n >= cursor && *n >= previous)
-                    .ok_or(Error::InvalidRequest)?;
-                if !response["next"].is_null()
-                    && response["next"].as_i64() != Some(scanned)
-                {
-                    return Err(Error::InvalidRequest);
-                }
-                drained = drained.max(scanned);
-            }
-            pages += 1;
-            match response.get("next") {
-                Some(Value::Null) => break,
-                Some(n) => {
-                    let next = n
-                        .as_i64()
-                        .filter(|n| *n > cursor && *n >= previous)
-                        .ok_or(Error::InvalidRequest)?;
-                    cursor = next;
-                    drained = drained.max(next)
-                }
-                None => return Err(Error::InvalidRequest),
-            }
-        }
-        Ok(())
-    })();
-    if let Err(e) = fetched {
-        note(&conn, transport.cursor_key(), None, None, Some(e.code()))?;
-        return Err(e);
-    }
-    let mut report = match apply_drained(cfg, &ops) {
-        Ok(report) => report,
-        Err(error) => {
+        };
+        fetched += part.ops.len();
+        cursor = part.drained;
+        if let Err(error) = apply_part(cfg, &part.ops, &mut report, &mut deferred) {
             note(
                 &conn,
                 transport.cursor_key(),
@@ -689,11 +644,23 @@ pub fn pull_from(
             )?;
             return Err(error);
         }
+        // Failed receipt/staging may not have retained the operation. Keep the
+        // cursor until every row is durably received; idempotency handles retries.
+        let retry = report["failed"].as_u64().unwrap_or(0) > 0
+            || report["may_have_applied"].as_u64().unwrap_or(0) > 0;
+        if retry || part.last {
+            break retry;
+        }
+        // A replay from an older position never moves the saved cursor back.
+        note(
+            &conn,
+            transport.cursor_key(),
+            None,
+            (cursor > saved).then_some(cursor),
+            None,
+        )?;
     };
-    // Failed receipt/staging may not have retained the operation. Keep the
-    // cursor until every row is durably received; idempotency handles retries.
-    let retry = report["failed"].as_u64().unwrap_or(0) > 0
-        || report["may_have_applied"].as_u64().unwrap_or(0) > 0;
+    settle_deferred(cfg, &mut report, deferred)?;
     if retry {
         note(
             &conn,
@@ -703,14 +670,104 @@ pub fn pull_from(
             Some("application_incomplete"),
         )?;
     } else {
-        note(&conn, transport.cursor_key(), None, Some(drained), None)?;
+        note(&conn, transport.cursor_key(), None, Some(cursor), None)?;
     }
     report["cursor_advanced"] = json!(!retry);
-    report["fetched"] = json!(ops.len());
-    report["cursor"] = json!(drained);
+    report["fetched"] = json!(fetched);
+    report["cursor"] = json!(cursor);
     report["pages"] = json!(pages);
-    report["drained_to"] = json!(drained);
+    report["drained_to"] = json!(cursor);
     Ok(report)
+}
+struct Part {
+    ops: Vec<Value>,
+    drained: i64,
+    last: bool,
+}
+/// Receive whole pages until the source ends or another page might not fit.
+fn drain(
+    transport: &Transport,
+    exclude: &str,
+    from: i64,
+    part_bytes: usize,
+    pages: &mut usize,
+) -> Result<Part> {
+    let mut cursor = from;
+    let mut drained = from;
+    let mut ops = Vec::new();
+    let mut bytes = 0;
+    let started = Instant::now();
+    loop {
+        if *pages >= 10000 || started.elapsed() > Duration::from_secs(600) {
+            return Err(Error::TooLarge);
+        }
+        let response = transport
+            .request(
+                "GET",
+                "ops",
+                &[
+                    ("since", cursor.to_string()),
+                    ("limit", "500".into()),
+                    ("exclude", exclude.to_owned()),
+                ],
+                None,
+            )
+            .map_err(|_| Error::Unavailable)?;
+        let page = response["ops"]
+            .as_array()
+            .filter(|p| p.len() <= 512)
+            .ok_or(Error::InvalidRequest)?;
+        bytes += serde_json::to_vec(page)
+            .map_err(|_| Error::InvalidRequest)?
+            .len();
+        let mut previous = cursor;
+        for op in page {
+            let position = op["hub_seq"]
+                .as_i64()
+                .filter(|n| *n > previous)
+                .ok_or(Error::InvalidRequest)?;
+            previous = position;
+            drained = drained.max(position);
+            ops.push(op.clone());
+        }
+        if let Some(scanned) = response.get("scanned_to") {
+            let scanned = scanned
+                .as_i64()
+                .filter(|n| *n >= cursor && *n >= previous)
+                .ok_or(Error::InvalidRequest)?;
+            if !response["next"].is_null() && response["next"].as_i64() != Some(scanned) {
+                return Err(Error::InvalidRequest);
+            }
+            drained = drained.max(scanned);
+        }
+        *pages += 1;
+        match response.get("next") {
+            Some(Value::Null) => {
+                return Ok(Part {
+                    ops,
+                    drained,
+                    last: true,
+                })
+            }
+            Some(n) => {
+                let next = n
+                    .as_i64()
+                    .filter(|n| *n > cursor && *n >= previous)
+                    .ok_or(Error::InvalidRequest)?;
+                cursor = next;
+                drained = drained.max(next)
+            }
+            None => return Err(Error::InvalidRequest),
+        }
+        // One response holds at most RESPONSE_BYTES and 512 operations.
+        if bytes + RESPONSE_BYTES > part_bytes || ops.len() + 512 > MAX_OPS {
+            return Ok(Part {
+                ops,
+                drained,
+                last: false,
+            });
+        }
+    }
 }
 pub fn push(cfg: &Config, transport: &Transport, from: Option<i64>) -> Result<Value> {
     if !cfg.sync.enabled || transport.peer != "hub" {
@@ -1311,5 +1368,93 @@ impl PeerServer {
             .header("connection", "close")
             .body(http_body_util::Full::new(hyper::body::Bytes::from(raw)))
             .expect("fixed HTTP response headers")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory;
+
+    fn config(root: &Path) -> Config {
+        let mut cfg = Config::for_root(root.join("lore"));
+        cfg.sync.enabled = true;
+        cfg.sync.key = Some("owned-test-key".into());
+        cfg.sync.classes = ["memory".into(), "sessions".into()].into_iter().collect();
+        cfg
+    }
+
+    #[test]
+    fn a_history_larger_than_one_drain_arrives_in_parts_and_keeps_what_landed() {
+        let temp = tempfile::tempdir().unwrap();
+        let (source, target) = (config(&temp.path().join("a")), config(&temp.path().join("b")));
+        // Two pages: a session that grows, and a memory entry added in the
+        // first page and removed in the second.
+        let mut conn = store::connect(&source).unwrap();
+        let tx = conn.transaction().unwrap();
+        for i in 0..520 {
+            let entry = json!({"text":"first note","writer":"approved","via":"test"});
+            let (class, op, payload) = match i {
+                0 => ("memory", "add", entry),
+                519 => (
+                    "memory",
+                    "remove",
+                    json!({"key":crate::gate::entry_key("memory", "user", "first note")}),
+                ),
+                _ => (
+                    "session",
+                    "msgs",
+                    json!({"session_id":"owned-session","rows":[{"ts":"t","role":"user","content":format!("state {i}")}]}),
+                ),
+            };
+            store::append_op(&source, &tx, class, op, None, &payload).unwrap();
+        }
+        tx.commit().unwrap();
+        let server = PeerServer {
+            machine_id: store::machine_id(&conn).unwrap(),
+            cfg: source.clone(),
+            loopback: true,
+            auth: "none".into(),
+            allow: BTreeSet::new(),
+            secret: Some("owned-secret".into()),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let transport = Transport::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            Some("owned-secret".into()),
+            "peer:owned".into(),
+        )
+        .unwrap();
+        // The connection drops at the second page; the next pull gets it.
+        let serving = std::thread::spawn(move || {
+            for request in 0..3 {
+                let (stream, _) = listener.accept().unwrap();
+                if request != 1 {
+                    server.connection(stream).unwrap();
+                }
+            }
+        });
+        let state = |sql: &str| -> String {
+            store::connect(&target)
+                .unwrap()
+                .query_row(sql, [], |r| r.get(0))
+                .unwrap()
+        };
+        // A part this small holds one page.
+        assert_eq!(
+            pull_parts(&target, &transport, None, true, 1),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(state("SELECT pulled_cursor FROM sync_peers"), "500");
+        assert_eq!(state("SELECT content FROM msg"), "state 499");
+        let user = target.root.join("USER.md");
+        assert_eq!(memory::read_entries(&user).unwrap(), ["first note"]);
+
+        let report = pull_parts(&target, &transport, None, true, 1).unwrap();
+        assert_eq!((&report["applied"], &report["fetched"]), (&json!(20), &json!(20)));
+        assert_eq!(state("SELECT pulled_cursor FROM sync_peers"), "520");
+        assert_eq!(state("SELECT content FROM msg"), "state 518");
+        assert!(memory::read_entries(&user).unwrap().is_empty());
+        serving.join().unwrap();
     }
 }
