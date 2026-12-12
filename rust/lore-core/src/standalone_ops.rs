@@ -6,6 +6,7 @@ use crate::{
     files,
     gate::{self, Authority},
     memory::{self, Scope},
+    review::Source,
     store, Error, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -85,12 +86,24 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
         return Ok(None);
     };
     let path = Path::new(path);
-    let archive = cfg
-        .codex_sessions
-        .parent()
-        .map(|p| p.join("archived_sessions"));
-    let codex =
-        path.starts_with(&cfg.codex_sessions) || archive.is_some_and(|p| path.starts_with(p));
+    let format = Source::of(cfg, path);
+    let codex = format == Source::Codex;
+    if format == Source::Antigravity {
+        // The conversation's directory names it; every file is `transcript.jsonl`.
+        let sid = path
+            .iter()
+            .rev()
+            .nth(3)
+            .and_then(|s| s.to_str())
+            .ok_or(Error::InvalidRequest)?;
+        if req.get("session_id").is_none() {
+            req["session_id"] = json!(sid);
+        }
+        if req.get("engine").is_none() {
+            req["engine"] = json!("antigravity");
+        }
+        return Ok(Some(req));
+    }
     let file = files::open_regular(path, 256 * 1024 * 1024)?;
     let (meta, _) = crate::index::parse_transcript_fd(&file, codex)?;
     if meta.internal {
@@ -194,13 +207,20 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         return Ok(json!({"skipped":true,"reason":"no_transcript"}));
     };
     let path = Path::new(req["transcript"].as_str().ok_or(Error::InvalidRequest)?);
+    let format = Source::of(cfg, path);
+    let session_end =
+        std::env::var("LORE_NATIVE_BACKGROUND_REVIEW").is_ok_and(|v| v == "session-end");
+    // Antigravity's `Stop` hook has already indexed its conversation. A failed
+    // index leaves citations pending, as they are for any unindexed session.
+    if session_end && req["dry_run"] != true && format != Source::Antigravity {
+        if let Err(error) = crate::index::ended(cfg, path) {
+            eprintln!("lore-rs: session-end index: {}", error.code());
+        }
+    }
     let (file, proof) = crate::review::snapshot_source(path)?;
-    let count = crate::review::parse_review_fd(
-        &file,
-        proof["size"].as_u64().ok_or(Error::InvalidRequest)?,
-        req["engine"] == "codex",
-    )?
-    .len();
+    let count = format
+        .parse(&file, proof["size"].as_u64().ok_or(Error::InvalidRequest)?)?
+        .len();
     let sid = req["session_id"].as_str().ok_or(Error::InvalidRequest)?;
     let stamp = cfg
         .root
@@ -208,7 +228,7 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         .join(config::project_slug(gate::cwd(&req)?))
         .join(format!("{sid}.json"));
     let _lock = if req["dry_run"] != true {
-        let timeout = if std::env::var("LORE_NATIVE_BACKGROUND_REVIEW").is_ok_and(|v| v == "session-end") {
+        let timeout = if session_end {
             std::time::Duration::from_secs(305)
         } else {
             cfg.timeout
@@ -271,9 +291,10 @@ fn review_prepared(cfg: &Config, req: &Value) -> Result<Value> {
         return review_one(cfg, &req);
     }
     let path = Path::new(req["transcript"].as_str().ok_or(Error::InvalidRequest)?);
-    let codex = path.starts_with(&cfg.codex_sessions);
     let file = files::open_regular(path, 256 * 1024 * 1024)?;
-    let count = crate::review::parse_review_fd(&file, file.metadata()?.len(), codex)?.len();
+    let count = Source::of(cfg, path)
+        .parse(&file, file.metadata()?.len())?
+        .len();
     let window = std::env::var("LORE_DIGEST_LAST_N")
         .ok()
         .map_or(Some(500), |s| s.parse::<usize>().ok())

@@ -147,7 +147,9 @@ in `${CODEX_HOME:-$HOME/.codex}`. Keep any hooks you already have.
 
 Open Codex in your project and use `/hooks` to review and trust the LORE hook.
 Start a fresh session to load the shared user and project snapshot. Review the
-hook again after its command changes. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+hook again after its command changes. The LORE plugin also registers `PreCompact`
+and `SessionEnd`, which review the session for lasting facts and beliefs. Reviews
+run through the `claude` CLI; `LORE_DISABLE_REVIEW=1` turns them off. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
 #### Recall past sessions
 
@@ -187,7 +189,7 @@ as your other agents. Set `LORE_ROOT` if you keep the store outside `~/.claude/l
 
 | Native hook | What it does |
 | --- | --- |
-| `SessionStart` | Loads the shared user and workspace memory into a new conversation. |
+| `SessionStart` | Loads the shared user and workspace memory into a new conversation, and reviews finished conversations in the background. |
 | `Stop` | Indexes scrubbed user and assistant messages locally when the agent is idle. |
 | `PostToolUse` | Records reported tool outcomes for later review. |
 

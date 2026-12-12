@@ -1424,7 +1424,7 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
             }
             req["engine"] = json!(engine);
             req["incremental"] = json!(true);
-            if event == "session-end" && engine == "claude" {
+            if event == "session-end" {
                 return crate::standalone_hooks::review_at_session_end(cfg, &req);
             }
             own_process_group()?;

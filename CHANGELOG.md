@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+**Codex tool evidence**
+
+- Index the commands and MCP calls Codex ran from their `item_completed` records, with exit code
+  and output. Before, LORE indexed only the script around them and knew no outcome.
+- Review a Codex session when it ends (`SessionEnd`) and before compaction (`PreCompact`). The
+  session is indexed first, so a belief's cited calls keep their output at once.
+- Record outcomes from the session log at session end. Codex's `PostToolUse` omits the exit code.
+
+**Antigravity tool evidence**
+
+- Review a finished Antigravity conversation when the next one starts in the same workspace, at
+  most three per start. Antigravity has no session-end hook, and `Stop` runs after every turn.
+
+**DOXA sessions**
+
+- Index the tool calls DOXA writes for its Codex sessions and show them to reviews.
+- Match DOXA's observations to their calls, so `lore tool-evidence link` can keep the output.
+
+**Upgrading**
+
+- Codex asks you to trust the changed hooks: run `/hooks`. Reinstall the Antigravity plugin.
+- Reviews of Codex and Antigravity sessions now run on their own and send a scrubbed digest to the
+  `claude` CLI. `LORE_DISABLE_REVIEW=1` turns them off.
+- Run `lore index --force` once to add commands and outcomes of older Codex sessions.
+
 ## 0.62.39 — 2026-12-12
 
 **macOS review supervisor**

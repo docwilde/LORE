@@ -399,8 +399,10 @@ What Transport B does not do: a cloud sandbox is not a tailnet node and cannot p
 |---|---|---|
 | `SessionStart` (startup, resume, clear, compact) | `lore inject` — the curated snapshot into context | `LORE_DISABLE_INJECT` |
 | `UserPromptSubmit` | `lore refresh` — re-inject on content change, plus the mid-session deriver on `LORE_REVIEW_SECS`; `lore index --live` when `LORE_STREAM_INDEX=1` | `LORE_DISABLE_INJECT` / `LORE_DISABLE_INDEX` |
-| `PreCompact` | `lore review` — derive before the summarizer drops the detail | `LORE_DISABLE_PRECOMPACT` (or `LORE_DISABLE_REVIEW`) |
-| `SessionEnd` | `lore review` — the detached worker: digest, deriver, staged proposals, dreamer | `LORE_DISABLE_REVIEW` |
+| `PreCompact` (Claude Code, Codex) | `lore review` — derive before the summarizer drops the detail | `LORE_DISABLE_PRECOMPACT` (or `LORE_DISABLE_REVIEW`) |
+| `SessionEnd` (Claude Code, Codex) | `lore review` — the detached worker: index the session, digest, deriver, staged proposals, dreamer | `LORE_DISABLE_REVIEW` |
+
+Antigravity has no `SessionEnd`. Its `SessionStart` hook reviews the workspace's finished conversations instead. [When sessions are reviewed](tool-evidence.md#when-sessions-are-reviewed)
 
 ## `lore_core` as a library
 

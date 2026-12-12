@@ -73,6 +73,10 @@ if mode == 'error':
     sys.exit(7)
 if mode == 'changed_source':
     Path(os.environ['OWNED_SOURCE']).write_text('changed owned source\n')
+if mode == 'cite':
+    tag = re.search(r'^T: .*\[#([0-9a-f]{8})\]$', prompt, re.M)
+    print(json.dumps({'conclusions':[{'scope':'project','claim':'The owned build needs its fixture database','confidence':0.8,'evidence':'the failed run','calls':[tag[1]]}]}))
+    sys.exit(0)
 if mode == 'diagnostic':
     print(json.dumps({'skills':[{'name':'owned-recipe','body':'Run the frozen tests before proposing a change.'}]}))
     sys.exit(0)
@@ -492,6 +496,158 @@ fn claude_session_end_skips_missing_transcripts_and_refuses_symlinks() {
     assert_eq!(result.stderr, b"lore-rs: unsafe_path\n");
     assert!(!fixture.home.join("ready").exists());
 }
+fn run_hook(fixture: &Fixture, engine: &str, event: &str, input: &Value) -> std::process::Output {
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
+        .args(["hook", "--engine", engine, "--event", event])
+        .env_clear()
+        .env("HOME", &fixture.home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LORE_ROOT", &fixture.root)
+        .env("LORE_PROJECTS_DIR", &fixture.projects)
+        .env("LORE_CODEX_SESSIONS_DIR", &fixture.codex)
+        .env("LORE_SKILLS_DIR", fixture.home.join("skills"))
+        .env("LORE_DISABLE_SYNC", "1")
+        .env("LORE_CLAUDE_BIN", fixture.home.join("provider"))
+        .env("LORE_DERIVER_MODEL", "owned-model")
+        .env("LORE_DEFER_DREAM", "1")
+        .env("OWNED_FIXTURE", &fixture.home)
+        .env("OWNED_MODE", "cite")
+        .current_dir(&fixture.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(hook.stdin.take().unwrap(), "{input}").unwrap();
+    hook.wait_with_output().unwrap()
+}
+
+/// The one belief the fake reviewer derived, with the call it cited.
+fn cited_call(fixture: &Fixture) -> Vec<String> {
+    let conn = store::connect(&fixture.config()).unwrap();
+    conn.query_row(
+        "SELECT e.session_id, e.call_id, x.status, x.excerpt FROM beliefs b
+         JOIN belief_call_evidence e ON e.belief_id = b.id
+         JOIN tool_call_excerpts x ON x.session_id = e.session_id AND x.call_id = e.call_id
+         WHERE b.claim = 'The owned build needs its fixture database'",
+        [],
+        |row| (0..4).map(|i| row.get(i)).collect(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn codex_session_end_indexes_reviews_and_keeps_the_cited_output() {
+    let fixture = Fixture::new("codex", false);
+    let message = |i: usize| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("prompt {i}")}]}});
+    let command = |id: &str, script: &str, code: i64, output: &str| json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":id,"command":["/bin/bash","-lc",script],"exit_code":code,"aggregated_output":output}}});
+    let mut rows = vec![
+        json!({"type":"session_meta","payload":{"id":"owned-provider-thread","cwd":fixture.cwd}}),
+    ];
+    rows.extend((0..3).map(message));
+    rows.push(command("exec-1", "make test", 2, "no such table: fixture"));
+    rows.push(command("exec-2", "make db", 0, "created"));
+    let raw = rows.iter().map(|row| format!("{row}\n")).collect::<String>();
+    fs::write(&fixture.source, raw).unwrap();
+    let input = json!({"hook_event_name":"SessionEnd","reason":"other","cwd":fixture.cwd,
+        "session_id":"owned-provider-thread","transcript_path":fixture.source});
+    let output = run_hook(&fixture, "codex", "session-end", &input);
+    assert!(output.status.success() && output.stdout.is_empty(), "{output:?}");
+    let stamp = fixture
+        .root
+        .join(".derived")
+        .join(config::project_slug(&fixture.cwd))
+        .join("owned-provider-thread.json");
+    wait_for(&stamp, Duration::from_secs(8));
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains("T: Bash: make test [#") && prompt.contains("E: Exit code 2: no such table"));
+    let conn = store::connect(&fixture.config()).unwrap();
+    let cited = cited_call(&fixture);
+    assert_eq!(cited[0], "codex:owned-provider-thread");
+    assert!(
+        (cited[1] == "exec-1" && cited[3] == "no such table: fixture")
+            || (cited[1] == "exec-2" && cited[3] == "created"),
+        "{cited:?}"
+    );
+    assert_eq!(cited[2], "copied");
+    // Codex's PostToolUse cannot report these outcomes; the session log can.
+    let outcomes: Vec<(String, String, String)> = conn
+        .prepare("SELECT source, call_id, outcome FROM tool_observations ORDER BY call_id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let want = [("exec-1", "failure"), ("exec-2", "success")]
+        .map(|(id, outcome)| ("transcript".to_owned(), id.to_owned(), outcome.to_owned()));
+    assert_eq!(outcomes, want);
+}
+
+#[test]
+fn codex_session_end_refuses_a_transcript_outside_codex() {
+    let fixture = Fixture::new("codex", false);
+    let outside = fixture.home.join("rollout.jsonl");
+    fs::copy(&fixture.source, &outside).unwrap();
+    let input = json!({"hook_event_name":"SessionEnd","cwd":fixture.cwd,
+        "session_id":"owned-provider-thread","transcript_path":outside});
+    let output = run_hook(&fixture, "codex", "session-end", &input);
+    assert_eq!(output.stderr, b"lore-rs: unsafe_path\n");
+    assert!(!fixture.home.join("ready").exists());
+}
+
+#[test]
+fn antigravity_reviews_a_finished_conversation_once_when_the_next_one_starts() {
+    let fixture = Fixture::new("claude", false);
+    let sid = "5b200830-3bc3-4e5b-aa56-4e0649feaddb";
+    let logs = fixture
+        .home
+        .join(".gemini/antigravity-cli/brain")
+        .join(sid)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let path = logs.join("transcript.jsonl");
+    let user = |step: usize| json!({"step_index":step,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"t","content":format!("<USER_REQUEST>\nprompt {step}\n</USER_REQUEST>")});
+    let rows = [
+        user(0),
+        user(1),
+        user(2),
+        json!({"step_index":3,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"t","tool_calls":[{"name":"run_command","args":{"CommandLine":"make test"}}]}),
+        json!({"step_index":4,"type":"GENERIC","source":"MODEL","status":"ERROR","created_at":"t","content":"no such table: fixture","error":"exit status 2"}),
+    ];
+    fs::write(&path, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+    let start = |id: &str| json!({"conversationId":id,"workspacePaths":[fixture.cwd]});
+    let next = "11111111-3bc3-4e5b-aa56-4e0649feaddb";
+    // Never indexed for this project, so nothing to review yet.
+    assert!(run_hook(&fixture, "antigravity", "session-start", &start(next)).status.success());
+    let mut stop = start(sid);
+    stop["transcriptPath"] = json!(path);
+    stop["fullyIdle"] = json!(true);
+    let output = run_hook(&fixture, "antigravity", "stop", &stop);
+    assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+    // Resuming the same conversation does not count as finishing it.
+    run_hook(&fixture, "antigravity", "session-start", &start(sid));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!fixture.home.join("ready").exists());
+    let output = run_hook(&fixture, "antigravity", "session-start", &start(next));
+    assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+    let stamp = fixture
+        .root
+        .join(".derived")
+        .join(config::project_slug(&fixture.cwd))
+        .join(format!("{sid}.json"));
+    wait_for(&stamp, Duration::from_secs(8));
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(
+        prompt.contains("U: prompt 0\nU: prompt 1")
+            && prompt.contains("T: run_command: make test [#")
+            && prompt.contains("E: no such table: fixture")
+    );
+    assert_eq!(cited_call(&fixture), [sid, "step-4", "copied", "no such table: fixture"]);
+    run_hook(&fixture, "antigravity", "session-start", &start(next));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(fixture.calls().len(), 1, "an unchanged conversation is reviewed once");
+}
+
 #[test]
 fn codex_native_worker_proves_provider_source_and_keeps_raw_tools() {
     let fixture = Fixture::new("codex", false);
