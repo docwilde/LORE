@@ -51,6 +51,17 @@ const CODEX_OFF: &[&str] = &[
     "shell_snapshot",
     "memories",
 ];
+/// Item kinds a review may produce, spelled without separators so that
+/// `agent_message`, `agentMessage` and older `assistant_message` all match.
+/// Any other item, including a kind a later Codex adds, means the model
+/// reached a tool despite `CODEX_OFF`, and its answer is discarded.
+const CODEX_TEXT_ITEMS: &[&str] = &[
+    "agentmessage",
+    "assistantmessage",
+    "reasoning",
+    "todolist",
+    "error",
+];
 /// GPT models read the review prompt's conclusions as optional: on one session
 /// 17 of 18 runs, across three models, cited no call for any belief, where
 /// Claude and Gemini did. With this note 12 of 12 runs derived two to four
@@ -279,6 +290,7 @@ fn codex(
             "read-only",
             "--color",
             "never",
+            "--json",
         ]);
         if let Some(model) = model {
             command.args(["--model", model]);
@@ -306,10 +318,49 @@ fn codex(
     if !response.success && model_refused(&format!("{}{}", response.out, response.err)) {
         response = run(None)?;
     }
-    response
-        .success
-        .then_some(response.out)
-        .ok_or(Error::Unavailable)
+    if !response.success {
+        return Err(Error::Unavailable);
+    }
+    match codex_answer(&response.out) {
+        Err(error) => {
+            eprintln!("lore-rs: the Codex reviewer reached a tool; its answer was discarded");
+            Err(error)
+        }
+        Ok(answer) => answer.ok_or(Error::Unavailable),
+    }
+}
+
+/// The answer in a `codex exec --json` stream, read to the end. `CODEX_OFF`
+/// switches tools off by name, and a Codex release can add one under a name
+/// that list does not know, so the stream itself is checked: one item that is
+/// not text refuses the whole answer. Lines without an item carry no tool in
+/// this protocol and are skipped.
+fn codex_answer(output: &str) -> Result<Option<String>> {
+    let mut answer = None;
+    for event in output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let item = &event["item"];
+        if !item.is_object() {
+            continue;
+        }
+        let kind: String = item["type"]
+            .as_str()
+            .or_else(|| item["item_type"].as_str())
+            .unwrap_or("")
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if !CODEX_TEXT_ITEMS.contains(&kind.as_str()) {
+            return Err(Error::Untrusted);
+        }
+        if event["type"] == "item.completed" && kind.ends_with("message") {
+            answer = item["text"].as_str().map(str::to_owned);
+        }
+    }
+    Ok(answer)
 }
 
 fn antigravity(
@@ -466,6 +517,60 @@ mod tests {
         for hostile in ["../../brain", "", ".", "A52A2C5E-CF17-4FB1-BA3A-E1D7EDB84001"] {
             let init = json!({"event":"init","conversation_id":hostile}).to_string();
             assert_eq!(antigravity_result(&init), (None, None), "{hostile}");
+        }
+    }
+
+    #[test]
+    fn a_codex_answer_is_kept_only_from_a_stream_without_tools() {
+        let event = |kind: &str, item: Value| json!({"type": kind, "item": item}).to_string();
+        let message = |text: &str| {
+            event(
+                "item.completed",
+                json!({"id":"m","type":"agent_message","text":text}),
+            )
+        };
+        let stream = |lines: &[String]| {
+            let mut all = vec![
+                json!({"type":"thread.started","thread_id":"t"}).to_string(),
+                json!({"type":"turn.started"}).to_string(),
+                "a line that is not json".to_owned(),
+            ];
+            all.extend_from_slice(lines);
+            all.push(json!({"type":"turn.completed","usage":{}}).to_string());
+            codex_answer(&all.join("\n"))
+        };
+        let reasoning = event(
+            "item.completed",
+            json!({"id":"r","type":"reasoning","text":"thinking"}),
+        );
+        assert_eq!(
+            stream(&[
+                reasoning.clone(),
+                message("first"),
+                message("{\"memory\":[]}")
+            ]),
+            Ok(Some("{\"memory\":[]}".into()))
+        );
+        // Older and camel-case spellings of the message item.
+        let old = json!({"type":"item.completed","item":{"id":"m","item_type":"assistant_message","text":"old"}});
+        let camel = event(
+            "item.completed",
+            json!({"id":"m","type":"agentMessage","text":"camel"}),
+        );
+        assert_eq!(stream(&[old.to_string()]), Ok(Some("old".into())));
+        assert_eq!(stream(&[camel]), Ok(Some("camel".into())));
+        assert_eq!(stream(&[reasoning]), Ok(None));
+        for tool in [
+            json!({"id":"c","type":"command_execution","command":"cat ~/.ssh/id_ed25519","status":"in_progress"}),
+            json!({"id":"f","type":"file_change","changes":[]}),
+            json!({"id":"p","type":"mcp_tool_call","server":"s","tool":"t"}),
+            json!({"id":"w","type":"web_search","query":"q"}),
+            json!({"id":"n","type":"browser_call","url":"https://example.test"}),
+            json!({"id":"x"}),
+        ] {
+            // A tool item anywhere refuses the answer, even one only started.
+            let lines = [event("item.started", tool.clone()), message("{}")];
+            assert_eq!(stream(&lines), Err(Error::Untrusted), "{tool}");
         }
     }
 
