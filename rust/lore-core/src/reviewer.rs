@@ -168,7 +168,8 @@ impl Reviewer {
                 set("LORE_DREAMER_MODEL").or_else(|| set("LORE_REVIEW_MODEL")),
                 "sonnet",
             ),
-            (Self::Codex, _) => (set("LORE_CODEX_MODEL"), "gpt-6-luna"),
+            (Self::Codex, Role::Deriver) => (set("LORE_CODEX_MODEL"), "gpt-6-luna"),
+            (Self::Codex, Role::Dreamer) => (set("LORE_CODEX_MODEL"), "gpt-6.2-astra"),
             (Self::Antigravity, Role::Deriver) => {
                 (set("LORE_ANTIGRAVITY_MODEL"), "gemini-4-hydrogen-low")
             }
@@ -295,12 +296,8 @@ fn codex(
         if let Some(model) = model {
             command.args(["--model", model]);
         }
-        let effort = match role {
-            Role::Deriver => "low",
-            Role::Dreamer => "medium",
-        };
-        command.args(["-c", &format!("model_reasoning_effort=\"{effort}\"")]);
         for option in [
+            "model_reasoning_effort=\"low\"",
             "web_search=\"disabled\"",
             "agents.enabled=false",
             "project_doc_max_bytes=0",
@@ -478,6 +475,14 @@ mod tests {
             assert_eq!(reviewer.name(), engine);
         }
         assert_eq!(Reviewer::parse("deepseek"), None);
+    }
+
+    #[test]
+    fn codex_reconciles_with_a_stronger_model_than_it_derives_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(dir.path().join("lore"));
+        let models = [Role::Deriver, Role::Dreamer].map(|role| Reviewer::Codex.model(&cfg, role));
+        assert_eq!(models, ["gpt-6-luna", "gpt-6.2-astra"]);
     }
 
     #[test]

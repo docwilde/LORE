@@ -1,37 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.62.40 — 2026-12-12
 
-**Codex tool evidence**
+**Codex and Antigravity reviews**
 
-- Index the commands and MCP calls Codex ran from their `item_completed` records, with exit code
-  and output. Before, LORE indexed only the script around them and knew no outcome.
-- Review a Codex session when it ends (`SessionEnd`) and before compaction (`PreCompact`). The
-  session is indexed first, so a belief's cited calls keep their output at once.
-- Record outcomes from the session log at session end. Codex's `PostToolUse` omits the exit code.
+- Review a session with the CLI of the harness that wrote it: `claude`, `codex` or `agy`. One of
+  these subscriptions is enough for reviews, `dream`, `backfill` and `graph derive`.
+- Review a Codex session at its end and before compaction, and an Antigravity conversation when the
+  next one starts in the same workspace. `backfill` and `review --latest` include both.
+- Discard a Codex review whose `--json` stream shows any item other than text. `agy` reviewer runs
+  are never indexed or reviewed themselves.
 
-**Antigravity tool evidence**
+**Models**
 
-- Review a finished Antigravity conversation when the next one starts in the same workspace, at
-  most three per start. Antigravity has no session-end hook, and `Stop` runs after every turn.
-- Antigravity hooks ignore a workspace inside LORE's root, so the reviewer's own `agy` run is never
-  indexed, given memory or reviewed, whether or not `agy` passes `LORE_SKIP` to its hooks.
+- Codex derives beliefs with `gpt-6-luna` and reconciles them with `gpt-6.2-astra`, both at low
+  effort. Antigravity uses `gemini-4-hydrogen-low` and `gemini-4-hydrogen-medium`.
+- `LORE_REVIEWER=claude|codex|antigravity` uses one CLI for everything. `LORE_CODEX_MODEL` and
+  `LORE_ANTIGRAVITY_MODEL` each set one model for both roles.
+- The Codex skill gives a question for LORE to a subagent on `gpt-6.2-astra`. Antigravity has no
+  such skill; its sessions answer with their own model.
 
-**Reviews without Claude**
+**Tool evidence**
 
-- Review a session with the CLI of the harness that wrote it: `claude`, `codex` or `agy`. A Codex or
-  Antigravity subscription is now enough for reviews, `dream`, `backfill` and `graph derive`.
-- `LORE_REVIEWER=claude|codex|antigravity` uses one CLI for everything. LORE never switches to
-  another provider on its own. `LORE_CODEX_MODEL` and `LORE_ANTIGRAVITY_MODEL` set the models.
-- `backfill` and `review --latest` now include Codex rollouts and indexed Antigravity conversations.
-- A Codex review whose `--json` stream shows any item other than text (a command, a file change, an
-  MCP or web call, or a kind LORE does not know) is discarded. Switching tools off by name cannot
-  cover a tool a later Codex adds under a new name; this check does.
-
-**DOXA sessions**
-
-- Index the tool calls DOXA writes for its Codex sessions and show them to reviews.
-- Match DOXA's observations to their calls, so `lore tool-evidence link` can keep the output.
+- Index the commands and MCP calls Codex ran, with exit code and output. Before, LORE indexed only
+  the script around them and knew no outcome.
+- Index the tool calls DOXA writes for its Codex sessions, and match DOXA's observations to their
+  calls so `lore tool-evidence link` can keep the output.
 
 **Upgrading**
 

@@ -268,13 +268,13 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_MACHINE_CAP` | 4400 | machine-memory cap, in chars, per host |
 | `LORE_MACHINE_HOST` | `hostname` | this host's machine-memory key; override when the hostname is not the name you use |
 | `LORE_REVIEWER` | `auto` | who runs reviews: `auto` (the harness that wrote the session), `claude`, `codex` or `antigravity` |
-| `LORE_CODEX_MODEL` | `gpt-6-luna` | model for reviews that run through `codex` |
+| `LORE_CODEX_MODEL` | `gpt-6-luna` / `gpt-6.2-astra` | model for reviews that run through `codex`: extraction / reconciliation |
 | `LORE_ANTIGRAVITY_MODEL` | `gemini-4-hydrogen-low` / `-medium` | model for reviews that run through `agy`: extraction / reconciliation |
 | `LORE_REVIEW_MODEL` | unset | umbrella override for both headless roles, for `claude` only |
 | `LORE_DERIVER_MODEL` | `haiku` | extraction — the easy role, for `claude` only |
 | `LORE_DIAGNOSTIC_TRACES` | unset | `1`: capture local action/observation traces for admitted native reviews; [evaluation workflow](skill-evaluation.md) |
 | `LORE_DREAMER_MODEL` | `sonnet` | belief reconciliation and promotions — the judgment-heavy role, for `claude` only |
-| `LORE_DIALECTIC_MODEL` | session default | model for the `/lore:ask` subagent |
+| `LORE_DIALECTIC_MODEL` | session default | model for the `/lore:ask` subagent in Claude Code; the Codex skill asks for `gpt-6.2-astra` |
 | `LORE_REVIEW_MIN_MESSAGES` | 3 | skip review below this many user messages |
 | `LORE_DIGEST_LAST_N` | 500 | newest messages considered for the digest |
 | `LORE_DIGEST_TOTAL_CAP` | 250000 | chars kept for the whole digest |
