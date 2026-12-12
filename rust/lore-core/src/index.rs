@@ -217,7 +217,7 @@ fn parse_record(
 }
 /// Fixed-size pread snapshots: a logical path is never reopened here. Offsets
 /// remain unchanged; shortening, non-UTF8, or oversized records fail honestly.
-fn lines(
+pub(crate) fn lines(
     file: &File,
     size: u64,
     mut visit: impl FnMut(usize, &str, bool) -> Result<()>,
@@ -354,6 +354,28 @@ fn parse_transcript_inner(
     Ok((meta, rows, actions))
 }
 
+/// The user or assistant text of one finished Antigravity step.
+pub(crate) fn antigravity_message(row: &Value) -> Option<(&'static str, &str)> {
+    if row["status"] != "DONE" {
+        return None;
+    }
+    let text = row["content"].as_str()?;
+    let (role, text) = match (row["type"].as_str(), row["source"].as_str()) {
+        (Some("USER_INPUT"), Some("USER_EXPLICIT")) => {
+            // The CLI appends clock and settings annotations to wrapped input.
+            let request = text
+                .strip_prefix("<USER_REQUEST>\n")
+                .and_then(|body| body.rsplit_once("\n</USER_REQUEST>"))
+                .map_or(text, |(request, _)| request);
+            ("user", request)
+        }
+        (Some("PLANNER_RESPONSE"), Some("MODEL")) => ("assistant", text),
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then_some((role, text))
+}
+
 /// Import a snapshot of the owned native conversation admitted by the hook.
 /// Provider tool steps, reasoning and injected system context stay out of the
 /// message FTS; tool calls go to the separate action index.
@@ -385,27 +407,9 @@ pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str
         }
         let row: Value = serde_json::from_str(raw).map_err(|_| Error::Changed)?;
         crate::tool_actions::extract_antigravity(&mut actions, &mut calls, &row, raw, number, at);
-        if row["status"] != "DONE" {
-            return Ok(());
-        }
-        let Some(text) = row["content"].as_str() else {
+        let Some((role, text)) = antigravity_message(&row) else {
             return Ok(());
         };
-        let (role, text) = match (row["type"].as_str(), row["source"].as_str()) {
-            (Some("USER_INPUT"), Some("USER_EXPLICIT")) => {
-                // The CLI appends clock and settings annotations to wrapped input.
-                let request = text.strip_prefix("<USER_REQUEST>\n")
-                    .and_then(|body| body.rsplit_once("\n</USER_REQUEST>"))
-                    .map_or(text, |(request, _)| request);
-                ("user", request)
-            }
-            (Some("PLANNER_RESPONSE"), Some("MODEL")) => ("assistant", text),
-            _ => return Ok(()),
-        };
-        let text = text.trim();
-        if text.is_empty() {
-            return Ok(());
-        }
         if rows.len() == MAX_MESSAGES {
             return Err(Error::TooLarge);
         }
@@ -725,6 +729,80 @@ pub fn index_live_fd(
         }
     }
 }
+/// Codex threads that belong to DOXA sessions. DOXA writes those sessions to
+/// its own transcripts, so their rollouts are not indexed a second time.
+fn doxa_threads(cfg: &Config) -> Result<BTreeSet<String>> {
+    let mut sidecars = Vec::new();
+    collect(&cfg.projects, 0, &mut sidecars, ".codex.json")?;
+    let mut threads = BTreeSet::new();
+    for path in sidecars
+        .into_iter()
+        .filter(|p| p.parent().and_then(Path::parent) == Some(cfg.projects.as_path()))
+    {
+        if let Ok(bytes) = crate::files::read_regular(&path, 65536) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(id) = v["thread_id"].as_str().filter(|s| config::valid_id(s)) {
+                    threads.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    Ok(threads)
+}
+/// Store one complete parse of a transcript in place of what was indexed.
+#[allow(clippy::too_many_arguments)]
+fn replace_session(
+    cfg: &Config,
+    conn: &Connection,
+    path: &Path,
+    stamp: &str,
+    (sid, project): (&str, &str),
+    meta: &Metadata,
+    rows: &[Message],
+    actions: &crate::tool_actions::Extracted,
+) -> Result<()> {
+    conn.execute("DELETE FROM msg WHERE session_id=?", [sid])?;
+    write_rows(conn, sid, project, rows)?;
+    crate::tool_actions::delete_session(conn, sid)?;
+    crate::tool_actions::write(cfg, conn, sid, project, path, actions)?;
+    conn.execute("INSERT OR REPLACE INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?)",params![sid,project,meta.cwd,meta.title,meta.first_ts,meta.last_ts,crate::beliefs::sql_integer(rows.len())?,meta.engine])?;
+    conn.execute(
+        "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
+        params![path.to_string_lossy(), stamp],
+    )?;
+    emit(cfg, conn, sid, project, rows)
+}
+/// Index the one session that just ended, so a review of it can resolve the
+/// calls it cites. Codex sessions also get the outcomes their hook cannot see.
+pub(crate) fn ended(cfg: &Config, path: &Path) -> Result<()> {
+    if cfg.disabled("LORE_DISABLE_INDEX") {
+        return Ok(());
+    }
+    let file = open_regular(path)?;
+    if !path.starts_with(&cfg.codex_sessions) {
+        let conn = store::connect(cfg)?;
+        index_live_fd(cfg, &conn, &file, path)?;
+        return Ok(());
+    }
+    let current = stamp(&descriptor(&file)?);
+    let (meta, rows, actions) = parse_transcript_actions_fd(&file, true)?;
+    let (Some(id), Some(cwd)) = (
+        meta.session_id.as_deref().filter(|s| config::valid_id(s)),
+        meta.cwd.as_deref(),
+    ) else {
+        return Ok(());
+    };
+    if meta.internal || doxa_threads(cfg)?.contains(id) {
+        return Ok(());
+    }
+    let (sid, project) = (format!("codex:{id}"), config::project_slug(Path::new(cwd)));
+    let mut conn = store::connect(cfg)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    replace_session(cfg, &tx, path, &current, (&sid, &project), &meta, &rows, &actions)?;
+    tx.commit()?;
+    crate::tool_evidence::record_outcomes(cfg, "codex", Path::new(cwd), id, &actions.outcomes())?;
+    Ok(())
+}
 pub fn live(cfg: &Config, req: &Value) -> Result<Value> {
     let cwd = crate::beliefs::text(req, "cwd", 4096)?;
     let sid = crate::beliefs::text(req, "session_id", 128)?;
@@ -772,21 +850,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         .ok_or(Error::InvalidRequest)?;
     let mut conn = store::connect(cfg)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut sidecars = Vec::new();
-    collect(&cfg.projects, 0, &mut sidecars, ".codex.json")?;
-    let mut threads = BTreeSet::new();
-    for path in sidecars
-        .into_iter()
-        .filter(|p| p.parent().and_then(Path::parent) == Some(cfg.projects.as_path()))
-    {
-        if let Ok(bytes) = crate::files::read_regular(&path, 65536) {
-            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-                if let Some(id) = v["thread_id"].as_str().filter(|s| config::valid_id(s)) {
-                    threads.insert(id.to_owned());
-                }
-            }
-        }
-    }
+    let threads = doxa_threads(cfg)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS index_state(key TEXT PRIMARY KEY,value TEXT)")?;
     let state = serde_json::to_string(&threads).map_err(|_| Error::Unavailable)?;
     let previous = tx
@@ -907,16 +971,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         } else {
             identity(&path)?
         };
-        tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
-        write_rows(&tx, &sid, &project, &rows)?;
-        crate::tool_actions::delete_session(&tx, &sid)?;
-        crate::tool_actions::write(cfg, &tx, &sid, &project, &path, &actions)?;
-        tx.execute("INSERT OR REPLACE INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?)",params![sid,project,meta.cwd,meta.title,meta.first_ts,meta.last_ts,crate::beliefs::sql_integer(rows.len())?,meta.engine])?;
-        tx.execute(
-            "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
-            params![pathkey, current],
-        )?;
-        emit(cfg, &tx, &sid, &project, &rows)?;
+        replace_session(cfg, &tx, &path, &current, (&sid, &project), &meta, &rows, &actions)?;
         indexed += 1;
     }
     tx.commit()?;

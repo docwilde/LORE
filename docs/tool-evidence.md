@@ -7,7 +7,7 @@ Tool recording is on by default. Each observation records the provider, project,
 | Harness | Source of outcome |
 | --- | --- |
 | Claude Code | The LORE plugin registers **PostToolUse** and **PostToolUseFailure**. |
-| Codex | The plugin registers **PostToolUse**. LORE uses a structured exit code or the MCP result’s error flag. Codex shell hooks that supply output alone produce no observation. |
+| Codex | The plugin registers **PostToolUse** and **SessionEnd**. The first reports MCP results through their error flag, but sends a shell command’s output without its exit code. LORE records those outcomes from the session log when the session ends. |
 | Antigravity | The companion plugin uses **PostToolUse**, which reports success or failure in its **error** field. LORE uses the conversation and step IDs to identify each call. |
 | DOXA | The daemon records structured tool results from Claude, Codex, Antigravity, DeepSeek and GLM. Router observations carry the active worker engine. DOXA writes up to 128 observations at the end of each turn. |
 
@@ -28,9 +28,21 @@ lore tool-evidence list --recipe verify-build
 
 The link lets you retrieve the tool result with the selected belief or recipe. Each recipe link identifies the exact recipe revision. It carries the provider’s reported success or failure. Belief confidence, belief outcomes and recipe success counters retain their existing review and evaluation paths.
 
+## When sessions are reviewed
+
+| Harness | Review |
+| --- | --- |
+| Claude Code | When the session ends and before compaction. |
+| Codex | When the session ends and before compaction. Codex asks you to trust the hooks once with `/hooks`, and again after they change. |
+| Antigravity | When the next conversation starts in the same workspace, for up to three finished conversations. Antigravity has no session-end hook. |
+
+A review runs in the background through the `claude` CLI and receives a scrubbed digest of the session, whichever harness wrote it. A session needs at least three user messages. The session is indexed before its review. Set **LORE_DISABLE_REVIEW=1** to turn automatic reviews off.
+
 ## Actions, outputs and excerpts
 
-`lore index` also records each tool call from Claude Code and Codex transcripts, and Antigravity's `Stop` hook does the same for its transcript: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. Results are not copied.
+`lore index` also records each tool call from Claude Code, Codex and DOXA transcripts, and Antigravity's `Stop` hook does the same for its transcript: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. Results are not copied.
+
+Codex runs shell commands from inside a script and writes an `item_completed` record for each command and MCP call, with the command, its exit code and its output. LORE indexes those records under the item's id. It leaves out the script when it only ran commands that all have a record, and keeps it otherwise. DOXA writes `tool_call`, `tool_result` and `tool_result_detail` records for its Codex sessions; LORE indexes them under the DOXA session.
 
 Antigravity writes one step per line. Each call listed in a `PLANNER_RESPONSE` step is paired with the next `GENERIC` step, which holds its result, and is named after that step: `step-N`, the same id its `PostToolUse` observation records. A step still `RUNNING` has no result yet; the next `Stop` re-reads the transcript and replaces the session's actions.
 

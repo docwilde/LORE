@@ -14,7 +14,6 @@ const MAX_ANTIGRAVITY_CONTEXT: usize = 64 * 1024;
 
 pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Option<Value>> {
     if cfg.var("LORE_SKIP").is_ok_and(|value| !value.is_empty())
-        || (event == "session-start" && cfg.disabled("LORE_DISABLE_INJECT"))
         || (event == "stop" && (cfg.disabled("LORE_DISABLE_INDEX") || input["fullyIdle"] != true))
     {
         return Ok(None);
@@ -31,6 +30,12 @@ pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Op
     let cwd = crate::gate::cwd(&req)?;
     files::open_directory(cwd)?;
     if event == "session-start" {
+        if let Err(error) = review_finished_antigravity(cfg, cwd, input["conversationId"].as_str()) {
+            eprintln!("lore-rs: Antigravity review: {}", error.code());
+        }
+        if cfg.disabled("LORE_DISABLE_INJECT") {
+            return Ok(None);
+        }
         let snapshot = crate::context::snapshot_for_engine(cfg, &req, "antigravity")?;
         let Some(memory) = snapshot
             .as_str()
@@ -47,19 +52,72 @@ pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Op
         .filter(|s| uuid::Uuid::parse_str(s).is_ok_and(|id| id.to_string() == *s))
         .ok_or(Error::InvalidRequest)?;
     let transcript = Path::new(input["transcriptPath"].as_str().ok_or(Error::InvalidRequest)?);
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or(Error::Unavailable)?);
-    let allowed = ["antigravity-cli", "antigravity", "antigravity-ide"]
-        .iter()
-        .any(|app| {
-            transcript
-                == home.join(".gemini").join(app).join("brain").join(sid)
-                    .join(".system_generated/logs/transcript.jsonl")
-        });
-    if !allowed {
+    if !antigravity_transcripts(sid)?.iter().any(|path| path == transcript) {
         return Err(Error::UnsafePath);
     }
     crate::index::index_antigravity(cfg, transcript, cwd, sid)?;
     Ok(None)
+}
+
+/// Where the CLI, the app and the IDE each keep conversation `sid`.
+fn antigravity_transcripts(sid: &str) -> Result<[PathBuf; 3]> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or(Error::Unavailable)?);
+    Ok(["antigravity-cli", "antigravity", "antigravity-ide"].map(|app| {
+        home.join(".gemini")
+            .join(app)
+            .join("brain")
+            .join(sid)
+            .join(".system_generated/logs/transcript.jsonl")
+    }))
+}
+
+/// Conversations one start may review.
+const ANTIGRAVITY_REVIEWS: usize = 3;
+
+/// Antigravity has no session-end hook, and `Stop` runs after every turn. A
+/// conversation is reviewed when the next one starts in the same project: one
+/// review per conversation, as for the other harnesses, not one per turn.
+fn review_finished_antigravity(cfg: &Config, cwd: &Path, current: Option<&str>) -> Result<()> {
+    if cfg.disabled("LORE_DISABLE_REVIEW") {
+        return Ok(());
+    }
+    let slug = config::project_slug(cwd);
+    let finished: Vec<String> = crate::store::connect(cfg)?
+        .prepare(
+            "SELECT session_id FROM sessions
+             WHERE engine='antigravity' AND project=? AND session_id<>?
+             ORDER BY last_ts DESC LIMIT 50",
+        )?
+        .query_map(
+            rusqlite::params![slug, current.unwrap_or("")],
+            |row| row.get(0),
+        )?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut recent = Vec::new();
+    for sid in finished {
+        // A DOXA session has no transcript here; DOXA owns its review.
+        if let Some((path, size)) = antigravity_transcripts(&sid)?
+            .into_iter()
+            .find_map(|path| Some((path.clone(), std::fs::symlink_metadata(&path).ok()?.len())))
+        {
+            recent.push((sid, path, size));
+        }
+    }
+    for (sid, path, size) in recent.into_iter().take(ANTIGRAVITY_REVIEWS) {
+        let stamp = cfg.root.join(".derived").join(&slug).join(format!("{sid}.json"));
+        let reviewed = files::read_regular(&stamp, 4096)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|mark| mark["size"].as_u64() == Some(size));
+        if !reviewed {
+            review_at_session_end(
+                cfg,
+                &json!({"cwd":cwd,"session_id":sid,"transcript":path,
+                    "engine":"antigravity","incremental":true}),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn now() -> u64 {
@@ -236,7 +294,18 @@ pub(crate) fn review_at_session_end(cfg: &Config, req: &Value) -> Result<()> {
         .projects
         .join(config::project_slug(cwd))
         .join(format!("{sid}.jsonl"));
-    if path != project_transcript && !crate::review::claude_hook_transcript(cfg, cwd, sid, path) {
+    let owned = match req["engine"].as_str() {
+        Some("codex") => {
+            crate::review::Source::of(cfg, path) == crate::review::Source::Codex
+                && !path.iter().any(|part| part == "..")
+        }
+        Some("antigravity") => antigravity_transcripts(sid)?.iter().any(|own| own == path),
+        _ => {
+            path == project_transcript
+                || crate::review::claude_hook_transcript(cfg, cwd, sid, path)
+        }
+    };
+    if !owned {
         return Err(Error::UnsafePath);
     }
     let Some(file) = files::open_regular_if_exists(path, 256 * 1024 * 1024)? else {
