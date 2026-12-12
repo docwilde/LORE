@@ -33,8 +33,8 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.40 reviews Codex and Antigravity sessions with their own CLI, so Claude is optional.
-[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.40)
+LORE 0.62.41 keeps the review it makes before a compaction, and syncs a history of any size.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.41)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.

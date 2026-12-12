@@ -75,7 +75,8 @@ suppresses graph context.
 - Review processes have bounded stdin/stdout/stderr and a 150-second overall
   deadline. The owner retains the group leader until all provider descendants
   are terminated and reaped. An explicit authentication refusal can retry once
-  without `--bare`; arbitrary provider failures cannot.
+  without `--bare`, and a refused model once without `--model`; arbitrary
+  provider failures cannot.
 - Database loaders bound row sizes and aggregate working data before building
   results. Oversized data produces a fixed refusal rather than silent truncation.
 - A landed write followed by a logging, reconciliation or durability failure
