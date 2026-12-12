@@ -29,8 +29,37 @@ const PROVIDER: &str = r#"#!/usr/bin/python3
 import json, os, re, subprocess, sys, time
 from pathlib import Path
 root = Path(os.environ['OWNED_FIXTURE'])
-bare = '--bare' in sys.argv[1:]
-assert sys.argv[1:] == (['--bare'] if bare else []) + ['-p', '--no-session-persistence', '--model', 'owned-model', '--allowedTools', '']
+me = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+bare = '--bare' in args
+if me == 'codex':
+    pairs = list(zip(args, args[1:]))
+    assert args[0] == 'exec' and args[-1] == '-'
+    assert {'--ephemeral', '--ignore-user-config', '--ignore-rules'} <= set(args)
+    assert ('--sandbox', 'read-only') in pairs
+    for off in ('features.shell_tool=false', 'features.unified_exec=false', 'features.code_mode_host=false', 'features.hooks=false', 'agents.enabled=false', 'web_search="disabled"'):
+        assert ('-c', off) in pairs, off
+elif me == 'agy':
+    if args[0] == 'conversations':
+        (root / 'forgotten').write_text(json.dumps(args))
+        sys.exit(0)
+    pairs = list(zip(args, args[1:]))
+    assert ('--agent', 'lore-reviewer') in pairs and '--sandbox' in args
+    assert 'tools: []\n' in Path('.agents/agents/lore-reviewer.md').read_text()
+    assert 'deny' in Path('.agents/hooks.json').read_text()
+else:
+    assert args == (['--bare'] if bare else []) + ['-p', '--no-session-persistence', '--model', 'owned-model', '--allowedTools', '']
+if me != 'provider':
+    assert Path.cwd() != Path(os.environ['OWNED_CWD'])
+with (root / 'reviewers').open('a') as output:
+    output.write(me + '\n')
+CONVERSATION = '0f6f0f0e-1f5b-4f0f-8d5e-1d2c3b4a5968'
+def answer(value):
+    if me != 'agy':
+        print(json.dumps(value))
+        return
+    print(json.dumps({'event':'init','conversation_id':CONVERSATION,'init':{'tools':[]}}))
+    print(json.dumps({'event':'result','result':{'conversation_id':CONVERSATION,'status':'SUCCESS','response':json.dumps(value)}}))
 assert os.environ['LORE_SKIP'] == '1' and os.environ['LORE_DISABLE_REVIEW'] == '1'
 child = subprocess.Popen(['/bin/sleep', '30'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 (root / 'ready').write_text(json.dumps({'provider':os.getpid(), 'descendant':child.pid}))
@@ -45,6 +74,22 @@ if mode == 'hold_session_end':
             sys.exit(7)
         time.sleep(0.02)
 prompt = sys.stdin.read()
+if me == 'agy':
+    message = json.loads(prompt)
+    assert message['event'] == 'user'
+    prompt = message['message']['content']
+    saved = Path(os.environ['HOME']) / '.gemini/antigravity-cli/brain' / CONVERSATION
+    saved.mkdir(parents=True)
+    (saved / 'transcript.jsonl').write_text(prompt)
+if me == 'codex':
+    # `codex exec` repeats the whole prompt on standard error.
+    sys.stderr.write('user\n' + prompt + '\n')
+if mode == 'retired_model' and '--model' in args:
+    sys.stderr.write("The 'owned-model' model is not supported")
+    sys.exit(1)
+if mode == 'usage_limit':
+    sys.stderr.write("You've hit your usage limit")
+    sys.exit(1)
 (root / 'prompt').write_text(prompt)
 role = 'dreamer' if prompt.startswith('You are the dreamer') else 'deriver'
 (root / ('ready-' + role)).write_text(json.dumps({'provider':os.getpid(), 'descendant':child.pid}))
@@ -75,12 +120,12 @@ if mode == 'changed_source':
     Path(os.environ['OWNED_SOURCE']).write_text('changed owned source\n')
 if mode == 'cite':
     tag = re.search(r'^T: .*\[#([0-9a-f]{8})\]$', prompt, re.M)
-    print(json.dumps({'conclusions':[{'scope':'project','claim':'The owned build needs its fixture database','confidence':0.8,'evidence':'the failed run','calls':[tag[1]]}]}))
+    answer({'conclusions':[{'scope':'project','claim':'The owned build needs its fixture database','confidence':0.8,'evidence':'the failed run','calls':[tag[1]]}]})
     sys.exit(0)
 if mode == 'diagnostic':
     print(json.dumps({'skills':[{'name':'owned-recipe','body':'Run the frozen tests before proposing a change.'}]}))
     sys.exit(0)
-print(json.dumps({'memory':[{'scope':'user','action':'add','text':'Native reviewer preserves owned evidence','source_engine':'forged'}], 'filemap':[], 'skills':[], 'skill_outcomes':[], 'conclusions':[]}))
+answer({'memory':[{'scope':'user','action':'add','text':'Native reviewer preserves owned evidence','source_engine':'forged'}], 'filemap':[], 'skills':[], 'skill_outcomes':[], 'conclusions':[]})
 "#;
 
 struct Fixture {
@@ -138,9 +183,11 @@ impl Fixture {
             request["provider_thread"] = json!("owned-provider-thread");
             request["expected_source"] = json!({"sha256":lore_core::digest(raw.as_bytes()),"device":st.dev(),"inode":st.ino(),"size":st.len(),"ctime":st.ctime(),"ctime_nsec":st.ctime_nsec()});
         }
-        let provider = home.join("provider");
-        files::atomic_write(&provider, PROVIDER.as_bytes()).unwrap();
-        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+        for name in ["provider", "codex", "agy"] {
+            let path = home.join("bin").join(name);
+            files::atomic_write(&path, PROVIDER.as_bytes()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         Self {
             _dir: dir,
             home,
@@ -168,7 +215,7 @@ impl Fixture {
             .env("LORE_DISABLE_SYNC", "1")
             .env("LORE_MACHINE_HOST", "owned-machine")
             .env("LORE_MACHINE_ID", "owned-machine")
-            .env("LORE_CLAUDE_BIN", self.home.join("provider"))
+            .env("LORE_CLAUDE_BIN", self.home.join("bin/provider"))
             .env("LORE_DERIVER_MODEL", "owned-model")
             .env("LORE_DREAMER_MODEL", "owned-model")
             .env(
@@ -187,7 +234,7 @@ impl Fixture {
             files::atomic_write(
                 &self.home.join("settings.json"),
                 json!({"env":{
-                    "LORE_CLAUDE_BIN":self.home.join("provider"),
+                    "LORE_CLAUDE_BIN":self.home.join("bin/provider"),
                     "LORE_DERIVER_MODEL":"owned-model",
                     "LORE_DREAMER_MODEL":"owned-model"
                 }})
@@ -426,7 +473,7 @@ fn run_claude_session_end(fixture: &Fixture) -> std::process::Output {
         .env("LORE_PROJECTS_DIR", &fixture.projects)
         .env("LORE_SKILLS_DIR", fixture.home.join("skills"))
         .env("LORE_DISABLE_SYNC", "1")
-        .env("LORE_CLAUDE_BIN", fixture.home.join("provider"))
+        .env("LORE_CLAUDE_BIN", fixture.home.join("bin/provider"))
         .env("LORE_DERIVER_MODEL", "owned-model")
         .env("OWNED_FIXTURE", &fixture.home)
         .env("OWNED_MODE", "hold_session_end")
@@ -497,8 +544,20 @@ fn claude_session_end_skips_missing_transcripts_and_refuses_symlinks() {
     assert!(!fixture.home.join("ready").exists());
 }
 fn run_hook(fixture: &Fixture, engine: &str, event: &str, input: &Value) -> std::process::Output {
+    run_lore(fixture, &["hook", "--engine", engine, "--event", event], "cite", &[], &input.to_string())
+}
+
+/// `lore-rs` with a fake CLI per harness. No `claude` exists here, as on the
+/// machine of someone who only has Codex or Antigravity.
+fn run_lore(
+    fixture: &Fixture,
+    args: &[&str],
+    mode: &str,
+    env: &[(&str, &str)],
+    input: &str,
+) -> std::process::Output {
     let mut hook = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
-        .args(["hook", "--engine", engine, "--event", event])
+        .args(args)
         .env_clear()
         .env("HOME", &fixture.home)
         .env("PATH", "/usr/bin:/bin")
@@ -507,11 +566,16 @@ fn run_hook(fixture: &Fixture, engine: &str, event: &str, input: &Value) -> std:
         .env("LORE_CODEX_SESSIONS_DIR", &fixture.codex)
         .env("LORE_SKILLS_DIR", fixture.home.join("skills"))
         .env("LORE_DISABLE_SYNC", "1")
-        .env("LORE_CLAUDE_BIN", fixture.home.join("provider"))
-        .env("LORE_DERIVER_MODEL", "owned-model")
+        .env("LORE_CLAUDE_BIN", "/claude/is/not/installed")
+        .env("LORE_CODEX_BIN", fixture.home.join("bin/codex"))
+        .env("LORE_ANTIGRAVITY_BIN", fixture.home.join("bin/agy"))
+        .env("LORE_CODEX_MODEL", "owned-model")
+        .env("LORE_ANTIGRAVITY_MODEL", "owned-model")
         .env("LORE_DEFER_DREAM", "1")
         .env("OWNED_FIXTURE", &fixture.home)
-        .env("OWNED_MODE", "cite")
+        .env("OWNED_CWD", &fixture.cwd)
+        .env("OWNED_MODE", mode)
+        .envs(env.iter().copied())
         .current_dir(&fixture.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -520,6 +584,15 @@ fn run_hook(fixture: &Fixture, engine: &str, event: &str, input: &Value) -> std:
         .unwrap();
     writeln!(hook.stdin.take().unwrap(), "{input}").unwrap();
     hook.wait_with_output().unwrap()
+}
+
+/// Which fake CLIs answered, in order.
+fn reviewers(fixture: &Fixture) -> Vec<String> {
+    fs::read_to_string(fixture.home.join("reviewers"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The one belief the fake reviewer derived, with the call it cited.
@@ -559,6 +632,7 @@ fn codex_session_end_indexes_reviews_and_keeps_the_cited_output() {
         .join(config::project_slug(&fixture.cwd))
         .join("owned-provider-thread.json");
     wait_for(&stamp, Duration::from_secs(8));
+    assert_eq!(reviewers(&fixture), ["codex"]);
     let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
     assert!(prompt.contains("T: Bash: make test [#") && prompt.contains("E: Exit code 2: no such table"));
     let conn = store::connect(&fixture.config()).unwrap();
@@ -581,6 +655,74 @@ fn codex_session_end_indexes_reviews_and_keeps_the_cited_output() {
     let want = [("exec-1", "failure"), ("exec-2", "success")]
         .map(|(id, outcome)| ("transcript".to_owned(), id.to_owned(), outcome.to_owned()));
     assert_eq!(outcomes, want);
+}
+
+/// A Codex session of the fixture's project, long enough to review.
+fn codex_session(fixture: &Fixture) {
+    let rows = std::iter::once(
+        json!({"type":"session_meta","payload":{"id":"owned-provider-thread","cwd":fixture.cwd}}),
+    )
+    .chain((0..3).map(|i| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("prompt {i}")}]}})))
+    .map(|row| format!("{row}\n"))
+    .collect::<String>();
+    fs::write(&fixture.source, rows).unwrap();
+}
+
+#[test]
+fn codex_alone_reviews_the_latest_session_and_backfills() {
+    for args in [
+        vec!["review", "--latest"],
+        vec!["backfill", "--project", "repo"],
+    ] {
+        let fixture = Fixture::new("codex", false);
+        codex_session(&fixture);
+        let output = run_lore(&fixture, &args, "success", &[], "");
+        assert!(output.status.success(), "{args:?} {output:?}");
+        assert_eq!(reviewers(&fixture), ["codex"], "{args:?}");
+        assert_eq!(fixture.pending()[0]["source_engine"], "codex");
+    }
+}
+
+#[test]
+fn codex_reviews_a_digest_larger_than_the_error_output_limit() {
+    let fixture = Fixture::new("codex", false);
+    let rows = std::iter::once(
+        json!({"type":"session_meta","payload":{"id":"owned-provider-thread","cwd":fixture.cwd}}),
+    )
+    .chain((0..480).map(|i| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("{i} {}", "long session text ".repeat(40))}]}})))
+    .map(|row| format!("{row}\n"))
+    .collect::<String>();
+    fs::write(&fixture.source, rows).unwrap();
+    let output = run_lore(&fixture, &["review", "--latest"], "success", &[], "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(fs::metadata(fixture.home.join("prompt")).unwrap().len() > 256 * 1024);
+    assert_eq!(fixture.pending().len(), 1);
+}
+
+#[test]
+fn a_missing_cli_is_never_replaced_by_another_provider() {
+    let fixture = Fixture::new("codex", false);
+    codex_session(&fixture);
+    let missing = [("LORE_CODEX_BIN", "/codex/is/not/installed")];
+    let output = run_lore(&fixture, &["review", "--latest"], "success", &missing, "");
+    assert!(!output.status.success());
+    assert!(reviewers(&fixture).is_empty() && fixture.pending().is_empty());
+    // The owner can still name one reviewer for everything.
+    let chosen = [missing[0], ("LORE_REVIEWER", "antigravity")];
+    let output = run_lore(&fixture, &["review", "--latest"], "success", &chosen, "");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(reviewers(&fixture), ["agy"]);
+}
+
+#[test]
+fn a_retired_model_falls_back_to_the_cli_default_and_other_failures_do_not_retry() {
+    for (mode, runs) in [("retired_model", 2), ("usage_limit", 1)] {
+        let fixture = Fixture::new("codex", false);
+        codex_session(&fixture);
+        let output = run_lore(&fixture, &["review", "--latest"], mode, &[], "");
+        assert_eq!(output.status.success(), mode == "retired_model", "{output:?}");
+        assert_eq!(reviewers(&fixture).len(), runs, "{mode}");
+    }
 }
 
 #[test]
@@ -643,6 +785,12 @@ fn antigravity_reviews_a_finished_conversation_once_when_the_next_one_starts() {
             && prompt.contains("E: no such table: fixture")
     );
     assert_eq!(cited_call(&fixture), [sid, "step-4", "copied", "no such table: fixture"]);
+    assert_eq!(reviewers(&fixture), ["agy"]);
+    // The review's own conversation is gone, and only that one.
+    let brain = fixture.home.join(".gemini/antigravity-cli/brain");
+    let forgotten = fs::read_to_string(fixture.home.join("forgotten")).unwrap();
+    assert!(forgotten.contains("0f6f0f0e-1f5b-4f0f-8d5e-1d2c3b4a5968"));
+    assert!(!brain.join("0f6f0f0e-1f5b-4f0f-8d5e-1d2c3b4a5968").exists() && path.exists());
     run_hook(&fixture, "antigravity", "session-start", &start(next));
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(fixture.calls().len(), 1, "an unchanged conversation is reviewed once");

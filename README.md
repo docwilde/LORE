@@ -149,7 +149,7 @@ Open Codex in your project and use `/hooks` to review and trust the LORE hook.
 Start a fresh session to load the shared user and project snapshot. Review the
 hook again after its command changes. The LORE plugin also registers `PreCompact`
 and `SessionEnd`, which review the session for lasting facts and beliefs. Reviews
-run through the `claude` CLI; `LORE_DISABLE_REVIEW=1` turns them off. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+run through `codex` itself; `LORE_DISABLE_REVIEW=1` turns them off. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
 #### Recall past sessions
 

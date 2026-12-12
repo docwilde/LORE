@@ -60,7 +60,7 @@ pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Op
 }
 
 /// Where the CLI, the app and the IDE each keep conversation `sid`.
-fn antigravity_transcripts(sid: &str) -> Result<[PathBuf; 3]> {
+pub(crate) fn antigravity_transcripts(sid: &str) -> Result<[PathBuf; 3]> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or(Error::Unavailable)?);
     Ok(["antigravity-cli", "antigravity", "antigravity-ide"].map(|app| {
         home.join(".gemini")

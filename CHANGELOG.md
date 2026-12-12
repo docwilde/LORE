@@ -15,6 +15,14 @@
 - Review a finished Antigravity conversation when the next one starts in the same workspace, at
   most three per start. Antigravity has no session-end hook, and `Stop` runs after every turn.
 
+**Reviews without Claude**
+
+- Review a session with the CLI of the harness that wrote it: `claude`, `codex` or `agy`. A Codex or
+  Antigravity subscription is now enough for reviews, `dream`, `backfill` and `graph derive`.
+- `LORE_REVIEWER=claude|codex|antigravity` uses one CLI for everything. LORE never switches to
+  another provider on its own. `LORE_CODEX_MODEL` and `LORE_ANTIGRAVITY_MODEL` set the models.
+- `backfill` and `review --latest` now include Codex rollouts and indexed Antigravity conversations.
+
 **DOXA sessions**
 
 - Index the tool calls DOXA writes for its Codex sessions and show them to reviews.
@@ -23,8 +31,8 @@
 **Upgrading**
 
 - Codex asks you to trust the changed hooks: run `/hooks`. Reinstall the Antigravity plugin.
-- Reviews of Codex and Antigravity sessions now run on their own and send a scrubbed digest to the
-  `claude` CLI. `LORE_DISABLE_REVIEW=1` turns them off.
+- Reviews of Codex and Antigravity sessions now run on their own and use that subscription.
+  `LORE_DISABLE_REVIEW=1` turns them off. DOXA's reviews keep using `claude` for now.
 - Run `lore index --force` once to add commands and outcomes of older Codex sessions.
 
 ## 0.62.39 — 2026-12-12

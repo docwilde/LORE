@@ -36,7 +36,7 @@ The link lets you retrieve the tool result with the selected belief or recipe. E
 | Codex | When the session ends and before compaction. Codex asks you to trust the hooks once with `/hooks`, and again after they change. |
 | Antigravity | When the next conversation starts in the same workspace, for up to three finished conversations. Antigravity has no session-end hook. |
 
-A review runs in the background through the `claude` CLI and receives a scrubbed digest of the session, whichever harness wrote it. A session needs at least three user messages. The session is indexed before its review. Set **LORE_DISABLE_REVIEW=1** to turn automatic reviews off.
+A review runs in the background through the CLI of the harness that wrote the session, and receives a scrubbed digest of it. [Who reviews](manual.md#who-reviews) A session needs at least three user messages. The session is indexed before its review. Set **LORE_DISABLE_REVIEW=1** to turn automatic reviews off.
 
 ## Actions, outputs and excerpts
 

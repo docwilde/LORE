@@ -118,7 +118,7 @@ The snapshot injects at `SessionStart`, after `/clear` and compaction, and again
 ```mermaid
 flowchart TD
     S["Session ends<br/>(or PreCompact, or LORE_REVIEW_SECS mid-session)"] --> W["Detached worker: scrubbed digest"]
-    W --> D["Deriver (haiku)<br/>claude --bare -p, no hooks, no tools"]
+    W --> D["Deriver (small model)<br/>the session's own CLI, no hooks, no tools"]
     D -->|"≤10 conclusions, ungated"| B[("Belief store<br/>SQLite + evidence trails + FTS5")]
     D -->|"≤5 memories · ≤5 file-map rows · ≤1 skill"| P[/"pending/"/]
     B --> DR["Dreamer (sonnet):<br/>merge · supersede · promote"]
@@ -267,17 +267,22 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_FILEMAP_CAP` | 4400 | file-map cap, in chars (~55 rows) |
 | `LORE_MACHINE_CAP` | 4400 | machine-memory cap, in chars, per host |
 | `LORE_MACHINE_HOST` | `hostname` | this host's machine-memory key; override when the hostname is not the name you use |
-| `LORE_REVIEW_MODEL` | unset | umbrella override for both headless roles |
-| `LORE_DERIVER_MODEL` | `haiku` | extraction — the easy role |
+| `LORE_REVIEWER` | `auto` | who runs reviews: `auto` (the harness that wrote the session), `claude`, `codex` or `antigravity` |
+| `LORE_CODEX_MODEL` | `gpt-6-luna` | model for reviews that run through `codex` |
+| `LORE_ANTIGRAVITY_MODEL` | `gemini-4-hydrogen-low` / `-medium` | model for reviews that run through `agy`: extraction / reconciliation |
+| `LORE_REVIEW_MODEL` | unset | umbrella override for both headless roles, for `claude` only |
+| `LORE_DERIVER_MODEL` | `haiku` | extraction — the easy role, for `claude` only |
 | `LORE_DIAGNOSTIC_TRACES` | unset | `1`: capture local action/observation traces for admitted native reviews; [evaluation workflow](skill-evaluation.md) |
-| `LORE_DREAMER_MODEL` | `sonnet` | belief reconciliation and promotions — the judgment-heavy role |
+| `LORE_DREAMER_MODEL` | `sonnet` | belief reconciliation and promotions — the judgment-heavy role, for `claude` only |
 | `LORE_DIALECTIC_MODEL` | session default | model for the `/lore:ask` subagent |
 | `LORE_REVIEW_MIN_MESSAGES` | 3 | skip review below this many user messages |
 | `LORE_DIGEST_LAST_N` | 500 | newest messages considered for the digest |
 | `LORE_DIGEST_TOTAL_CAP` | 250000 | chars kept for the whole digest |
 | `LORE_MEMORY_PROPOSAL_CAP` | 3 | memory proposals one review may stage — the ceiling the prompt states *and* staging enforces |
 | `LORE_DUP_CONTAINMENT` | 0.60 | drop a proposal whose tokens an existing entry in the same scope already carries by this fraction (a `replace` that matches a live entry is exempt) |
-| `LORE_CLAUDE_BIN` | `which claude` | claude binary for the worker |
+| `LORE_CLAUDE_BIN` | `which claude` | `claude` binary for the worker |
+| `LORE_CODEX_BIN` | `which codex` | `codex` binary for the worker |
+| `LORE_ANTIGRAVITY_BIN` | `which agy` | `agy` binary for the worker |
 | `LORE_SKILLS_DIR` | `~/.claude/skills`, or `$LORE_ROOT/skills` under a non-default `LORE_ROOT` | where approved skills install — Claude Code always reads `~/.claude/skills`, so the default `LORE_ROOT` keeps installing there; a scratch/test root installs under itself instead, never into the real one, unless this is set explicitly |
 | `LORE_CODEX_SESSIONS_DIR` | `${CODEX_HOME:-~/.codex}/sessions` | native Codex rollout directory for session search indexing |
 | `LORE_DIAGNOSTIC_RETENTION` | unset | opt-in automatic cleanup of unreferenced diagnostic traces after capture; see [retention](retention.md) |
@@ -403,6 +408,27 @@ What Transport B does not do: a cloud sandbox is not a tailnet node and cannot p
 | `SessionEnd` (Claude Code, Codex) | `lore review` — the detached worker: index the session, digest, deriver, staged proposals, dreamer | `LORE_DISABLE_REVIEW` |
 
 Antigravity has no `SessionEnd`. Its `SessionStart` hook reviews the workspace's finished conversations instead. [When sessions are reviewed](tool-evidence.md#when-sessions-are-reviewed)
+
+## Who reviews
+
+A session is reviewed by the harness that wrote it, so one subscription is enough and the digest goes to the provider that already has the session.
+
+| Work | Reviewer |
+|---|---|
+| A Claude Code, Codex or Antigravity session | `claude`, `codex` or `agy` |
+| `dream`, `graph derive` inside Claude Code or Codex | that harness |
+| The same commands in a plain terminal, and DeepSeek or GLM sessions | the first one installed: `claude`, `codex`, `agy` |
+| A review DOXA starts | `claude`, unless `LORE_REVIEWER` is set |
+
+`LORE_REVIEWER` names one CLI for everything. LORE never switches to another provider on its own: when the CLI is missing or refuses, the review fails, and `lore backfill` can repeat it. If the configured model is refused, LORE asks once more with the CLI's default model.
+
+A digest quotes transcripts, so every reviewer runs without tools:
+
+- **`claude`** runs with no allowed tools and saves no session.
+- **`codex`** runs `codex exec` with its tools, web search, hooks, plugins and subagents turned off, in a read-only sandbox. It ignores `config.toml`, so a custom model provider set there is not used. It saves no session.
+- **`agy`** runs as an agent with an empty tool list, behind a hook that refuses every tool call. `agy` saves each run, so LORE deletes that conversation afterwards.
+
+`lore doctor` lists the CLIs it found under `reviewers`.
 
 ## `lore_core` as a library
 

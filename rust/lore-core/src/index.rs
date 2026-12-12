@@ -749,6 +749,38 @@ fn doxa_threads(cfg: &Config) -> Result<BTreeSet<String>> {
     }
     Ok(threads)
 }
+/// The project folder and path of every standalone Codex session. Only the
+/// start of each rollout is read; its header comes first. Subagent threads and
+/// threads that belong to DOXA sessions are left out.
+pub(crate) fn codex_rollouts(cfg: &Config) -> Result<Vec<(PathBuf, PathBuf)>> {
+    use std::io::{BufRead, Read};
+    let owned = doxa_threads(cfg)?;
+    let mut paths = Vec::new();
+    collect(&cfg.codex_sessions, 0, &mut paths, ".jsonl")?;
+    let mut found = Vec::new();
+    for path in paths {
+        let file = open_regular(&path)?;
+        let mut meta = Metadata::default();
+        for line in std::io::BufReader::new(file.take(MAX_LINE as u64))
+            .lines()
+            .take(20)
+        {
+            let Ok(line) = line else { break };
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                parse_record(&mut meta, &mut Vec::new(), &v, true)?;
+            }
+            if meta.session_id.is_some() {
+                break;
+            }
+        }
+        if let (Some(id), Some(cwd), false) = (&meta.session_id, &meta.cwd, meta.internal) {
+            if config::valid_id(id) && Path::new(cwd).is_absolute() && !owned.contains(id) {
+                found.push((PathBuf::from(cwd), path));
+            }
+        }
+    }
+    Ok(found)
+}
 /// Store one complete parse of a transcript in place of what was indexed.
 #[allow(clippy::too_many_arguments)]
 fn replace_session(
