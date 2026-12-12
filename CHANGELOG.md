@@ -14,6 +14,8 @@
 
 - Review a finished Antigravity conversation when the next one starts in the same workspace, at
   most three per start. Antigravity has no session-end hook, and `Stop` runs after every turn.
+- Antigravity hooks ignore a workspace inside LORE's root, so the reviewer's own `agy` run is never
+  indexed, given memory or reviewed, whether or not `agy` passes `LORE_SKIP` to its hooks.
 
 **Reviews without Claude**
 

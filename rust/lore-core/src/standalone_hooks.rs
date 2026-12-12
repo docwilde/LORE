@@ -29,6 +29,12 @@ pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Op
     let req = json!({"cwd":workspaces[0]});
     let cwd = crate::gate::cwd(&req)?;
     files::open_directory(cwd)?;
+    // LORE's reviewer runs `agy` in a folder under LORE's root with LORE_SKIP
+    // set. If `agy` does not pass that on to hooks, they must still not index,
+    // inject into or review the run, or a review could start another review.
+    if inside_root(cfg, cwd) {
+        return Ok(None);
+    }
     if event == "session-start" {
         if let Err(error) = review_finished_antigravity(cfg, cwd, input["conversationId"].as_str()) {
             eprintln!("lore-rs: Antigravity review: {}", error.code());
@@ -57,6 +63,14 @@ pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Op
     }
     crate::index::index_antigravity(cfg, transcript, cwd, sid)?;
     Ok(None)
+}
+
+fn inside_root(cfg: &Config, path: &Path) -> bool {
+    path.starts_with(&cfg.root)
+        || std::fs::canonicalize(path)
+            .ok()
+            .zip(std::fs::canonicalize(&cfg.root).ok())
+            .is_some_and(|(path, root)| path.starts_with(root))
 }
 
 /// Where the CLI, the app and the IDE each keep conversation `sid`.

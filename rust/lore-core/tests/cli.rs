@@ -174,6 +174,35 @@ fn antigravity_stop_indexes_owned_chat_steps_and_is_safe_to_repeat() {
 }
 
 #[test]
+fn antigravity_hooks_ignore_the_reviewer_lore_runs_under_its_root() {
+    // A review runs `agy` in a folder under LORE's root with LORE_SKIP set.
+    // The user's global hooks still fire there if `agy` does not pass that
+    // variable on: they must not index, inject into or review the run.
+    let fixture = Fixture::new();
+    let reviewer = fixture.root.join(".reviewer/antigravity");
+    files::private_dir(&reviewer).unwrap();
+    let sid = "0f8f6a52-2b8f-4c55-9d2b-6d8c3c1f4a10";
+    let transcript = fixture.home.join(".gemini/antigravity-cli/brain").join(sid)
+        .join(".system_generated/logs/transcript.jsonl");
+    fixture.write(&transcript, concat!(
+        "{\"step_index\":0,\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"status\":\"DONE\",",
+        "\"created_at\":\"2026-12-12T00:00:00Z\",\"content\":\"<USER_REQUEST>\\nreviewneedle digest of another session\\n</USER_REQUEST>\"}\n",
+    ));
+    fixture.write(&fixture.root.join("projects").join(config::project_slug(&reviewer)).join("MEMORY.md"),
+        "- reviewer workspace fact\n");
+    for event in ["stop", "session-start"] {
+        let input = json!({"workspacePaths":[reviewer],"conversationId":sid,
+                           "transcriptPath":transcript,"fullyIdle":true}).to_string();
+        let args = ["hook", "--engine", "antigravity", "--event", event];
+        let (ok, out, error) = fixture.invoke_with_input(&args, &[], Some(&input));
+        assert!(ok && error.is_empty(), "{event}: {error}");
+        assert!(!out.contains("reviewer workspace fact"), "{event}: {out}");
+    }
+    let (_, out, _) = fixture.invoke(&["search", "reviewneedle"]);
+    assert!(!out.contains(sid), "{out}");
+}
+
+#[test]
 fn standalone_codegraph_queries_rust_and_python_without_a_memory_store() {
     let fixture = Fixture::new();
     assert!(Command::new("git").args(["init", "-q"])
