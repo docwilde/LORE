@@ -115,6 +115,46 @@ pub(crate) fn record(cfg: &config::Config, req: &Value, source: &str) -> Result<
     Ok(json!({"inserted": inserted, "enabled": true}))
 }
 
+/// Record the outcomes a finished transcript states for calls no hook reported.
+/// Codex's `PostToolUse` sends a shell command's output without its exit code,
+/// so its session log is the only place that tells success from failure.
+pub(crate) fn record_outcomes(
+    cfg: &config::Config,
+    engine: &str,
+    cwd: &Path,
+    session: &str,
+    outcomes: &[(String, String, bool)],
+) -> Result<usize> {
+    if !enabled(cfg) || outcomes.is_empty() {
+        return Ok(0);
+    }
+    let observed = {
+        let db = store::connect(cfg)?;
+        db.execute_batch(SCHEMA)?;
+        let rows = db
+            .prepare("SELECT call_id FROM tool_observations WHERE project=? AND engine=? AND session_id=?")?
+            .query_map(params![project(cwd)?, engine, session], |row| row.get(0))?
+            .collect::<std::result::Result<std::collections::HashSet<String>, _>>()?;
+        rows
+    };
+    let mut rows = Vec::new();
+    for (id, tool, failed) in outcomes {
+        // A name the scrubber would change is not recorded, as in `record`.
+        if !observed.contains(id) && scrub::scrub(id)? == *id && scrub::scrub(tool)? == *tool {
+            rows.push(json!({"call_id":id,"tool":tool,
+                "outcome":if *failed { "failure" } else { "success" }}));
+        }
+    }
+    for batch in rows.chunks(MAX_BATCH) {
+        record(
+            cfg,
+            &json!({"cwd":cwd,"engine":engine,"session_id":session,"observations":batch}),
+            "transcript",
+        )?;
+    }
+    Ok(rows.len())
+}
+
 fn codex_outcome(input: &Value) -> Option<&'static str> {
     let response = &input["tool_response"];
     let code = response["exit_code"].as_i64();
@@ -244,13 +284,12 @@ pub(crate) fn list(cfg: &config::Config, req: &Value) -> Result<Value> {
     crate::tool_actions::ensure(&db)?;
     // The action line and excerpt status ride along; an observation whose
     // session is not indexed yet shows neither.
-    let mut query = db.prepare(
+    let mut query = db.prepare(&format!(
         "SELECT o.id, o.source, o.engine, o.session_id, o.call_id, o.tool, o.outcome, o.recorded_at,
                 a.action, e.status
          FROM tool_observations o
          LEFT JOIN tool_actions a
-           ON a.session_id = CASE WHEN o.engine = 'codex' THEN 'codex:' || o.session_id ELSE o.session_id END
-          AND a.call_id = o.call_id AND a.project = o.project
+           ON a.session_id = {} AND a.call_id = {} AND a.project = o.project
          LEFT JOIN tool_call_excerpts e
            ON e.session_id = a.session_id AND e.call_id = a.call_id
          WHERE o.project=?1 AND (?2 IS NULL OR o.id < ?2)
@@ -258,7 +297,9 @@ pub(crate) fn list(cfg: &config::Config, req: &Value) -> Result<Value> {
              SELECT 1 FROM tool_observation_links
              WHERE observation_id=o.id AND target_kind=?4 AND target_id=?5))
          ORDER BY o.id DESC LIMIT ?3",
-    )?;
+        crate::tool_actions::OBSERVED_SESSION,
+        crate::tool_actions::OBSERVED_CALL,
+    ))?;
     let rows = query.query_map(
         params![
             slug,

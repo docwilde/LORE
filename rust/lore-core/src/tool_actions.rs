@@ -13,7 +13,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     os::unix::fs::FileExt,
     path::{Component, Path},
     sync::OnceLock,
@@ -145,6 +145,7 @@ pub struct Extracted {
     calls: Vec<Call>,
     results: Vec<ResultPointer>,
     overflow: bool,
+    wrappers: CodexWrappers,
 }
 #[derive(Debug)]
 struct Call {
@@ -355,7 +356,7 @@ fn clean(text: &str, chars: usize) -> Result<String> {
     Ok(crop(&text, chars))
 }
 
-fn action_line(tool: &str, input: &Value) -> Result<String> {
+pub(crate) fn action_line(tool: &str, input: &Value) -> Result<String> {
     Ok(crop(
         &one_line(&clean(&describe(tool, input), PRE_SCRUB_CHARS)?),
         ACTION_CHARS,
@@ -363,6 +364,33 @@ fn action_line(tool: &str, input: &Value) -> Result<String> {
 }
 
 impl Extracted {
+    /// `(call_id, tool, action)` of every call, in transcript order.
+    pub(crate) fn calls(&self) -> impl DoubleEndedIterator<Item = (&str, &str, &str)> {
+        self.calls
+            .iter()
+            .filter(|c| !self.wrappers.is_redundant(&c.call_id))
+            .map(|c| (c.call_id.as_str(), c.tool.as_str(), c.action.as_str()))
+    }
+    pub(crate) fn call_count(&self) -> usize {
+        self.calls.len()
+    }
+    pub(crate) fn last_result(&self) -> Option<(&str, Option<bool>)> {
+        self.results.last().map(|r| (r.call_id.as_str(), r.is_error))
+    }
+    /// `(call_id, tool, failed)` of every call whose outcome the transcript
+    /// states.
+    pub(crate) fn outcomes(&self) -> Vec<(String, String, bool)> {
+        let known: HashMap<&str, bool> = self
+            .results
+            .iter()
+            .filter_map(|r| Some((r.call_id.as_str(), r.is_error?)))
+            .collect();
+        let mut seen = HashSet::new();
+        self.calls()
+            .filter(|(id, ..)| seen.insert(*id))
+            .filter_map(|(id, tool, _)| Some((id.to_owned(), tool.to_owned(), *known.get(id)?)))
+            .collect()
+    }
     fn push_call(
         &mut self,
         call_id: Option<String>,
@@ -417,16 +445,156 @@ impl Extracted {
     }
 }
 
-fn codex_error(output: &Value) -> Option<bool> {
+/// A tool call Codex ran, as its `item_completed` record reports it. Current
+/// Codex runs shell commands from inside an `exec` script; only this record
+/// has the command, its output and its exit code.
+pub(crate) struct CodexItem<'a> {
+    pub id: &'a str,
+    pub tool: String,
+    pub input: Value,
+    pub is_error: Option<bool>,
+    item: &'a Value,
+}
+impl CodexItem<'_> {
+    pub fn output(&self) -> String {
+        match self.item["type"].as_str() {
+            Some("CommandExecution") => field(self.item, "aggregated_output").to_owned(),
+            _ => block_text(&self.item["result"]["content"]),
+        }
+    }
+}
+
+pub(crate) fn codex_item(v: &Value) -> Option<CodexItem<'_>> {
+    if v["type"] != "event_msg" || v["payload"]["type"] != "item_completed" {
+        return None;
+    }
+    let item = &v["payload"]["item"];
+    let id = item["id"].as_str()?;
+    let (tool, input, is_error) = match item["type"].as_str()? {
+        "CommandExecution" => {
+            // `[shell, "-lc", script]` is how Codex runs a script; the script
+            // is the action.
+            let script = item["command"]
+                .as_array()
+                .filter(|argv| {
+                    argv.len() == 3 && matches!(argv[1].as_str(), Some("-lc" | "-c"))
+                })
+                .map_or(&item["command"], |argv| &argv[2]);
+            (
+                "Bash".to_owned(),
+                json!({"command": command(script)?}),
+                item["exit_code"].as_i64().map(|code| code != 0),
+            )
+        }
+        "McpToolCall" => (
+            format!("mcp__{}__{}", field(item, "server"), field(item, "tool")),
+            item["arguments"].clone(),
+            match item["status"].as_str() {
+                Some("failed") => Some(true),
+                _ => item["result"]["isError"].as_bool(),
+            },
+        ),
+        _ => return None,
+    };
+    Some(CodexItem {
+        id,
+        tool,
+        input,
+        is_error,
+        item,
+    })
+}
+
+/// Which `exec` scripts only ran shell commands that have their own records.
+/// Such a script repeats those commands and adds nothing, so neither the index
+/// nor a review digest keeps it. A script that also used another tool, or
+/// returned before every command it names was recorded, stays.
+#[derive(Debug, Default)]
+pub(crate) struct CodexWrappers {
+    /// Records still missing, by the script's call id.
+    open: HashMap<String, usize>,
+    redundant: HashSet<String>,
+}
+impl CodexWrappers {
+    pub fn observe(&mut self, v: &Value) {
+        if codex_item(v).is_some() {
+            for missing in self.open.values_mut() {
+                *missing = missing.saturating_sub(1);
+            }
+            return;
+        }
+        let p = &v["payload"];
+        let Some(id) = p["call_id"].as_str().filter(|_| v["type"] == "response_item") else {
+            return;
+        };
+        match p["type"].as_str() {
+            Some("custom_tool_call") if p["name"] == "exec" => {
+                if let Some(commands) = p["input"].as_str().and_then(commands_only) {
+                    self.open.insert(id.to_owned(), commands);
+                }
+            }
+            Some("custom_tool_call_output") => {
+                if self.open.remove(id) == Some(0) {
+                    self.redundant.insert(id.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn is_redundant(&self, call_id: &str) -> bool {
+        self.redundant.contains(call_id)
+    }
+}
+
+/// How many commands a script names, when it uses no other tool. Input to a
+/// running command counts as one: its command's record follows.
+fn commands_only(script: &str) -> Option<usize> {
+    static TOOL: OnceLock<regex::Regex> = OnceLock::new();
+    let tool = TOOL.get_or_init(|| {
+        regex::Regex::new(r"\btools\s*(?:\.\s*([A-Za-z_]\w*)|\[)").expect("static tool grammar")
+    });
+    let mut commands = 0;
+    let mut used = false;
+    for name in tool.captures_iter(script) {
+        used = true;
+        match name.get(1).map(|name| name.as_str()) {
+            Some("exec_command") => commands += 1,
+            Some("write_stdin") => {}
+            // `tools[...]` names no tool here, so it counts as another tool.
+            _ => return None,
+        }
+    }
+    used.then_some(commands.max(1))
+}
+
+/// DOXA writes the tool calls of its Codex sessions as records of their own:
+/// `tool_call`, then `tool_result` with the outcome, then `tool_result_detail`
+/// with the output text.
+pub(crate) fn doxa_record(v: &Value) -> Option<(&str, &Value)> {
+    let kind = v["type"]
+        .as_str()
+        .filter(|kind| matches!(*kind, "tool_call" | "tool_result" | "tool_result_detail"))?;
+    v["data"].is_object().then_some((kind, &v["data"]))
+}
+
+pub(crate) fn codex_error(output: &Value) -> Option<bool> {
     let text = output.as_str()?;
     if let Ok(parsed) = serde_json::from_str::<Value>(text) {
         if let Some(code) = parsed["metadata"]["exit_code"].as_i64() {
             return Some(code != 0);
         }
     }
+    // The code sits in the header Codex puts above the output. A command that
+    // prints such a line itself has no header above it.
     let first = text.lines().next()?;
-    first
-        .strip_prefix("Exit code: ")
+    let code = if first.starts_with("Chunk ID: ") || first.starts_with("Wall time: ") {
+        text.lines()
+            .take_while(|line| *line != "Output:")
+            .find_map(|line| line.strip_prefix("Process exited with code "))
+    } else {
+        first.strip_prefix("Exit code: ")
+    };
+    code
         .and_then(|n| n.trim().parse::<i64>().ok())
         .map(|code| code != 0)
 }
@@ -442,11 +610,18 @@ pub(crate) fn extract(
     codex: bool,
 ) {
     if codex {
+        out.wrappers.observe(v);
+        let ts = v["timestamp"].as_str().unwrap_or("");
+        if let Some(item) = codex_item(v) {
+            let id = token(&json!(item.id), 256);
+            out.push_call(id.clone(), token(&json!(item.tool), 128), &item.input, ts, line);
+            out.push_result(id, raw, line, offset, item.is_error);
+            return;
+        }
         if v["type"] != "response_item" {
             return;
         }
         let p = &v["payload"];
-        let ts = v["timestamp"].as_str().unwrap_or("");
         match p["type"].as_str() {
             Some("function_call") => {
                 let args = p["arguments"]
@@ -490,6 +665,16 @@ pub(crate) fn extract(
         return;
     }
     let ts = v["timestamp"].as_str().unwrap_or("");
+    if let Some((kind, data)) = doxa_record(v) {
+        let id = token(&data["id"], 256);
+        match kind {
+            "tool_call" => {
+                out.push_call(id, token(&data["name"], 128), &data["input"], ts, line)
+            }
+            _ => out.push_result(id, raw, line, offset, data["is_error"].as_bool()),
+        }
+        return;
+    }
     let Some(blocks) = v["message"]["content"].as_array() else {
         return;
     };
@@ -614,7 +799,7 @@ pub(crate) fn extract_antigravity(
 
 /// `~/.gemini/<app>/brain/<uuid>/.system_generated/logs/transcript.jsonl`,
 /// the only Antigravity file the `Stop` hook indexes.
-fn antigravity_transcript(path: &Path) -> bool {
+pub(crate) fn antigravity_transcript(path: &Path) -> bool {
     let parts: Vec<_> = path.components().collect();
     let n = parts.len();
     let name = |i: usize| match parts.get(i) {
@@ -670,7 +855,11 @@ pub(crate) fn write(
     )?;
     let mut fts =
         conn.prepare("INSERT INTO tool_action_fts(rowid, tool, action) VALUES (?, ?, ?)")?;
-    for c in &ex.calls {
+    for c in ex
+        .calls
+        .iter()
+        .filter(|c| !ex.wrappers.is_redundant(&c.call_id))
+    {
         let line = crate::beliefs::sql_integer(c.line)?;
         if insert.execute(params![
             sid,
@@ -687,11 +876,18 @@ pub(crate) fn write(
             fts.execute(params![conn.last_insert_rowid(), c.tool, c.action])?;
         }
     }
+    // A call can have two result records, one with its outcome and one with its
+    // output. The later pointer wins; an outcome once known is kept.
     let mut update = conn.prepare(
-        "UPDATE tool_actions SET result_line=?, result_offset=?, result_len=?, result_sha256=?, is_error=?
+        "UPDATE tool_actions SET result_line=?, result_offset=?, result_len=?, result_sha256=?,
+                is_error=coalesce(?, is_error)
          WHERE session_id=? AND call_id=?",
     )?;
-    for r in &ex.results {
+    for r in ex
+        .results
+        .iter()
+        .filter(|r| !ex.wrappers.is_redundant(&r.call_id))
+    {
         update.execute(params![
             crate::beliefs::sql_integer(r.line)?,
             i64::try_from(r.offset).map_err(|_| Error::TooLarge)?,
@@ -770,7 +966,18 @@ fn block_text(content: &Value) -> String {
     }
 }
 
-fn output_text(v: &Value, call_id: &str) -> Option<String> {
+pub(crate) fn output_text(v: &Value, call_id: &str) -> Option<String> {
+    if let Some(item) = codex_item(v) {
+        return (item.id == call_id).then(|| item.output());
+    }
+    if let Some((kind, data)) = doxa_record(v) {
+        let text = match kind {
+            "tool_result" => "result_summary",
+            "tool_result_detail" => "text",
+            _ => return None,
+        };
+        return (data["id"] == call_id).then(|| field(data, text).to_owned());
+    }
     if let Some(step) = v["step_index"].as_i64() {
         if v["type"] != "GENERIC" || call_id != format!("step-{step}") {
             return None;
@@ -966,18 +1173,24 @@ pub(crate) fn pin_call(
     }
 }
 
+/// The indexed session and call an observation `o` belongs to. Codex's own hook
+/// names the bare thread, which is indexed as `codex:<thread>`. DOXA names its
+/// own session for every engine and puts its turn's UUID before the call id.
+pub(crate) const OBSERVED_SESSION: &str = "CASE WHEN o.engine = 'codex' AND o.source <> 'doxa'
+    THEN 'codex:' || o.session_id ELSE o.session_id END";
+pub(crate) const OBSERVED_CALL: &str = "CASE WHEN o.source = 'doxa' AND substr(o.call_id, 37, 1) = ':'
+    THEN substr(o.call_id, 38) ELSE o.call_id END";
+
 /// Called by `tool-evidence link` after a reviewer links an observation.
 pub(crate) fn pin(cfg: &Config, conn: &Connection, observation_id: i64) -> Result<&'static str> {
-    let (project, engine, session, call_id): (String, String, String, String) = conn.query_row(
-        "SELECT project, engine, session_id, call_id FROM tool_observations WHERE id=?",
+    let (project, sid, call_id): (String, String, String) = conn.query_row(
+        &format!(
+            "SELECT o.project, {OBSERVED_SESSION}, {OBSERVED_CALL}
+             FROM tool_observations o WHERE o.id=?"
+        ),
         [observation_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let sid = if engine == "codex" {
-        format!("codex:{session}")
-    } else {
-        session
-    };
     pin_call(cfg, conn, &sid, &call_id, Some(&project), "reviewed")
 }
 
@@ -1519,6 +1732,153 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got["output"], "2 failed");
+    }
+
+    fn codex_command(id: &str, script: &str, code: i64, output: &str) -> String {
+        line(json!({"type":"event_msg","timestamp":"t","payload":{"type":"item_completed","item":{
+            "type":"CommandExecution","id":id,"command":["/bin/bash","-lc",script],
+            "exit_code":code,"status":if code == 0 {"completed"} else {"failed"},
+            "aggregated_output":output}}}))
+    }
+    fn codex_exec(id: &str, script: &str) -> String {
+        line(json!({"type":"response_item","timestamp":"t","payload":{
+            "type":"custom_tool_call","name":"exec","call_id":id,"input":script}}))
+    }
+    fn codex_exec_output(id: &str) -> String {
+        line(json!({"type":"response_item","timestamp":"t","payload":{"type":"custom_tool_call_output",
+            "call_id":id,"output":[{"type":"input_text","text":"Script completed\nOutput:\n"}]}}))
+    }
+
+    #[test]
+    fn codex_commands_index_from_their_records_with_exit_codes() {
+        let (_temp, cfg, _slug) = fixture();
+        fs::create_dir_all(&cfg.codex_sessions).unwrap();
+        let body = [
+            line(json!({"type":"session_meta","payload":{"id":"thread-2","cwd":"/owned/fixture"}})),
+            codex_exec("call_a", "text(await tools.exec_command({cmd:'cargo test'}))"),
+            codex_command("exec-1", "cargo test", 101, &format!("1 failed {SECRET}")),
+            codex_exec_output("call_a"),
+            // A script that also used another tool stays: no record covers it.
+            codex_exec("call_b", "await tools.exec_command({cmd:'ls'}); await tools.apply_patch('p')"),
+            codex_command("exec-2", "ls", 0, "src"),
+            codex_exec_output("call_b"),
+            // So does one that returns while a command it started still runs.
+            codex_exec("call_c", "tools.exec_command({cmd:'sleep 60'}); await tools.exec_command({cmd:'pwd'})"),
+            codex_command("exec-3", "pwd", 0, "/w"),
+            codex_exec_output("call_c"),
+            line(json!({"type":"event_msg","timestamp":"t","payload":{"type":"item_completed","item":{
+                "type":"McpToolCall","id":"mcp-1","server":"docs","tool":"search","status":"completed",
+                "arguments":{"query":"hooks"},"result":{"content":[{"type":"text","text":"found"}],"isError":false}}}})),
+            // The model's own call and its record share an id and index once.
+            line(json!({"type":"response_item","timestamp":"t","payload":{"type":"function_call",
+                "name":"exec_command","call_id":"call_d","arguments":"{\"cmd\":\"false\"}"}})),
+            codex_command("call_d", "false", 1, ""),
+            line(json!({"type":"response_item","timestamp":"t","payload":{"type":"function_call_output",
+                "call_id":"call_d","output":"Chunk ID: 1\nProcess exited with code 1\nOutput:\n"}})),
+        ]
+        .concat();
+        fs::write(cfg.codex_sessions.join("rollout.jsonl"), body).unwrap();
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let sid = "codex:thread-2";
+        let listed = session_actions(&cfg, &json!({"session_id":sid})).unwrap();
+        let got: Vec<[&str; 3]> = listed["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| ["call_id", "action", "outcome"].map(|k| a[k].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ["exec-1", "cargo test", "error"],
+                ["call_b", "await tools.exec_command({cmd:'ls'}); await tools.apply_patch('p')", "unknown"],
+                ["exec-2", "ls", "ok"],
+                ["call_c", "tools.exec_command({cmd:'sleep 60'}); await tools.exec_command({cmd:'pwd'})", "unknown"],
+                ["exec-3", "pwd", "ok"],
+                ["mcp-1", "hooks", "ok"],
+                ["call_d", "false", "error"],
+            ]
+        );
+        let read = |id: &str| call(&cfg, &json!({"session_id":sid,"call":id})).unwrap();
+        let text = read("exec-1")["output"].as_str().unwrap().to_owned();
+        assert!(text.contains("1 failed") && !text.contains(SECRET), "{text}");
+        assert_eq!(read("mcp-1")["output"], "found");
+    }
+
+    #[test]
+    fn a_printed_exit_line_is_not_codex_s_own_exit_code() {
+        for (output, want) in [
+            ("Chunk ID: 1\nWall time: 0.1 seconds\nProcess exited with code 3\nOutput:\nx", Some(true)),
+            ("Chunk ID: 1\nProcess exited with code 0\nOutput:\nProcess exited with code 9", Some(false)),
+            ("Process exited with code 3", None),
+            ("Exit code: 2\nOutput:\nx", Some(true)),
+            ("plain output", None),
+        ] {
+            assert_eq!(codex_error(&json!(output)), want, "{output}");
+        }
+    }
+
+    #[test]
+    fn doxa_records_index_and_join_the_observations_doxa_recorded() {
+        let (temp, cfg, slug) = fixture();
+        let turn = "0b7f3c1e-5a52-4d0f-9d8e-0d7a4a0f9a11";
+        let record = |kind: &str, data: Value| {
+            line(json!({"type":kind,"engine":"codex","sessionId":"s9","timestamp":"t","data":data}))
+        };
+        let path = transcript(
+            &cfg,
+            &slug,
+            "s9",
+            &[
+                user_text("run it"),
+                record("tool_call", json!({"id":"exec-1","name":"command_execution","input":{"command":"make test"}})),
+                record("tool_result", json!({"id":"exec-1","name":"command_execution","is_error":true,"result_summary":"exit 2"})),
+            ]
+            .concat(),
+        );
+        let conn = store::connect(&cfg).unwrap();
+        let live = || {
+            let file = fs::File::open(&path).unwrap();
+            crate::index::index_live_fd(&cfg, &conn, &file, &path).unwrap()
+        };
+        live();
+        let output = || call(&cfg, &json!({"session_id":"s9","call":"exec-1"})).unwrap();
+        assert_eq!(output()["output"], "exit 2");
+        // The output text can arrive in a later increment; the outcome stays.
+        let mut body = fs::read_to_string(&path).unwrap();
+        body.push_str(&record("tool_result_detail", json!({"id":"exec-1","text":"2 tests failed"})));
+        fs::write(&path, body).unwrap();
+        live();
+        assert_eq!(output()["output"], "2 tests failed");
+        let listed = session_actions(&cfg, &json!({"session_id":"s9"})).unwrap();
+        assert_eq!(listed["actions"][0]["action"], "make test");
+        assert_eq!(listed["actions"][0]["outcome"], "error");
+        // DOXA's observation names its own session and puts the turn first.
+        crate::tool_evidence::record(
+            &cfg,
+            &json!({"cwd":temp.path(),"engine":"codex","session_id":"s9","observations":[
+                {"call_id":format!("{turn}:exec-1"),"tool":"command_execution","outcome":"failure"}]}),
+            "doxa",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO beliefs(id,subject,claim,confidence) VALUES (1,?,'make test fails',0.5)",
+            [format!("project:{slug}")],
+        )
+        .unwrap();
+        let listed = crate::tool_evidence::list(&cfg, &json!({"cwd":temp.path()})).unwrap();
+        assert_eq!(listed[0]["action"], "make test");
+        let human = Authority::HumanReview {
+            agent: "fixture".into(),
+            engine: "human".into(),
+        };
+        let linked = crate::tool_evidence::link(
+            &cfg,
+            &json!({"cwd":temp.path(),"observation_id":1,"belief":1}),
+            &human,
+        )
+        .unwrap();
+        assert_eq!(linked["excerpt"], "copied");
     }
 
     #[test]

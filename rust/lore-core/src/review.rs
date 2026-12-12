@@ -188,6 +188,110 @@ fn open_source(path: &Path) -> Result<(File, SourceProof)> {
         ))
     }
 }
+/// Which transcript format a path holds. The path decides, never the caller:
+/// a DOXA session of any engine is written in DOXA's own format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Project,
+    Codex,
+    Antigravity,
+}
+impl Source {
+    pub(crate) fn of(cfg: &Config, path: &Path) -> Self {
+        // Only a configured sessions root may admit its canonical archive sibling.
+        let archive = cfg
+            .codex_sessions
+            .file_name()
+            .filter(|name| *name == "sessions")
+            .and_then(|_| cfg.codex_sessions.parent())
+            .map(|root| root.join("archived_sessions"));
+        if path.starts_with(&cfg.codex_sessions)
+            || archive.is_some_and(|root| path.starts_with(root))
+        {
+            Self::Codex
+        } else if crate::tool_actions::antigravity_transcript(path) {
+            Self::Antigravity
+        } else {
+            Self::Project
+        }
+    }
+    pub(crate) fn parse(self, file: &File, size: u64) -> Result<Vec<Message>> {
+        match self {
+            Self::Project => parse_review_fd(file, size, false),
+            Self::Codex => parse_review_fd(file, size, true),
+            Self::Antigravity => parse_antigravity_fd(file, size),
+        }
+    }
+}
+
+/// The `T:` and `E:` rows of a call whose transcript record names it directly.
+fn call_row(ts: &str, tool: &str, action: &str, id: &str) -> Result<Message> {
+    Ok(Message {
+        ts: ts.into(),
+        role: "tool".into(),
+        content: format!(
+            "{}: {}{}",
+            gate::one_line(&crate::scrub::scrub(tool)?),
+            crop(action, 280),
+            crate::tool_actions::digest_ref(tool, &json!(id))
+        ),
+    })
+}
+fn error_row(ts: &str, text: &str) -> Result<Option<Message>> {
+    let content = crop(&gate::one_line(&crate::scrub::scrub(text)?), 280);
+    Ok((!content.trim().is_empty()).then(|| Message {
+        ts: ts.into(),
+        role: "toolerr".into(),
+        content,
+    }))
+}
+
+fn parse_antigravity_fd(file: &File, size: u64) -> Result<Vec<Message>> {
+    let mut rows = Vec::new();
+    let mut found = crate::tool_actions::Extracted::default();
+    let mut state = crate::tool_actions::AntigravityCalls::default();
+    let mut failed = BTreeSet::new();
+    let mut known = 0;
+    index::lines(file, size, |number, raw, _| {
+        if raw.trim().is_empty() {
+            return Ok(());
+        }
+        let row: Value = serde_json::from_str(raw).map_err(|_| Error::InvalidRequest)?;
+        let ts = crate::scrub::scrub(row["created_at"].as_str().unwrap_or(""))?;
+        if let Some((role, text)) = index::antigravity_message(&row) {
+            rows.push(Message {
+                ts: ts.clone(),
+                role: role.into(),
+                content: crop(&crate::scrub::scrub(text)?, 4000),
+            });
+        }
+        crate::tool_actions::extract_antigravity(&mut found, &mut state, &row, raw, number, 0);
+        let count = found.call_count();
+        if count > known {
+            known = count;
+            if let Some((id, tool, action)) = found.calls().next_back() {
+                rows.push(call_row(&ts, tool, action, id)?);
+            }
+        }
+        if let Some((id, Some(true))) = found.last_result() {
+            if failed.insert(id.to_owned()) {
+                let text = crate::tool_actions::output_text(&row, id).unwrap_or_default();
+                let text = if text.trim().is_empty() {
+                    scalar(&row["error"])
+                } else {
+                    text
+                };
+                rows.extend(error_row(&ts, &text)?);
+            }
+        }
+        if rows.len() > 20000 {
+            return Err(Error::TooLarge);
+        }
+        Ok(())
+    })?;
+    Ok(rows)
+}
+
 /// Complete reviewer tool channels; scrub raw inputs before 280/4000-char
 /// cuts so credential fragments never survive a truncation boundary.
 pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Message>> {
@@ -202,6 +306,11 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
             return Err(Error::TooLarge);
         }
         let mut rows = Vec::new();
+        // Codex can describe one command twice: in the model's call and in the
+        // record of what ran. The digest keeps the record.
+        let mut wrappers = crate::tool_actions::CodexWrappers::default();
+        let mut requested: Vec<(String, usize)> = Vec::new();
+        let mut recorded = BTreeSet::new();
         let mut offset = 0;
         let mut line = Vec::new();
         let mut buffer = [0u8; 65536];
@@ -220,6 +329,21 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
             let timestamp = value["timestamp"].as_str().unwrap_or("");
             let ts = crate::scrub::scrub(timestamp)?;
             if codex {
+                wrappers.observe(&value);
+                if let Some(item) = crate::tool_actions::codex_item(&value) {
+                    let action = crate::tool_actions::action_line(&item.tool, &item.input)?;
+                    rows.push(call_row(&ts, &item.tool, &action, item.id)?);
+                    if item.is_error == Some(true) {
+                        let code = value["payload"]["item"]["exit_code"].as_i64();
+                        let text = item.output();
+                        rows.extend(error_row(
+                            &ts,
+                            &code.map_or(text.clone(), |code| format!("Exit code {code}: {text}")),
+                        )?);
+                    }
+                    recorded.insert(item.id.to_owned());
+                    return Ok(());
+                }
                 let payload = &value["payload"];
                 if value["type"] != "response_item" {
                     return Ok(());
@@ -297,6 +421,9 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
                         };
                         let reference = crate::tool_actions::digest_ref(name, &payload["call_id"]);
                         let name = gate::one_line(&crate::scrub::scrub(name)?);
+                        if let Some(id) = payload["call_id"].as_str() {
+                            requested.push((id.to_owned(), rows.len()));
+                        }
                         rows.push(Message {
                             ts,
                             role: "tool".into(),
@@ -311,7 +438,14 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
                     ) => {
                         // Only provider-declared errors become canonical E
                         // rows. Ordinary outputs do not inflate user turns.
-                        if payload["is_error"] == true {
+                        let reported = payload["call_id"]
+                            .as_str()
+                            .is_some_and(|id| recorded.contains(id));
+                        if !reported
+                            && (payload["is_error"] == true
+                                || crate::tool_actions::codex_error(&payload["output"])
+                                    == Some(true))
+                        {
                             let raw = payload
                                 .get("output")
                                 .or_else(|| payload.get("tools"))
@@ -346,6 +480,15 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
                         }
                     }
                     _ => {}
+                }
+            } else if let Some((kind, data)) = crate::tool_actions::doxa_record(&value) {
+                let id = data["id"].as_str().unwrap_or("");
+                if kind == "tool_call" {
+                    let name = data["name"].as_str().unwrap_or("?");
+                    let action = crate::tool_actions::action_line(name, &data["input"])?;
+                    rows.push(call_row(&ts, name, &action, id)?);
+                } else if kind == "tool_result" && data["is_error"] == true {
+                    rows.extend(error_row(&ts, &scalar(&data["result_summary"]))?);
                 }
             } else {
                 let Some(role) = value["type"]
@@ -445,6 +588,16 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
         if !line.is_empty() {
             record(&line)?;
         }
+        let repeated: BTreeSet<usize> = requested
+            .iter()
+            .filter(|(id, _)| wrappers.is_redundant(id) || recorded.contains(id))
+            .map(|(_, row)| *row)
+            .collect();
+        let mut at = 0;
+        rows.retain(|_| {
+            at += 1;
+            !repeated.contains(&(at - 1))
+        });
         Ok(rows)
     }
 }
@@ -665,6 +818,24 @@ pub(crate) fn claude_hook_transcript(cfg: &Config, cwd: &Path, sid: &str, path: 
         && path == cfg.projects.join(config::checkout_slug(cwd)).join(format!("{sid}.jsonl"))
 }
 
+/// An Antigravity transcript names no project. Its `Stop` hook recorded which
+/// one it belongs to when it indexed the conversation, so only an indexed
+/// conversation of this project can be reviewed.
+fn indexed_antigravity(cfg: &Config, sid: &str, slug: &str, path: &Path) -> Result<bool> {
+    if !path.iter().any(|part| part == sid) {
+        return Ok(false);
+    }
+    let project: Option<String> = crate::store::connect(cfg)?
+        .query_row(
+            "SELECT project FROM sessions WHERE session_id=? AND engine='antigravity'",
+            [sid],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(project.as_deref() == Some(slug))
+}
+
 pub fn build_review_job(
     cfg: &Config,
     req: &Value,
@@ -688,21 +859,17 @@ pub fn build_review_job(
             .filter(|path| path.len() <= 4096)
             .ok_or(Error::InvalidRequest)?,
     );
-    // Only a configured sessions root may admit its canonical archive sibling.
-    let archive = cfg
-        .codex_sessions
-        .file_name()
-        .filter(|name| *name == "sessions")
-        .and_then(|_| cfg.codex_sessions.parent())
-        .map(|root| root.join("archived_sessions"));
-    let codex = path.starts_with(&cfg.codex_sessions)
-        || archive.as_ref().is_some_and(|root| path.starts_with(root));
+    let format = Source::of(cfg, path);
+    let codex = format == Source::Codex;
+    let antigravity = format == Source::Antigravity
+        && authority.engine() == "antigravity"
+        && indexed_antigravity(cfg, sid, &slug, path)?;
     let is_doxa = path == cfg.projects.join(&slug).join(format!("{sid}.jsonl"));
     let is_claude = authority.engine() == "claude" && claude_hook_transcript(cfg, cwd, sid, path);
-    if !is_doxa && !codex && !is_claude {
+    if !is_doxa && !codex && !is_claude && !antigravity {
         return Err(Error::UnsafePath);
     }
-    if codex
+    if (codex || antigravity)
         && !path
             .components()
             .all(|component| !matches!(component, std::path::Component::ParentDir))
@@ -742,7 +909,7 @@ pub fn build_review_job(
         None if provider_thread.is_none() => {}
         _ => return Err(Error::InvalidRequest),
     }
-    let messages = parse_review_fd(&file, source.size, codex)?;
+    let messages = format.parse(&file, source.size)?;
     let (meta, _) = index::parse_transcript_fd(&file, codex)?;
     if meta.internal {
         return Ok(None);
@@ -897,7 +1064,7 @@ pub fn build_review_job(
     if session_id.len() > 128 {
         return Err(Error::InvalidRequest);
     }
-    let diagnostic_trace = if record_usage && cfg.var("LORE_DIAGNOSTIC_TRACES").is_ok_and(|v| v == "1") {
+    let diagnostic_trace = if record_usage && !antigravity && cfg.var("LORE_DIAGNOSTIC_TRACES").is_ok_and(|v| v == "1") {
         let trace = crate::diagnostics::capture(cfg, &json!({"transcript":path,"session_id":sid,"engine":if codex {"codex"} else {"claude"}}))?;
         if trace["source_sha256"] != source.hash { return Err(Error::Changed); }
         Some(trace["sha256"].as_str().ok_or(Error::InvalidRequest)?.to_owned())
@@ -1510,6 +1677,57 @@ mod tests {
         for hidden in ["BINARY", "ENCRYPTED", "ordinary result"] {
             assert!(!digest.contains(hidden));
         }
+    }
+    fn digest_of(rows: &[Value], codex: bool) -> String {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("rows.jsonl");
+        let bytes = rows.iter().map(|row| format!("{row}\n")).collect::<String>();
+        files::atomic_write(&path, bytes.as_bytes()).unwrap();
+        let (file, proof) = open_source(&path).unwrap();
+        build_digest(&parse_review_fd(&file, proof.size, codex).unwrap()).unwrap()
+    }
+    #[test]
+    fn codex_digest_shows_each_command_once_with_its_failure() {
+        let digest = digest_of(
+            &[
+                json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"call_a","input":"text(await tools.exec_command({cmd:'cargo test'}))"}}),
+                json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-1","command":["/bin/bash","-lc","cargo test"],"exit_code":101,"aggregated_output":"1 failed"}}}),
+                json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_a","output":[{"type":"input_text","text":"Script completed"}]}}),
+                json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"call_b","arguments":"{\"cmd\":\"false\"}"}}),
+                json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call_b","command":["/bin/bash","-lc","false"],"exit_code":1,"aggregated_output":""}}}),
+                json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call_b","output":"Chunk ID: 1\nProcess exited with code 1\nOutput:\n"}}),
+            ],
+            true,
+        );
+        let tag = |id: &str| format!("[#{}]", crate::tool_actions::call_ref(id));
+        assert_eq!(
+            digest.lines().map(str::trim_end).collect::<Vec<_>>(),
+            [
+                format!("T: Bash: cargo test {}", tag("exec-1")),
+                "E: Exit code 101: 1 failed".into(),
+                format!("T: Bash: false {}", tag("call_b")),
+                "E: Exit code 1:".into(),
+            ]
+        );
+    }
+    #[test]
+    fn doxa_digest_shows_codex_calls_and_failures() {
+        let digest = digest_of(
+            &[
+                json!({"type":"user","message":{"content":"run it"}}),
+                json!({"type":"tool_call","data":{"id":"exec-1","name":"command_execution","input":{"command":"make test"}}}),
+                json!({"type":"tool_result","data":{"id":"exec-1","is_error":true,"result_summary":"exit 2"}}),
+                json!({"type":"tool_result_detail","data":{"id":"exec-1","text":"exit 2"}}),
+            ],
+            false,
+        );
+        assert_eq!(
+            digest,
+            format!(
+                "U: run it\nT: command_execution: make test [#{}]\nE: exit 2",
+                crate::tool_actions::call_ref("exec-1")
+            )
+        );
     }
     #[test]
     fn codex_review_refuses_malformed_records_and_scrubs_before_generic_argument_cut() {

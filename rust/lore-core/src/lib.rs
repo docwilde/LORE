@@ -22,6 +22,7 @@ pub mod pending;
 pub mod pending_page;
 pub mod retention;
 pub mod review;
+mod reviewer;
 pub mod scrub;
 pub mod skills;
 pub mod skill_evaluation;

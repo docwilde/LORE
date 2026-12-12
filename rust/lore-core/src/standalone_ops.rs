@@ -6,6 +6,8 @@ use crate::{
     files,
     gate::{self, Authority},
     memory::{self, Scope},
+    review::Source,
+    reviewer::{Reviewer, Role},
     store, Error, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -32,29 +34,13 @@ fn names(path: &Path) -> Result<Vec<std::ffi::OsString>> {
     n.sort();
     Ok(n)
 }
-fn provider(
-    cfg: &Config,
-    req: &Value,
-    prompt: &str,
-    model_env: &str,
-    default: &str,
-) -> Result<String> {
-    let program = cfg
-        .var("LORE_CLAUDE_BIN")
-        .unwrap_or_else(|_| "claude".into());
-    if let Some(model) = req["model"].as_str() {
-        return crate::worker::review_with_model(
-            &program,
-            model,
-            prompt,
-            Instant::now() + Duration::from_secs(150),
-        );
-    }
-    crate::worker::review_provider(
+/// Ask the reviewer for this request: the harness in `engine`, or the first
+/// one installed when the request comes from none.
+fn provider(cfg: &Config, req: &Value, prompt: &str, role: Role) -> Result<String> {
+    Reviewer::for_engine(cfg, req["engine"].as_str())?.ask(
         cfg,
-        &program,
-        model_env,
-        default,
+        role,
+        req["model"].as_str(),
         prompt,
         Instant::now() + Duration::from_secs(150),
     )
@@ -64,13 +50,8 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
     let cwd = gate::cwd(&req)?;
     let slug = config::project_slug(cwd);
     if req["latest"] == true && req.get("transcript").is_none() {
-        let dir = cfg.projects.join(&slug);
         let mut latest = None;
-        for name in names(&dir)? {
-            if !name.to_str().is_some_and(|s| s.ends_with(".jsonl")) {
-                continue;
-            }
-            let path = dir.join(name);
+        for path in transcripts(cfg)?.remove(&slug).unwrap_or_default() {
             let file = files::open_regular(&path, 256 * 1024 * 1024)?;
             let when = file.metadata()?.modified()?;
             if latest.as_ref().is_none_or(|(old, _)| *old < when) {
@@ -85,12 +66,24 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
         return Ok(None);
     };
     let path = Path::new(path);
-    let archive = cfg
-        .codex_sessions
-        .parent()
-        .map(|p| p.join("archived_sessions"));
-    let codex =
-        path.starts_with(&cfg.codex_sessions) || archive.is_some_and(|p| path.starts_with(p));
+    let format = Source::of(cfg, path);
+    let codex = format == Source::Codex;
+    if format == Source::Antigravity {
+        // The conversation's directory names it; every file is `transcript.jsonl`.
+        let sid = path
+            .iter()
+            .rev()
+            .nth(3)
+            .and_then(|s| s.to_str())
+            .ok_or(Error::InvalidRequest)?;
+        if req.get("session_id").is_none() {
+            req["session_id"] = json!(sid);
+        }
+        if req.get("engine").is_none() {
+            req["engine"] = json!("antigravity");
+        }
+        return Ok(Some(req));
+    }
     let file = files::open_regular(path, 256 * 1024 * 1024)?;
     let (meta, _) = crate::index::parse_transcript_fd(&file, codex)?;
     if meta.internal {
@@ -117,7 +110,9 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
         })
     }
     if req.get("engine").is_none() {
-        req["engine"] = json!(if codex { "codex" } else { "claude" })
+        // DOXA writes the sessions of every engine in one format and names the
+        // engine in the transcript.
+        req["engine"] = json!(meta.engine)
     }
     Ok(Some(req))
 }
@@ -133,7 +128,7 @@ fn review_one(cfg: &Config, req: &Value) -> Result<Value> {
     if req["dry_run"] == true {
         return Ok(json!({"prompt":job.prompt(),"session_id":job.session_id()}));
     }
-    let response = provider(cfg, req, job.prompt(), "LORE_DERIVER_MODEL", "haiku")?;
+    let response = provider(cfg, req, job.prompt(), Role::Deriver)?;
     let result = crate::review::process_result(cfg, &job, &response)?;
     if result["beliefs"]["derived"].as_u64().unwrap_or(0) > 0
         && req["defer_dream"] != true
@@ -144,7 +139,7 @@ fn review_one(cfg: &Config, req: &Value) -> Result<Value> {
         if let Some(dream) =
             crate::dream::build(cfg, gate::cwd(req)?, &auth).map_err(|_| Error::MayHaveApplied)?
         {
-            let response = provider(cfg, req, dream.prompt(), "LORE_DREAMER_MODEL", "sonnet")
+            let response = provider(cfg, req, dream.prompt(), Role::Dreamer)
                 .map_err(|_| Error::MayHaveApplied)?;
             crate::dream::process(cfg, &dream, &response).map_err(|_| Error::MayHaveApplied)?;
         }
@@ -194,13 +189,20 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         return Ok(json!({"skipped":true,"reason":"no_transcript"}));
     };
     let path = Path::new(req["transcript"].as_str().ok_or(Error::InvalidRequest)?);
+    let format = Source::of(cfg, path);
+    let session_end =
+        std::env::var("LORE_NATIVE_BACKGROUND_REVIEW").is_ok_and(|v| v == "session-end");
+    // Antigravity's `Stop` hook has already indexed its conversation. A failed
+    // index leaves citations pending, as they are for any unindexed session.
+    if session_end && req["dry_run"] != true && format != Source::Antigravity {
+        if let Err(error) = crate::index::ended(cfg, path) {
+            eprintln!("lore-rs: session-end index: {}", error.code());
+        }
+    }
     let (file, proof) = crate::review::snapshot_source(path)?;
-    let count = crate::review::parse_review_fd(
-        &file,
-        proof["size"].as_u64().ok_or(Error::InvalidRequest)?,
-        req["engine"] == "codex",
-    )?
-    .len();
+    let count = format
+        .parse(&file, proof["size"].as_u64().ok_or(Error::InvalidRequest)?)?
+        .len();
     let sid = req["session_id"].as_str().ok_or(Error::InvalidRequest)?;
     let stamp = cfg
         .root
@@ -208,7 +210,7 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         .join(config::project_slug(gate::cwd(&req)?))
         .join(format!("{sid}.json"));
     let _lock = if req["dry_run"] != true {
-        let timeout = if std::env::var("LORE_NATIVE_BACKGROUND_REVIEW").is_ok_and(|v| v == "session-end") {
+        let timeout = if session_end {
             std::time::Duration::from_secs(305)
         } else {
             cfg.timeout
@@ -271,9 +273,10 @@ fn review_prepared(cfg: &Config, req: &Value) -> Result<Value> {
         return review_one(cfg, &req);
     }
     let path = Path::new(req["transcript"].as_str().ok_or(Error::InvalidRequest)?);
-    let codex = path.starts_with(&cfg.codex_sessions);
     let file = files::open_regular(path, 256 * 1024 * 1024)?;
-    let count = crate::review::parse_review_fd(&file, file.metadata()?.len(), codex)?.len();
+    let count = Source::of(cfg, path)
+        .parse(&file, file.metadata()?.len())?
+        .len();
     let window = std::env::var("LORE_DIGEST_LAST_N")
         .ok()
         .map_or(Some(500), |s| s.parse::<usize>().ok())
@@ -368,8 +371,10 @@ pub fn live_index(cfg: &Config, path: &str) -> Result<Value> {
     let (messages, lines) = crate::index::index_live_fd(cfg, &conn, &file, &path)?;
     Ok(json!({"messages":messages,"lines_consumed":lines}))
 }
-pub fn backfill(cfg: &Config, req: &Value) -> Result<Value> {
-    let mut available = BTreeMap::new();
+/// Every reviewable transcript, by project: Claude Code and DOXA transcripts,
+/// Codex rollouts, and the Antigravity conversations its hook has indexed.
+fn transcripts(cfg: &Config) -> Result<BTreeMap<String, Vec<PathBuf>>> {
+    let mut available: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for name in names(&cfg.projects)? {
         let slug = name
             .to_str()
@@ -387,6 +392,28 @@ pub fn backfill(cfg: &Config, req: &Value) -> Result<Value> {
             available.insert(slug, sessions);
         }
     }
+    for (cwd, path) in crate::index::codex_rollouts(cfg)? {
+        available
+            .entry(config::project_slug(&cwd))
+            .or_default()
+            .push(path);
+    }
+    let conn = store::connect(cfg)?;
+    let mut indexed =
+        conn.prepare("SELECT session_id,project FROM sessions WHERE engine='antigravity'")?;
+    let indexed = indexed
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<(String, Option<String>)>, _>>()?;
+    for (sid, project) in indexed {
+        let own = crate::standalone_hooks::antigravity_transcripts(&sid)?;
+        if let (Some(slug), Some(path)) = (project, own.into_iter().find(|path| path.is_file())) {
+            available.entry(slug).or_default().push(path);
+        }
+    }
+    Ok(available)
+}
+pub fn backfill(cfg: &Config, req: &Value) -> Result<Value> {
+    let available = transcripts(cfg)?;
     let terms = match req.get("project") {
         None => Vec::new(),
         Some(Value::String(s)) => vec![s.clone()],
@@ -478,6 +505,14 @@ pub fn backfill(cfg: &Config, req: &Value) -> Result<Value> {
         json!({"planned":sum("planned"),"reviewed":sum("reviewed"),"skipped":sum("skipped"),"failed":sum("failed"),"projects":reports,"jobs":jobs,"dry_run":req["dry_run"]==true}),
     )
 }
+fn indexed_cwd(cfg: &Config, sid: &str) -> Result<Option<String>> {
+    Ok(store::connect(cfg)?
+        .query_row("SELECT cwd FROM sessions WHERE session_id=?", [sid], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .flatten())
+}
 fn backfill_project(
     cfg: &Config,
     req: &Value,
@@ -490,17 +525,29 @@ fn backfill_project(
     let mut project_cwd = None;
     let mut failures = Vec::new();
     for path in paths {
-        let sid = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or(Error::InvalidRequest)?;
+        let format = Source::of(cfg, path);
+        let file = files::open_regular(path, 256 * 1024 * 1024)?;
+        let (meta, _) = crate::index::parse_transcript_fd(&file, format == Source::Codex)?;
+        let (sid, cwd, engine) = match format {
+            Source::Codex => (meta.session_id, meta.cwd, meta.engine),
+            Source::Antigravity => {
+                let sid = path.iter().rev().nth(3).and_then(|s| s.to_str());
+                let cwd = sid.map(|sid| indexed_cwd(cfg, sid)).transpose()?.flatten();
+                (sid.map(str::to_owned), cwd, "antigravity".into())
+            }
+            Source::Project => (
+                path.file_stem().and_then(|s| s.to_str()).map(str::to_owned),
+                meta.cwd,
+                meta.engine,
+            ),
+        };
+        let sid = sid.ok_or(Error::InvalidRequest)?;
+        let sid = sid.as_str();
         if done.contains(sid) {
             skipped += 1;
             continue;
         }
-        let file = files::open_regular(path, 256 * 1024 * 1024)?;
-        let (meta, _) = crate::index::parse_transcript_fd(&file, false)?;
-        let Some(cwd) = meta.cwd else {
+        let Some(cwd) = cwd else {
             skipped += 1;
             continue;
         };
@@ -513,7 +560,7 @@ fn backfill_project(
         if req["dry_run"] == true {
             continue;
         }
-        let part = json!({"cwd":cwd,"transcript":path,"session_id":sid,"engine":"claude","defer_dream":true});
+        let part = json!({"cwd":cwd,"transcript":path,"session_id":sid,"engine":engine,"defer_dream":true});
         match review_one(cfg, &part) {
             Ok(result) if result["skipped"] != true => {
                 reviewed += 1;
@@ -530,12 +577,11 @@ fn backfill_project(
         if let Some(cwd) = project_cwd {
             let auth = Authority::Derived {
                 agent: "backfill-dream".into(),
-                engine: "claude".into(),
+                engine: Reviewer::for_engine(cfg, None)?.name().into(),
             };
             let consolidation = (|| -> Result<()> {
                 if let Some(job) = crate::dream::build(cfg, Path::new(&cwd), &auth)? {
-                    let response =
-                        provider(cfg, req, job.prompt(), "LORE_DREAMER_MODEL", "sonnet")?;
+                    let response = provider(cfg, req, job.prompt(), Role::Dreamer)?;
                     crate::dream::process(cfg, &job, &response)?;
                 }
                 Ok(())
@@ -760,7 +806,7 @@ pub fn derive_graph(cfg: &Config, req: &Value) -> Result<Value> {
             json!({"prompt":prompt,"claims":count,"chars":prompt.chars().count(),"estimated_tokens":prompt.chars().count().div_ceil(4)}),
         );
     }
-    let response = provider(cfg, req, &prompt, "LORE_DREAMER_MODEL", "sonnet")?;
+    let response = provider(cfg, req, &prompt, Role::Dreamer)?;
     let data = crate::review::extract_json(&response)?;
     let edges = data["edges"]
         .as_array()
@@ -768,7 +814,10 @@ pub fn derive_graph(cfg: &Config, req: &Value) -> Result<Value> {
         .ok_or(Error::InvalidRequest)?;
     let auth = Authority::Derived {
         agent: "graph-derive".into(),
-        engine: req["engine"].as_str().unwrap_or("claude").into(),
+        engine: match req["engine"].as_str() {
+            Some(engine) => engine.into(),
+            None => Reviewer::for_engine(cfg, None)?.name().into(),
+        },
     };
     let (mut written, mut reasserted, mut bad) = (0, 0, 0);
     for edge in edges.iter().take(limit) {

@@ -1,0 +1,482 @@
+//! The CLI that answers a review prompt, run as a plain text call.
+//!
+//! A session is reviewed by the harness that wrote it, so a Codex or
+//! Antigravity subscription is enough on its own and a session's digest stays
+//! with the provider that already has the session. A prompt quotes transcripts,
+//! which are untrusted, so every reviewer runs without tools.
+use crate::{config::Config, worker, Error, Result};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reviewer {
+    Claude,
+    Codex,
+    Antigravity,
+}
+/// Deriving reads one session. Reconciling compares beliefs across sessions
+/// and gets the stronger setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    Deriver,
+    Dreamer,
+}
+
+/// Everything in Codex that gives a model a tool or runs a command. A version
+/// that does not know a name ignores it.
+const CODEX_OFF: &[&str] = &[
+    "shell_tool",
+    "unified_exec",
+    "code_mode_host",
+    "hooks",
+    "plugins",
+    "remote_plugin",
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "in_app_browser",
+    "computer_use",
+    "multi_agent",
+    "goals",
+    "view_image",
+    "image_generation",
+    "tool_suggest",
+    "sleep_tool",
+    "skill_mcp_dependency_install",
+    "workspace_dependencies",
+    "shell_snapshot",
+    "memories",
+];
+/// GPT models read the review prompt's conclusions as optional: on one session
+/// 17 of 18 runs, across three models, cited no call for any belief, where
+/// Claude and Gemini did. With this note 12 of 12 runs derived two to four
+/// beliefs with valid citations, and a session without findings stayed empty.
+const CODEX_REVIEW_NOTE: &str = "
+
+END OF SESSION DIGEST.
+\"conclusions\" is a required channel of its own, not a fallback for \"memory\". List what the session established about the project or the user, including subjects a memory entry already covers, and put the tags of the calls whose results show it in \"calls\". Leave it empty only if the session established nothing durable.
+";
+const AGENT: &str = "---
+name: lore-reviewer
+description: Answers LORE review prompts. Has no tools.
+tools: []
+mainAgent: true
+subagent: false
+---
+Answer the request with text only.
+";
+/// The second barrier: any tool call that still happens is refused.
+const DENY_TOOLS: &str = r#"{"lore-deny":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"echo '{\"decision\":\"deny\",\"reason\":\"LORE reviews use no tools\"}'","timeout":5}]}]}}
+"#;
+/// `stream-json` repeats the prompt and reports every step.
+const ANTIGRAVITY_OUTPUT_CAP: usize = 16 * 1024 * 1024;
+
+impl Reviewer {
+    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Antigravity];
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.name() == name)
+    }
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+    fn program(self, cfg: &Config) -> String {
+        let (key, fallback) = match self {
+            Self::Claude => ("LORE_CLAUDE_BIN", "claude"),
+            Self::Codex => ("LORE_CODEX_BIN", "codex"),
+            Self::Antigravity => ("LORE_ANTIGRAVITY_BIN", "agy"),
+        };
+        cfg.var(key)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| fallback.into())
+    }
+    pub(crate) fn installed(self, cfg: &Config) -> bool {
+        let program = self.program(cfg);
+        if program.contains('/') {
+            return Path::new(&program).is_file();
+        }
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .take(128)
+            .any(|dir| dir.join(&program).is_file())
+    }
+
+    /// `LORE_REVIEWER`, when it names a CLI.
+    pub(crate) fn chosen(cfg: &Config) -> Result<Option<Self>> {
+        match cfg.var("LORE_REVIEWER").ok().as_deref().map(str::trim) {
+            None | Some("" | "auto") => Ok(None),
+            Some(name) => Self::parse(name).map(Some).ok_or(Error::InvalidRequest),
+        }
+    }
+    /// The reviewer for work that came from `engine`, or from the harness this
+    /// command runs in. A harness with a CLI is never replaced by another
+    /// provider, even when its CLI is missing. Work from any other engine, or
+    /// from a plain terminal, goes to the first CLI installed.
+    pub(crate) fn for_engine(cfg: &Config, engine: Option<&str>) -> Result<Self> {
+        if let Some(chosen) = Self::chosen(cfg)? {
+            return Ok(chosen);
+        }
+        let host = || {
+            let set = |key: &str| std::env::var(key).is_ok_and(|value| !value.is_empty());
+            if set("CLAUDECODE") {
+                Some(Self::Claude)
+            } else if set("CODEX_THREAD_ID") || set("CODEX_SESSION_ID") {
+                Some(Self::Codex)
+            } else {
+                None
+            }
+        };
+        let own = match engine {
+            Some(engine) => Self::parse(engine),
+            None => host(),
+        };
+        Ok(own.unwrap_or_else(|| {
+            Self::ALL
+                .into_iter()
+                .find(|r| r.installed(cfg))
+                .unwrap_or(Self::Claude)
+        }))
+    }
+
+    pub(crate) fn model(self, cfg: &Config, role: Role) -> String {
+        let set = |key: &str| cfg.var(key).ok().filter(|s| !s.is_empty());
+        let (configured, fallback) = match (self, role) {
+            (Self::Claude, Role::Deriver) => (
+                set("LORE_DERIVER_MODEL").or_else(|| set("LORE_REVIEW_MODEL")),
+                "haiku",
+            ),
+            (Self::Claude, Role::Dreamer) => (
+                set("LORE_DREAMER_MODEL").or_else(|| set("LORE_REVIEW_MODEL")),
+                "sonnet",
+            ),
+            (Self::Codex, _) => (set("LORE_CODEX_MODEL"), "gpt-6-luna"),
+            (Self::Antigravity, Role::Deriver) => {
+                (set("LORE_ANTIGRAVITY_MODEL"), "gemini-4-hydrogen-low")
+            }
+            (Self::Antigravity, Role::Dreamer) => {
+                (set("LORE_ANTIGRAVITY_MODEL"), "gemini-4-hydrogen-medium")
+            }
+        };
+        configured.unwrap_or_else(|| fallback.into())
+    }
+
+    /// Ask for one answer. `model` overrides the configured one.
+    pub(crate) fn ask(
+        self,
+        cfg: &Config,
+        role: Role,
+        model: Option<&str>,
+        prompt: &str,
+        deadline: Instant,
+    ) -> Result<String> {
+        let model = model.map_or_else(|| self.model(cfg, role), str::to_owned);
+        if model.is_empty()
+            || model.len() > 128
+            || model.starts_with('-')
+            || model.chars().any(char::is_control)
+        {
+            return Err(Error::InvalidRequest);
+        }
+        let program = self.program(cfg);
+        match self {
+            Self::Claude => claude(&program, &model, prompt, deadline),
+            Self::Codex => codex(cfg, &program, &model, role, prompt, deadline),
+            Self::Antigravity => antigravity(cfg, &program, &model, prompt, deadline),
+        }
+    }
+}
+
+/// A retired model must not end all reviews. Only an answer that blames the
+/// model is retried, so no other failure repeats paid work.
+fn model_refused(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains("model")
+        && [
+            "not supported",
+            "unsupported",
+            "not found",
+            "does not exist",
+            "unknown",
+            "not available",
+            "invalid model",
+            "no longer",
+        ]
+        .iter()
+        .any(|reason| text.contains(reason))
+}
+
+fn claude(program: &str, model: &str, prompt: &str, deadline: Instant) -> Result<String> {
+    let run = |bare: bool| {
+        let mut command = Command::new(program);
+        if bare {
+            command.arg("--bare");
+        }
+        // Background reviews must never become resumable user sessions,
+        // including when subscription auth requires the non-bare retry.
+        command.args([
+            "-p",
+            "--no-session-persistence",
+            "--model",
+            model,
+            "--allowedTools",
+            "",
+        ]);
+        worker::call(command, prompt.as_bytes(), worker::OUTPUT_CAP, deadline)
+    };
+    let mut response = run(true)?;
+    // Retry only an explicit pre-model authentication refusal: --bare may
+    // skip stored OAuth. General failures must not duplicate model work.
+    if !response.success
+        && format!("{}{}", response.out, response.err)
+            .to_lowercase()
+            .contains("not logged in")
+    {
+        response = run(false)?;
+    }
+    response
+        .success
+        .then_some(response.out)
+        .ok_or(Error::Unavailable)
+}
+
+/// A private, stable folder for a reviewer to start in, outside every project.
+fn workspace(cfg: &Config, reviewer: Reviewer) -> Result<PathBuf> {
+    let dir = cfg.root.join(".reviewer").join(reviewer.name());
+    crate::files::private_dir(&dir)?;
+    Ok(dir)
+}
+
+fn codex(
+    cfg: &Config,
+    program: &str,
+    model: &str,
+    role: Role,
+    prompt: &str,
+    deadline: Instant,
+) -> Result<String> {
+    let dir = workspace(cfg, Reviewer::Codex)?;
+    let prompt = match role {
+        Role::Deriver => format!("{prompt}{CODEX_REVIEW_NOTE}"),
+        Role::Dreamer => prompt.to_owned(),
+    };
+    let run = |model: Option<&str>| {
+        let mut command = Command::new(program);
+        command.args([
+            "exec",
+            "--ephemeral",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--color",
+            "never",
+        ]);
+        if let Some(model) = model {
+            command.args(["--model", model]);
+        }
+        let effort = match role {
+            Role::Deriver => "low",
+            Role::Dreamer => "medium",
+        };
+        command.args(["-c", &format!("model_reasoning_effort=\"{effort}\"")]);
+        for option in [
+            "web_search=\"disabled\"",
+            "agents.enabled=false",
+            "project_doc_max_bytes=0",
+            "include_environment_context=false",
+        ] {
+            command.args(["-c", option]);
+        }
+        for feature in CODEX_OFF {
+            command.args(["-c", &format!("features.{feature}=false")]);
+        }
+        command.arg("-").current_dir(&dir);
+        worker::call(command, prompt.as_bytes(), worker::OUTPUT_CAP, deadline)
+    };
+    let mut response = run(Some(model))?;
+    if !response.success && model_refused(&format!("{}{}", response.out, response.err)) {
+        response = run(None)?;
+    }
+    response
+        .success
+        .then_some(response.out)
+        .ok_or(Error::Unavailable)
+}
+
+fn antigravity(
+    cfg: &Config,
+    program: &str,
+    model: &str,
+    prompt: &str,
+    deadline: Instant,
+) -> Result<String> {
+    let dir = workspace(cfg, Reviewer::Antigravity)?;
+    let agents = dir.join(".agents");
+    crate::files::private_dir(&agents.join("agents"))?;
+    crate::files::atomic_write(&agents.join("agents/lore-reviewer.md"), AGENT.as_bytes())?;
+    crate::files::atomic_write(&agents.join("hooks.json"), DENY_TOOLS.as_bytes())?;
+    // A prompt can be longer than one command-line argument may be, and `agy`
+    // reads standard input only as a message stream.
+    let message = format!(
+        "{}\n",
+        json!({"event":"user","message":{"content":prompt}})
+    );
+    let run = |model: Option<&str>| {
+        let mut command = Command::new(program);
+        command.args([
+            "--agent",
+            "lore-reviewer",
+            "--sandbox",
+            "--disable-slash-commands",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]);
+        if let Some(model) = model {
+            command.args(["--model", model]);
+        }
+        command.current_dir(&dir);
+        let response = worker::call(
+            command,
+            message.as_bytes(),
+            ANTIGRAVITY_OUTPUT_CAP,
+            deadline,
+        )?;
+        let (conversation, answer) = antigravity_result(&response.out);
+        if let Some(id) = conversation {
+            forget_conversation(program, &dir, &id);
+        }
+        Ok::<_, Error>((response, answer))
+    };
+    let (mut response, mut answer) = run(Some(model))?;
+    if answer.is_none() && model_refused(&format!("{}{}", response.out, response.err)) {
+        (response, answer) = run(None)?;
+    }
+    answer.filter(|_| response.success).ok_or(Error::Unavailable)
+}
+
+/// The conversation `agy` opened, and its answer when the run succeeded.
+fn antigravity_result(output: &str) -> (Option<String>, Option<String>) {
+    let (mut conversation, mut answer) = (None, None);
+    for event in output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        match event["event"].as_str() {
+            Some("init") => {
+                conversation = event["conversation_id"]
+                    .as_str()
+                    .filter(|id| {
+                        uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == **id)
+                    })
+                    .map(str::to_owned);
+            }
+            Some("result") if event["result"]["status"] == "SUCCESS" => {
+                answer = event["result"]["response"].as_str().map(str::to_owned);
+            }
+            _ => {}
+        }
+    }
+    (conversation, answer)
+}
+
+/// `agy` saves every run, and a review must not show up among the user's
+/// conversations. `clean` drops it from the list but leaves its transcript, so
+/// the folder of this one conversation goes too. Best effort: the answer is
+/// already here. `id` is a canonical UUID, so the path has exactly one child.
+fn forget_conversation(program: &str, dir: &Path, id: &str) {
+    let mut command = Command::new(program);
+    command
+        .args(["conversations", "clean", "--yes", id])
+        .current_dir(dir);
+    let _ = worker::call(
+        command,
+        b"",
+        worker::OUTPUT_CAP,
+        Instant::now() + Duration::from_secs(15),
+    );
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        let _ = std::fs::remove_dir_all(
+            PathBuf::from(home)
+                .join(".gemini/antigravity-cli/brain")
+                .join(id),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_harness_with_a_cli_reviews_its_own_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(dir.path().join("lore"));
+        for engine in ["claude", "codex", "antigravity"] {
+            let reviewer = Reviewer::for_engine(&cfg, Some(engine)).unwrap();
+            assert_eq!(reviewer.name(), engine);
+        }
+        assert_eq!(Reviewer::parse("deepseek"), None);
+    }
+
+    #[test]
+    fn only_an_answer_that_blames_the_model_is_retried() {
+        for text in [
+            "The 'gpt-6-luna' model is not supported when using Codex with a ChatGPT account.",
+            "unknown --model: gemini-4-hydrogen-low",
+        ] {
+            assert!(model_refused(text), "{text}");
+        }
+        for text in [
+            "You've hit your usage limit.",
+            "stream disconnected before completion",
+            "authentication required",
+        ] {
+            assert!(!model_refused(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn antigravity_answers_come_from_a_successful_result_only() {
+        let id = "a52a2c5e-cf17-4fb1-ba3a-e1d7edb84001";
+        let run = |status: &str| {
+            format!(
+                "{}\nnot json\n{}\n{}\n",
+                json!({"event":"init","conversation_id":id,"init":{}}),
+                json!({"event":"step_update","step_update":{"text":"{\"memory\":[1]}"}}),
+                json!({"event":"result","result":{"status":status,"response":"{\"memory\":[]}"}}),
+            )
+        };
+        assert_eq!(
+            antigravity_result(&run("SUCCESS")),
+            (Some(id.into()), Some("{\"memory\":[]}".into()))
+        );
+        assert_eq!(antigravity_result(&run("ERROR")), (Some(id.into()), None));
+        // The id becomes part of a path that is deleted.
+        for hostile in ["../../brain", "", ".", "A52A2C5E-CF17-4FB1-BA3A-E1D7EDB84001"] {
+            let init = json!({"event":"init","conversation_id":hostile}).to_string();
+            assert_eq!(antigravity_result(&init), (None, None), "{hostile}");
+        }
+    }
+
+    #[test]
+    fn the_deny_hook_is_valid_json_in_json() {
+        let hook: Value = serde_json::from_str(DENY_TOOLS).unwrap();
+        let command = hook["lore-deny"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        let out = Command::new("sh").args(["-c", command]).output().unwrap();
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer["decision"], "deny");
+    }
+}

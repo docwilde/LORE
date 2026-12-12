@@ -2,6 +2,7 @@
 use crate::{
     config::{self, Config},
     gate::Authority,
+    reviewer::{Reviewer, Role},
     Core, Error, Result,
 };
 use serde_json::{json, Value};
@@ -46,7 +47,8 @@ Use --json '{...}' for structured arguments; --cwd defaults to this directory.
 Approve/reject PID --expected '{"sha256":...,"inode":...}' uses the exact reviewed proposal.
 Without --expected, approval requires an interactive terminal review.
 Sync pulls configured sources; bootstrap requires one source (or --peer).
-Review uses the Claude CLI; source --engine identifies the transcript provider.
+Review uses the CLI of the harness that wrote the session: claude, codex or agy.
+Set LORE_REVIEWER=claude|codex|antigravity to use one CLI for everything.
 "#;
 pub fn authority() -> Authority {
     let marker = std::env::var("AI_AGENT").unwrap_or_default();
@@ -797,9 +799,10 @@ fn own_process_group() -> Result<()> {
     }
 }
 fn dream(cfg: &Config, req: &Value) -> Result<Value> {
+    let reviewer = Reviewer::for_engine(cfg, req["engine"].as_str())?;
     let authority = Authority::Derived {
         agent: "lore-dream".into(),
-        engine: req["engine"].as_str().unwrap_or("claude").into(),
+        engine: req["engine"].as_str().unwrap_or(reviewer.name()).into(),
     };
     let Some(job) = crate::dream::build(cfg, crate::gate::cwd(req)?, &authority)? else {
         return Ok(json!({"skipped":true}));
@@ -808,14 +811,10 @@ fn dream(cfg: &Config, req: &Value) -> Result<Value> {
         return Ok(json!(job.prompt()));
     }
     own_process_group()?;
-    let program = cfg
-        .var("LORE_CLAUDE_BIN")
-        .unwrap_or_else(|_| "claude".into());
-    let output = crate::worker::review_provider(
+    let output = reviewer.ask(
         cfg,
-        &program,
-        "LORE_DREAMER_MODEL",
-        "sonnet",
+        Role::Dreamer,
+        req["model"].as_str(),
         job.prompt(),
         std::time::Instant::now() + Duration::from_secs(150),
     )?;
@@ -842,17 +841,16 @@ fn status(cfg: &Config, req: &Value) -> Result<Value> {
 }
 fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
     let mut checks = json!({"native":true,"root_absolute":cfg.root.is_absolute(),"sync_key_configured":cfg.sync.key.is_some(),"version":env!("CARGO_PKG_VERSION"),"runtime":config::runtime(cfg),"transcripts_present":cfg.projects.is_dir(),"stream_index_enabled":cfg.disabled("LORE_STREAM_INDEX"),"mid_session_review_secs":cfg.var("LORE_REVIEW_SECS").ok().and_then(|s|s.parse::<u64>().ok()).filter(|n|*n>0),"refresh_on_change":!cfg.var("LORE_REFRESH_ON_CHANGE").is_ok_and(|v|v=="0")});
-    let provider = cfg
-        .var("LORE_CLAUDE_BIN")
-        .unwrap_or_else(|_| "claude".into());
-    let available = if provider.contains('/') {
-        Path::new(&provider).is_file()
-    } else {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .take(128)
-            .any(|p| p.join(&provider).is_file())
+    let mut reviewers = json!({});
+    for reviewer in Reviewer::ALL {
+        reviewers[reviewer.name()] = json!(reviewer.installed(cfg));
+    }
+    checks["provider_available"] = json!(Reviewer::ALL.into_iter().any(|r| r.installed(cfg)));
+    checks["reviewers"] = reviewers;
+    checks["reviewer"] = match Reviewer::chosen(cfg) {
+        Ok(chosen) => json!(chosen.map_or("auto", Reviewer::name)),
+        Err(_) => json!("invalid"),
     };
-    checks["provider_available"] = json!(available);
     let mut reviewed = std::collections::BTreeSet::new();
     match crate::store::read_only(cfg) {
         Ok(conn) => {
@@ -952,6 +950,9 @@ fn configuration(cfg: &Config, sub: &str, req: &Value, p: &[String]) -> Result<V
         let mut runtime = crate::config::runtime(cfg);
         runtime["caps"] = json!({"user":cfg.user_cap,"project":cfg.project_cap,"machine":cfg.machine_cap,"filemap":cfg.filemap_cap});
         runtime["models"] = json!({"deriver":settings.get("LORE_DERIVER_MODEL").unwrap_or_else(|_|"haiku".into()),"dreamer":settings.get("LORE_DREAMER_MODEL").unwrap_or_else(|_|"sonnet".into()),"dialectic":settings.get("LORE_DIALECTIC_MODEL").ok()});
+        for reviewer in [Reviewer::Codex, Reviewer::Antigravity] {
+            runtime["models"][reviewer.name()] = json!({"deriver":reviewer.model(cfg, Role::Deriver),"dreamer":reviewer.model(cfg, Role::Dreamer)});
+        }
         runtime["sync"] = json!({"enabled":cfg.sync.enabled,"classes":cfg.sync.classes,"key_configured":cfg.sync.key.is_some(),"hub_configured":settings.get("LORE_SYNC_URL").is_ok_and(|v|!v.is_empty()),"peer_configured":settings.get("LORE_SYNC_PEER").is_ok_and(|v|!v.is_empty())});
         runtime["stream_index"] = json!(settings
             .get("LORE_STREAM_INDEX")
@@ -1424,7 +1425,7 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
             }
             req["engine"] = json!(engine);
             req["incremental"] = json!(true);
-            if event == "session-end" && engine == "claude" {
+            if event == "session-end" {
                 return crate::standalone_hooks::review_at_session_end(cfg, &req);
             }
             own_process_group()?;
