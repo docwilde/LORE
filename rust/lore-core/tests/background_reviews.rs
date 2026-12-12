@@ -15,6 +15,7 @@ use std::{
 
 /// Holds its answer until the test releases it.
 const CLAUDE: &str = r#"#!/bin/sh
+echo call >> "$OWNED_FIXTURE/calls"
 cat > "$OWNED_FIXTURE/prompt.part"
 mv "$OWNED_FIXTURE/prompt.part" "$OWNED_FIXTURE/prompt"
 i=0
@@ -119,6 +120,34 @@ fn hooks_return_at_once_and_keep_the_review_of_a_growing_transcript() {
         let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
         assert!(prompt.contains("U: written during the review") && !prompt.contains("U: prompt 2"));
     }
+}
+
+#[test]
+fn a_session_that_ends_during_its_review_gets_the_rest_reviewed_after_it() {
+    let fixture = Fixture::new();
+    assert!(fixture.hook("pre-compact").status.success());
+    wait_for(&fixture.home.join("prompt"));
+    let mut transcript = fs::OpenOptions::new().append(true).open(&fixture.transcript).unwrap();
+    transcript.write_all(row(&fixture.cwd, "written before the end").as_bytes()).unwrap();
+    assert!(fixture.hook("session-end").status.success());
+    // The second job waits for the first instead of paying for the same part.
+    std::thread::sleep(Duration::from_secs(1));
+    let calls = || fs::read_to_string(fixture.home.join("calls")).unwrap().lines().count();
+    assert_eq!(calls(), 1);
+    fs::write(fixture.home.join("release"), "").unwrap();
+    let whole = fs::metadata(&fixture.transcript).unwrap().len();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mark = fs::read(fixture.stamp()).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
+        if mark.is_some_and(|mark| mark["size"] == whole && mark["count"] == 4) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the end of the session was never reviewed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(calls(), 2);
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains("U: written before the end") && !prompt.contains("U: prompt 2"));
 }
 
 #[test]

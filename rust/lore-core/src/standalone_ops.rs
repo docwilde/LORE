@@ -247,7 +247,14 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         req["span"] = json!([lo, count]);
     }
     if req.get("expected_source").is_none() {
-        req["reviewed_prefix"] = proof.clone();
+        // A caller that names the provider's thread relies on the whole
+        // transcript, as with a proof of its own.
+        let key = if req.get("provider_thread").is_some() {
+            "expected_source"
+        } else {
+            "reviewed_prefix"
+        };
+        req[key] = proof.clone();
     }
     let result = review_prepared(cfg, &req)?;
     if req["dry_run"] != true

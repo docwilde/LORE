@@ -919,7 +919,7 @@ pub fn build_review_job(
     let mut exact_source = false;
     match (req.get("reviewed_prefix"), req.get("expected_source")) {
         // `review` counted the messages of this prefix; review exactly those.
-        (Some(prefix), None) => {
+        (Some(prefix), None) if provider_thread.is_none() => {
             let number = |key: &str| prefix[key].as_u64().ok_or(Error::InvalidRequest);
             let reviewed = SourceProof {
                 path: source.path.clone(),
@@ -1848,6 +1848,24 @@ mod tests {
             let job = build_review_job(&cfg, &req, &auth()).unwrap().unwrap();
             assert_eq!(job.session_id(), "doxa-session");
             assert!(job.prompt().contains(RECENCY_NOTE));
+            // Naming the provider's thread keeps the whole transcript exact,
+            // also when LORE takes the proof itself.
+            bad = req.clone();
+            let proof = bad.as_object_mut().unwrap().remove("expected_source");
+            bad["dry_run"] = json!(true);
+            assert!(crate::standalone_ops::review(&cfg, &bad).unwrap()["prompt"].is_string());
+            bad["reviewed_prefix"] = proof.unwrap();
+            assert!(matches!(
+                build_review_job(&cfg, &bad, &auth()),
+                Err(Error::InvalidRequest)
+            ));
+            // One more line is a change here.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, b"{}\n"))
+                .unwrap();
+            assert_eq!(job.validate_source(), Err(Error::Changed));
             files::atomic_write(&path, b"changed transcript").unwrap();
             assert_eq!(
                 process_result(&cfg, &job, "{\"memory\":[]}"),

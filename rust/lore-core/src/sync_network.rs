@@ -588,7 +588,7 @@ fn note(
     conn.execute("UPDATE sync_peers SET pushed_seq=coalesce(?,pushed_seq),pulled_cursor=coalesce(?,pulled_cursor),last_push=CASE WHEN ? IS NULL THEN last_push ELSE ? END,last_pull=CASE WHEN ? IS NULL THEN last_pull ELSE ? END,last_error=? WHERE peer=?",params![push,pull.map(|x|x.to_string()),push,crate::utcnow(),pull,crate::utcnow(),error,peer])?;
     Ok(())
 }
-/// Drain completely before application so merge ordering spans pages.
+/// Receive a whole part before applying it, so merge ordering spans its pages.
 pub fn pull(cfg: &Config, transport: &Transport) -> Result<Value> {
     pull_from(cfg, transport, None, true)
 }
