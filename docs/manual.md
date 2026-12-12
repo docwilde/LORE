@@ -425,7 +425,7 @@ A session is reviewed by the harness that wrote it, so one subscription is enoug
 A digest quotes transcripts, so every reviewer runs without tools:
 
 - **`claude`** runs with no allowed tools and saves no session.
-- **`codex`** runs `codex exec` with its tools, web search, hooks, plugins and subagents turned off, in a read-only sandbox. It ignores `config.toml`, so a custom model provider set there is not used. It saves no session.
+- **`codex`** runs `codex exec` with its tools, web search, hooks, plugins and subagents turned off, in a read-only sandbox. It ignores `config.toml`, so a custom model provider set there is not used. It saves no session. LORE reads its `--json` event stream and discards the answer if any item in it is not text, so a tool a later Codex adds under a new name cannot feed a review either.
 - **`agy`** runs as an agent with an empty tool list, behind a hook that refuses every tool call. `agy` saves each run, so LORE deletes that conversation afterwards.
 
 `lore doctor` lists the CLIs it found under `reviewers`.

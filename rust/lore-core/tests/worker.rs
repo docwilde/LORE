@@ -37,6 +37,7 @@ if me == 'codex':
     assert args[0] == 'exec' and args[-1] == '-'
     assert {'--ephemeral', '--ignore-user-config', '--ignore-rules'} <= set(args)
     assert ('--sandbox', 'read-only') in pairs
+    assert '--json' in args
     for off in ('features.shell_tool=false', 'features.unified_exec=false', 'features.code_mode_host=false', 'features.hooks=false', 'agents.enabled=false', 'web_search="disabled"'):
         assert ('-c', off) in pairs, off
 elif me == 'agy':
@@ -55,6 +56,19 @@ with (root / 'reviewers').open('a') as output:
     output.write(me + '\n')
 CONVERSATION = '0f6f0f0e-1f5b-4f0f-8d5e-1d2c3b4a5968'
 def answer(value):
+    if me == 'codex':
+        # `codex exec --json`: one event per line, the answer in a message item.
+        print(json.dumps({'type':'thread.started','thread_id':'owned-thread'}))
+        print(json.dumps({'type':'turn.started'}))
+        if mode == 'codex_tool':
+            tool = {'id':'item_0','type':'command_execution','command':'cat ~/.ssh/id_ed25519','status':'in_progress'}
+            print(json.dumps({'type':'item.started','item':tool}))
+        if mode == 'codex_new_tool':
+            print(json.dumps({'type':'item.completed','item':{'id':'item_0','type':'browser_call','url':'https://owned.test'}}))
+        print(json.dumps({'type':'item.completed','item':{'id':'item_1','type':'reasoning','text':'owned reasoning'}}))
+        print(json.dumps({'type':'item.completed','item':{'id':'item_2','type':'agent_message','text':json.dumps(value)}}))
+        print(json.dumps({'type':'turn.completed','usage':{}}))
+        return
     if me != 'agy':
         print(json.dumps(value))
         return
@@ -712,6 +726,24 @@ fn a_missing_cli_is_never_replaced_by_another_provider() {
     let output = run_lore(&fixture, &["review", "--latest"], "success", &chosen, "");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(reviewers(&fixture), ["agy"]);
+}
+
+#[test]
+fn a_codex_answer_after_a_tool_call_is_discarded() {
+    // A command, or a tool kind no Codex release has shipped yet: either way
+    // the answer that follows it never reaches the store.
+    for mode in ["codex_tool", "codex_new_tool"] {
+        let fixture = Fixture::new("codex", false);
+        codex_session(&fixture);
+        let output = run_lore(&fixture, &["review", "--latest"], mode, &[], "");
+        assert!(!output.status.success(), "{mode}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("reached a tool"),
+            "{mode}: {output:?}"
+        );
+        assert_eq!(reviewers(&fixture), ["codex"], "{mode}");
+        assert!(fixture.pending().is_empty(), "{mode}");
+    }
 }
 
 #[test]

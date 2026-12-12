@@ -24,6 +24,9 @@
 - `LORE_REVIEWER=claude|codex|antigravity` uses one CLI for everything. LORE never switches to
   another provider on its own. `LORE_CODEX_MODEL` and `LORE_ANTIGRAVITY_MODEL` set the models.
 - `backfill` and `review --latest` now include Codex rollouts and indexed Antigravity conversations.
+- A Codex review whose `--json` stream shows any item other than text (a command, a file change, an
+  MCP or web call, or a kind LORE does not know) is discarded. Switching tools off by name cannot
+  cover a tool a later Codex adds under a new name; this check does.
 
 **DOXA sessions**
 
