@@ -67,16 +67,22 @@ const CITED_PER_CONCLUSION: usize = 3;
 const CITED_PER_BELIEF: i64 = 5;
 
 /// Create the tables and bring a store written by an earlier build up to date:
-/// `tool_actions` gains `call_ref`, and reviewed excerpts keyed by observation
-/// move to `tool_call_excerpts`, keyed by call.
+/// `tool_actions` gains `call_ref` and `secret`, and reviewed excerpts keyed by
+/// observation move to `tool_call_excerpts`, keyed by call.
 pub(crate) fn ensure(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
-    let has_ref: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_table_info('tool_actions') WHERE name='call_ref'",
-        [],
-        |r| r.get(0),
-    )?;
-    if has_ref == 0 {
+    let has = |column: &str| -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('tool_actions') WHERE name=?",
+            [column],
+            |r| r.get(0),
+        )
+    };
+    // NULL marks a call indexed before this column: see `may_be_secret`.
+    if !has("secret")? {
+        conn.execute_batch("ALTER TABLE tool_actions ADD COLUMN secret INTEGER")?;
+    }
+    if !has("call_ref")? {
         conn.execute_batch("ALTER TABLE tool_actions ADD COLUMN call_ref TEXT")?;
         let rows: Vec<(i64, String)> = conn
             .prepare("SELECT id, call_id FROM tool_actions")?
@@ -152,6 +158,9 @@ struct Call {
     call_id: String,
     tool: String,
     action: String,
+    /// On the never-copy list, judged from the complete command: `action` has
+    /// lost its line breaks and everything past `ACTION_CHARS`.
+    secret: bool,
     ts: String,
     line: usize,
 }
@@ -351,7 +360,7 @@ fn without_bodies(input: &Value) -> Value {
     }
 }
 
-fn clean(text: &str, chars: usize) -> Result<String> {
+pub(crate) fn clean(text: &str, chars: usize) -> Result<String> {
     let text = scrub::scrub(&crop(text, PRE_SCRUB_CHARS))?;
     Ok(crop(&text, chars))
 }
@@ -415,6 +424,7 @@ impl Extracted {
         };
         self.calls.push(Call {
             call_id,
+            secret: withheld(&describe(&tool, input)),
             tool,
             action,
             ts,
@@ -850,8 +860,8 @@ pub(crate) fn write(
     }
     let transcript = transcript.to_str().ok_or(Error::InvalidRequest)?;
     let mut insert = conn.prepare(
-        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
+        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref, secret)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
     )?;
     let mut fts =
         conn.prepare("INSERT INTO tool_action_fts(rowid, tool, action) VALUES (?, ?, ?)")?;
@@ -870,7 +880,8 @@ pub(crate) fn write(
             c.tool,
             c.action,
             line,
-            call_ref(&c.call_id)
+            call_ref(&c.call_id),
+            c.secret
         ])? == 1
         {
             fts.execute(params![conn.last_insert_rowid(), c.tool, c.action])?;
@@ -915,8 +926,9 @@ struct Row {
     result_len: Option<i64>,
     result_sha256: Option<String>,
     is_error: Option<bool>,
+    secret: Option<bool>,
 }
-const ROW_COLUMNS: &str = "session_id, call_id, tool, action, transcript, call_line, result_offset, result_len, result_sha256, is_error";
+const ROW_COLUMNS: &str = "session_id, call_id, tool, action, transcript, call_line, result_offset, result_len, result_sha256, is_error, secret";
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
         session_id: r.get(0)?,
@@ -929,6 +941,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         result_len: r.get(7)?,
         result_sha256: r.get(8)?,
         is_error: r.get(9)?,
+        secret: r.get(10)?,
     })
 }
 
@@ -1062,6 +1075,13 @@ fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
     ))
 }
 
+/// Where a shell command can start. `\\n` is a line break inside JSON.
+const START: &str = r#"(^|[\r\n;&|({`'"]|\\n|\b(then|do|else|sudo|command|exec|builtin|eval|nohup|time)\b([ \t]+-\S+)*|[ \t]-[a-z]*c|[ \t]--|\b(docker|podman|kubectl|oc|ssh)\b[^\r\n;&|]*)[ \t]*"#;
+/// Where it ends without having run another program.
+const END: &str = r##"[ \t]*($|\\n|\d?>|[\r\n;&|)}`'"#])"##;
+/// `env` with options and assignments only: it prints what it would pass on.
+const ENV_ARGS: &str = r#"([ \t]+(-[uC][ \t]+\S+|-\S*|[a-z_]\w*=("[^"]*"|'[^']*'|[^\s;&|)>]*)))*"#;
+
 fn never_copy() -> &'static [regex::Regex] {
     static RE: OnceLock<Vec<regex::Regex>> = OnceLock::new();
     RE.get_or_init(|| {
@@ -1072,8 +1092,12 @@ fn never_copy() -> &'static [regex::Regex] {
             r"\.ssh/|\.aws/|\.gnupg/|\.docker/config\.json|\.kube/config|\.config/gh/hosts",
             r"\.(netrc|npmrc|pypirc|pgpass|git-credentials)\b",
             r"(^|[\s/])credentials(\.json|\.toml)?\b",
-            r"(^|[;&|(]\s*)(env|printenv|set)\s*($|[;&|>)])",
-            r"(^|[;&|(]\s*)printenv\b|\bexport\s+-p\b|\bdeclare\s+-x\b",
+            // Commands that print the environment, wherever one can start:
+            // a line, a list, a subshell, a quoted script, a remote shell.
+            &format!(r"{START}(/\S*/)?printenv\b"),
+            &format!(r"{START}(/\S*/)?env{ENV_ARGS}{END}"),
+            &format!(r"{START}(set|(export|declare|typeset|readonly)([ \t]+-[a-z]+)*){END}"),
+            r"\bexport\s+-p\b|\bdeclare\s+-x\b|/proc/[^\s/]+/environ\b|\bshow-environment\b",
             r"\bsecurity\s+find-\S*-password\b",
             r"\bgh\s+auth\s+(token|status\s+--show-token)\b",
             r"\baws\s+(configure|sts)\b|\bgcloud\s+auth\s+print-|\baz\s+account\s+get-access-token\b",
@@ -1091,9 +1115,27 @@ fn never_copy() -> &'static [regex::Regex] {
     })
 }
 
-/// Actions whose output is never copied into the store, whoever links them.
-pub(crate) fn withheld(action: &str) -> bool {
-    never_copy().iter().any(|re| re.is_match(action))
+/// Commands whose output is never copied into the store, whoever links them.
+/// `command` is the original text, before it becomes an action line.
+fn withheld(command: &str) -> bool {
+    never_copy().iter().any(|re| re.is_match(command))
+}
+
+/// The never-copy rule for an indexed call. One indexed by an earlier build has
+/// only its action line, so what that line can no longer show counts against it:
+/// a cut command, or an `env` that may have stood on a line of its own.
+fn may_be_secret(call: &Row) -> bool {
+    static ENV: OnceLock<regex::Regex> = OnceLock::new();
+    call.secret.unwrap_or_else(|| {
+        withheld(&call.action)
+            || call.action.chars().count() >= ACTION_CHARS
+            || ENV
+                .get_or_init(|| {
+                    regex::Regex::new(r"(^|\s)(env|printenv|export|set)(\s|$)")
+                        .expect("static environment pattern")
+                })
+                .is_match(&call.action)
+    })
 }
 
 fn lookup(
@@ -1152,7 +1194,7 @@ pub(crate) fn pin_call(
     let Some(found) = lookup(conn, sid, call_id, project)? else {
         return Ok("unavailable");
     };
-    if withheld(&found.action) {
+    if may_be_secret(&found) {
         conn.execute(
             "INSERT INTO tool_call_excerpts(session_id, call_id, origin, status, reason, captured_at)
              VALUES (?, ?, ?, 'withheld', 'never-copy list', ?)",
@@ -2387,6 +2429,25 @@ mod tests {
             "source .envrc && make",
             "printenv",
             "env | sort",
+            "env LC_ALL=C",
+            "env -u HOME LC_ALL='a b' | sort",
+            "cd /w\nenv\npwd",
+            "cd /w\n  printenv HOME",
+            "cd /w && /usr/bin/env -0",
+            "env 2>/dev/null",
+            "/bin/bash -lc printenv",
+            "sh -c 'env'",
+            "sudo -E printenv",
+            "if true; then env; fi",
+            "echo \"$(env)\"",
+            "docker exec web env",
+            "kubectl exec web -- printenv",
+            "ssh host env",
+            r#"{"script":"cd /w\nenv\npwd"}"#,
+            "ls\nset\n",
+            "export",
+            "declare -p",
+            "cat /proc/self/environ",
             "cat ~/.ssh/id_ed25519",
             "gh auth token",
             "aws sts get-caller-identity",
@@ -2405,8 +2466,54 @@ mod tests {
             "python -m venv .venv",
             "env_logger::init",
             "/w/keys.rs",
+            "env RUST_LOG=debug cargo test",
+            "env -u HOME -i PATH=/bin make",
+            "/usr/bin/env python3 build.py",
+            "conda env list",
+            "cd env && ls",
+            "export PATH=/bin",
+            "set -euo pipefail\ncargo test",
+            "docker run --env MODE=ci web make",
+            "git config --set x",
         ] {
             assert!(!withheld(miss), "{miss}");
         }
+    }
+
+    #[test]
+    fn a_call_is_judged_by_its_whole_command_not_by_its_action_line() {
+        let (_temp, cfg, slug) = fixture();
+        let long = format!("echo {}; cat .env", "x".repeat(ACTION_CHARS));
+        let bash = |id: &str, command: &str| tool_use(id, "Bash", json!({"command":command}));
+        let body = [
+            bash("toolu_second_line", "cd /w\nenv"),
+            tool_result("toolu_second_line", "REDIS_AUTH=example-value", false),
+            bash("toolu_long", &long),
+            tool_result("toolu_long", "REDIS_AUTH=example-value", false),
+            bash("toolu_plain", "cargo test"),
+            tool_result("toolu_plain", "ok", false),
+        ]
+        .join("");
+        transcript(&cfg, &slug, "s-secret", &body);
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        let pin = |id: &str| pin_call(&cfg, &conn, "s-secret", id, None, "reviewed").unwrap();
+        assert_eq!(pin("toolu_second_line"), "withheld");
+        assert_eq!(pin("toolu_long"), "withheld");
+        assert_eq!(pin("toolu_plain"), "copied");
+        // Calls indexed before the flag existed: what cannot be ruled out is withheld.
+        conn.execute_batch(
+            "DELETE FROM tool_call_excerpts; UPDATE tool_actions SET secret=NULL;",
+        )
+        .unwrap();
+        assert_eq!(pin("toolu_second_line"), "withheld");
+        assert_eq!(pin("toolu_long"), "withheld");
+        assert_eq!(pin("toolu_plain"), "copied");
+        assert!(!conn
+            .prepare("SELECT excerpt FROM tool_call_excerpts WHERE excerpt IS NOT NULL")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .any(|text| text.unwrap().contains("example-value")));
     }
 }

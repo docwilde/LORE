@@ -524,10 +524,11 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
                                     .filter(|value| !value.is_null() && value.as_str() != Some(""))
                                     .unwrap_or(&input["name"]),
                             ),
-                            _ => crop(
+                            // Scrub before the cut: half a token matches no pattern.
+                            _ => crate::tool_actions::clean(
                                 &serde_json::to_string(input).map_err(|_| Error::InvalidRequest)?,
                                 160,
-                            ),
+                            )?,
                         };
                         let detail = crop(&gate::one_line(&crate::scrub::scrub(&detail)?), 280);
                         let reference = crate::tool_actions::digest_ref(name, &block["id"]);
@@ -1602,6 +1603,20 @@ mod tests {
         assert_eq!(messages[0].content, "Skill: fixture");
         let digest = build_digest(&messages).unwrap();
         assert!(digest.contains("T: Bash: echo working") && digest.contains("E: exit code 1"));
+    }
+    #[test]
+    fn a_token_across_the_argument_cut_never_reaches_the_digest() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fixture.jsonl");
+        // `{"url":"` and the padding put the cut inside the token.
+        let url = format!("https://owned.test/{}?t=ghp_{}", "p".repeat(105), "A1b2".repeat(10));
+        let row = json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"toolu_1","name":"WebFetch","input":{"url":url}}]}});
+        files::atomic_write(&path, format!("{row}\n").as_bytes()).unwrap();
+        let (file, proof) = open_source(&path).unwrap();
+        let messages = parse_review_fd(&file, proof.size, false).unwrap();
+        assert!(messages[0].content.starts_with("WebFetch: "));
+        assert!(!messages[0].content.contains("ghp_"), "{}", messages[0].content);
     }
     #[test]
     fn changed_transcript_cannot_stage_and_model_cannot_build_reviewer_job() {
