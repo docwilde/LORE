@@ -51,6 +51,9 @@ class WorkerSessionHistory(unittest.TestCase):
                     calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
                     self.assertEqual(len(calls), 2 if retry else 1)
                     self.assertIn('--bare', calls[0])
+                    for args in calls:
+                        self.assertEqual(args[args.index('--tools') + 1], '')
+                        self.assertIn('--strict-mcp-config', args)
                     if retry:
                         self.assertNotIn('--bare', calls[1])
 

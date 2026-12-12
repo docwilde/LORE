@@ -199,15 +199,17 @@ impl Reviewer {
         }
         let program = self.program(cfg);
         match self {
-            Self::Claude => claude(&program, &model, prompt, deadline),
+            Self::Claude => claude(cfg, &program, &model, prompt, deadline),
             Self::Codex => codex(cfg, &program, &model, role, prompt, deadline),
             Self::Antigravity => antigravity(cfg, &program, &model, prompt, deadline),
         }
     }
 }
 
-/// A retired model must not end all reviews. Only an answer that blames the
-/// model is retried, so no other failure repeats paid work.
+/// A retired model must not end all reviews. Only an error that blames the
+/// model is retried, so no other failure repeats paid work. `text` is the CLI's
+/// own error message: both CLIs also repeat the prompt, and a session that
+/// mentions a model and something "not found" is no refusal.
 fn model_refused(text: &str) -> bool {
     let text = text.to_lowercase();
     text.contains("model")
@@ -225,7 +227,14 @@ fn model_refused(text: &str) -> bool {
         .any(|reason| text.contains(reason))
 }
 
-fn claude(program: &str, model: &str, prompt: &str, deadline: Instant) -> Result<String> {
+fn claude(
+    cfg: &Config,
+    program: &str,
+    model: &str,
+    prompt: &str,
+    deadline: Instant,
+) -> Result<String> {
+    let dir = workspace(cfg, Reviewer::Claude)?;
     let run = |bare: bool| {
         let mut command = Command::new(program);
         if bare {
@@ -238,9 +247,19 @@ fn claude(program: &str, model: &str, prompt: &str, deadline: Instant) -> Result
             "--no-session-persistence",
             "--model",
             model,
-            "--allowedTools",
+            // `--allowedTools ""` only grants nothing extra: read-only tools
+            // need no grant, and the user's settings can grant more. These
+            // remove the tools themselves, built in and from MCP servers.
+            "--tools",
             "",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
         ]);
+        // The user's `advisorModel` setting adds a tool outside that list.
+        command
+            .env("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "1")
+            .current_dir(&dir);
         worker::call(command, prompt.as_bytes(), worker::OUTPUT_CAP, deadline)
     };
     let mut response = run(true)?;
@@ -312,7 +331,7 @@ fn codex(
         worker::call(command, prompt.as_bytes(), worker::OUTPUT_CAP, deadline)
     };
     let mut response = run(Some(model))?;
-    if !response.success && model_refused(&format!("{}{}", response.out, response.err)) {
+    if !response.success && model_refused(&codex_error(&response.out)) {
         response = run(None)?;
     }
     if !response.success {
@@ -325,6 +344,21 @@ fn codex(
         }
         Ok(answer) => answer.ok_or(Error::Unavailable),
     }
+}
+
+/// Why a `codex exec --json` run ended. An `error` item is not part of it: one
+/// warns about an unknown model's metadata in runs that then go on.
+fn codex_error(output: &str) -> String {
+    output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|event| match event["type"].as_str() {
+            Some("error") => event["message"].as_str().map(str::to_owned),
+            Some("turn.failed") => event["error"]["message"].as_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The answer in a `codex exec --json` stream, read to the end. `CODEX_OFF`
@@ -407,10 +441,25 @@ fn antigravity(
         Ok::<_, Error>((response, answer))
     };
     let (mut response, mut answer) = run(Some(model))?;
-    if answer.is_none() && model_refused(&format!("{}{}", response.out, response.err)) {
+    if answer.is_none() && model_refused(&antigravity_error(&response)) {
         (response, answer) = run(None)?;
     }
     answer.filter(|_| response.success).ok_or(Error::Unavailable)
+}
+
+/// Why an `agy` run failed. A run that ended without a `result` event, as one
+/// refused over its arguments may, only says so on standard error.
+fn antigravity_error(response: &worker::Response) -> String {
+    response
+        .out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "result")
+        .last()
+        .map_or_else(
+            || response.err.clone(),
+            |event| event["result"]["error"].as_str().unwrap_or("").to_owned(),
+        )
 }
 
 /// The conversation `agy` opened, and its answer when the run succeeded.
@@ -500,6 +549,49 @@ mod tests {
         ] {
             assert!(!model_refused(text), "{text}");
         }
+    }
+
+    /// Lines captured from codex-cli 0.174.0 and agy 1.5.30.
+    #[test]
+    fn a_refused_model_is_read_from_the_error_and_never_from_the_prompt() {
+        const PROMPT: &str = "T: Bash: make [#1]\nE: model config not found, unknown option";
+        let warning = json!({"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `gpt-0-nope` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}});
+        let codex = |message: &str| {
+            [
+                json!({"type":"thread.started","thread_id":"t"}),
+                warning.clone(),
+                json!({"type":"turn.started"}),
+                json!({"type":"error","message":message}),
+                json!({"type":"turn.failed","error":{"message":message}}),
+            ]
+            .map(|event| event.to_string())
+            .join("\n")
+        };
+        assert!(model_refused(&codex_error(&codex(
+            "The 'gpt-0-nope' model is not supported when using Codex with a ChatGPT account."
+        ))));
+        assert!(!model_refused(&codex_error(&codex(
+            "exceeded retry limit, last status: 429 Too Many Requests"
+        ))));
+        let agy = |error: &str| worker::Response {
+            success: false,
+            out: format!(
+                "{}\n{}\n",
+                json!({"event":"user","message":{"content":PROMPT}}),
+                json!({"event":"result","result":{"status":"ERROR","response":"","error":error}})
+            ),
+            err: PROMPT.into(),
+        };
+        assert!(model_refused(&antigravity_error(&agy(
+            "invalid model selection (--model \"gemini-0-nope\" --effort \"\"): model gemini-0-nope is not recognized as a known model or custom model in settings"
+        ))));
+        assert!(!model_refused(&antigravity_error(&agy("RESOURCE_EXHAUSTED: quota"))));
+        let early = worker::Response {
+            success: false,
+            out: String::new(),
+            err: "unknown --model: gemini-4-hydrogen-low".into(),
+        };
+        assert!(model_refused(&antigravity_error(&early)));
     }
 
     #[test]

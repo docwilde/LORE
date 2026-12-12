@@ -49,9 +49,8 @@ elif me == 'agy':
     assert 'tools: []\n' in Path('.agents/agents/lore-reviewer.md').read_text()
     assert 'deny' in Path('.agents/hooks.json').read_text()
 else:
-    assert args == (['--bare'] if bare else []) + ['-p', '--no-session-persistence', '--model', 'owned-model', '--allowedTools', '']
-if me != 'provider':
-    assert Path.cwd() != Path(os.environ['OWNED_CWD'])
+    assert args == (['--bare'] if bare else []) + ['-p', '--no-session-persistence', '--model', 'owned-model', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
+assert Path.cwd().parent.name == '.reviewer', Path.cwd()
 with (root / 'reviewers').open('a') as output:
     output.write(me + '\n')
 CONVERSATION = '0f6f0f0e-1f5b-4f0f-8d5e-1d2c3b4a5968'
@@ -99,10 +98,11 @@ if me == 'codex':
     # `codex exec` repeats the whole prompt on standard error.
     sys.stderr.write('user\n' + prompt + '\n')
 if mode == 'retired_model' and '--model' in args:
-    sys.stderr.write("The 'owned-model' model is not supported")
+    print(json.dumps({'type':'turn.failed','error':{'message':"The 'owned-model' model is not supported"}}))
     sys.exit(1)
 if mode == 'usage_limit':
-    sys.stderr.write("You've hit your usage limit")
+    # The prompt on standard error mentions a model that was not found.
+    print(json.dumps({'type':'turn.failed','error':{'message':"You've hit your usage limit"}}))
     sys.exit(1)
 (root / 'prompt').write_text(prompt)
 role = 'dreamer' if prompt.startswith('You are the dreamer') else 'deriver'
@@ -587,7 +587,6 @@ fn run_lore(
         .env("LORE_ANTIGRAVITY_MODEL", "owned-model")
         .env("LORE_DEFER_DREAM", "1")
         .env("OWNED_FIXTURE", &fixture.home)
-        .env("OWNED_CWD", &fixture.cwd)
         .env("OWNED_MODE", mode)
         .envs(env.iter().copied())
         .current_dir(&fixture.cwd)
@@ -942,8 +941,11 @@ fn automatic_native_dream_merges_verified_pair_and_stages_promotions_for_review(
                     "--no-session-persistence",
                     "--model",
                     "owned-model",
-                    "--allowedTools",
-                    ""
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    r#"{"mcpServers":{}}"#
                 ])
             );
         }
