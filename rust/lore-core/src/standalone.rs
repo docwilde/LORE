@@ -957,6 +957,7 @@ fn configuration(cfg: &Config, sub: &str, req: &Value, p: &[String]) -> Result<V
         runtime["stream_index"] = json!(settings
             .get("LORE_STREAM_INDEX")
             .is_ok_and(|v| !matches!(v.as_str(), "" | "0")));
+        runtime["short_answers"] = json!(crate::context::short_answers(cfg));
         runtime["review_secs"] = json!(settings
             .get("LORE_REVIEW_SECS")
             .ok()

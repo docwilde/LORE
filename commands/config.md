@@ -1,5 +1,5 @@
 ---
-description: View and toggle LORE stages (inject, index, review, beliefs, skills, streaming)
+description: View and toggle LORE stages (inject, index, review, beliefs, skills, streaming) and short answers
 allowed-tools: Bash, AskUserQuestion
 ---
 
@@ -12,6 +12,7 @@ Apply the diff between the user's selection and the current states, and only the
 - Stage newly OFF (kill-switch stages): `"${CLAUDE_PLUGIN_ROOT}/bin/lore" config set LORE_DISABLE_<STAGE> 1`
 - Stage newly ON (kill-switch stages): `"${CLAUDE_PLUGIN_ROOT}/bin/lore" config unset LORE_DISABLE_<STAGE>`
 - Streaming is the one opt-IN stage, inverted: ON = `config set LORE_STREAM_INDEX 1`, OFF = `config unset LORE_STREAM_INDEX`.
+- Short answers are no stage. `short_answers` in the output is `null` (off), `1` or `caveman`. Change it only when the user asks: `config set LORE_SHORT_ANSWERS 1` (short sentences) or `caveman` (fragments), OFF = `config unset LORE_SHORT_ANSWERS`.
 
 Stages already in the requested state get no command. Re-run `lore config` afterwards and show the resulting table as confirmation.
 

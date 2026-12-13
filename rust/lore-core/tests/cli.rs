@@ -132,6 +132,35 @@ fn antigravity_start_injects_only_the_declared_workspace() {
 }
 
 #[test]
+fn every_engine_gets_the_answer_style_only_when_switched_on() {
+    let fixture = Fixture::new();
+    let input = json!({"cwd":fixture.cwd,"workspacePaths":[fixture.cwd]}).to_string();
+    let start = |engine: &str, env: &[(&str, &str)]| {
+        let args = ["hook", "--engine", engine, "--event", "session-start"];
+        let (ok, out, error) = fixture.invoke_with_input(&args, env, Some(&input));
+        assert!(ok && error.is_empty(), "{error}");
+        out
+    };
+    for engine in ["claude", "codex", "antigravity"] {
+        for off in [&[][..], &[("LORE_SHORT_ANSWERS", "0")][..], &[("LORE_SHORT_ANSWERS", "")][..]] {
+            let out = start(engine, off);
+            assert!(out.contains("LORE MEMORY") && !out.contains("Answer style"), "{engine}: {out}");
+        }
+        let short = start(engine, &[("LORE_SHORT_ANSWERS", "1")]);
+        assert!(short.contains("LORE_SHORT_ANSWERS=1") && short.contains("Short, whole sentences"), "{engine}: {short}");
+        let caveman = start(engine, &[("LORE_SHORT_ANSWERS", "caveman")]);
+        assert!(caveman.contains("Fragments, not sentences") && !caveman.contains("whole sentences"), "{engine}: {caveman}");
+        for text in [short, caveman] {
+            assert!(text.contains("- Keep every fact") && text.contains("Write as usual wherever else: code"), "{text}");
+        }
+    }
+    let (ok, out, _) = fixture.invoke_env(&["config", "show"], &[("LORE_SHORT_ANSWERS", "caveman")]);
+    assert!(ok && out.contains("\"short_answers\": \"caveman\""), "{out}");
+    let (_, out, _) = fixture.invoke_env(&["snapshot"], &[("LORE_SCOPE", "user"), ("LORE_SHORT_ANSWERS", "1")]);
+    assert!(out.contains("User memory") && !out.contains("Answer style"), "{out}");
+}
+
+#[test]
 fn antigravity_stop_indexes_owned_chat_steps_and_is_safe_to_repeat() {
     let fixture = Fixture::new();
     let sid = "5b200830-3bc3-4e5b-aa56-4e0649feaddb";
