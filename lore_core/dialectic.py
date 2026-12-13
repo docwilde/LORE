@@ -128,11 +128,21 @@ def cmd_ask(args) -> int:
     for e in read_entries(memory_path("machine", host)):
         print(f"- (machine: {host}) {e}")
     print("\n## Session hits")
-    hits = conn.execute(
+    # As the native carrier does (standalone_ops.rs ask): 24 messages, a line
+    # repeated in many sessions once, read from a pool of 200 rows.
+    hits, seen = [], set()
+    for h in conn.execute(
         "SELECT m.session_id, m.project, m.ts, m.role, snippet(msg, 4, '[', ']', '…', 16),"
-        " bm25(msg) FROM msg m WHERE msg MATCH ? ORDER BY bm25(msg) LIMIT 12",
+        " bm25(msg) FROM msg m WHERE msg MATCH ? ORDER BY bm25(msg) LIMIT 200",
         (expr,),
-    ).fetchall()
+    ):
+        key = " ".join(h[4].replace("[", "").replace("]", "").lower().split())
+        if key in seen:
+            continue
+        seen.add(key)
+        hits.append(h)
+        if len(hits) == 24:
+            break
     if hits:
         print_hits(conn, hits, 3)
     else:
