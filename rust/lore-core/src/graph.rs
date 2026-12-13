@@ -106,6 +106,10 @@ pub(crate) fn edge_insert_in_transaction(
     } else {
         false
     };
+    if rel == "contradicts" && (created || asserted) {
+        // The dreamer may have kept both before anyone objected.
+        conn.execute("DELETE FROM dream_reviewed WHERE a=? AND b=?", [src, dst])?;
+    }
     if created || asserted {
         let pk = beliefs::key(conn, &by_id[&src].0)?;
         store::append_op(

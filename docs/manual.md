@@ -279,7 +279,7 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_DIGEST_LAST_N` | 500 | newest messages considered for the digest |
 | `LORE_DIGEST_TOTAL_CAP` | 250000 | chars kept for the whole digest |
 | `LORE_MEMORY_PROPOSAL_CAP` | 3 | memory proposals one review may stage — the ceiling the prompt states *and* staging enforces |
-| `LORE_DUP_CONTAINMENT` | 0.60 | drop a proposal whose tokens an existing entry in the same scope already carries by this fraction (a `replace` that matches a live entry is exempt) |
+| `LORE_DUP_CONTAINMENT` | 0.60 | share of a claim's words another belief must hold for the dreamer to compare the two, and for an inferred `user-model` claim to be dropped in favor of a stated `user` one |
 | `LORE_CLAUDE_BIN` | `which claude` | `claude` binary for the worker |
 | `LORE_CODEX_BIN` | `which codex` | `codex` binary for the worker |
 | `LORE_ANTIGRAVITY_BIN` | `which agy` | `agy` binary for the worker |

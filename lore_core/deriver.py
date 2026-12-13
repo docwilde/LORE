@@ -358,6 +358,8 @@ When the evidence for a conclusion is a tool call -- a command and what it retur
 
 Before writing a conclusion, check it against "Existing beliefs that may already state your conclusion" below (when present). If one of those already says what you were about to conclude, do NOT restate it as a new conclusion -- instead cite its id in "evidence_for" and this session becomes another confirmation of that belief, not a fourth copy of it. Independent convergent derivations of the SAME fact across sessions are honestly counted as repeated evidence for ONE belief, never as separate beliefs each with evidence one -- four sessions re-deriving one lesson is one well-evidenced belief, not four unconfirmed ones.
 
+A changed fact is not a confirmation. When the session shows that an existing belief no longer holds, never cite it in "evidence_for". Write the new state as its own conclusion, with the new value, and relate it to the old id with "contradicts".
+
 Three ways a conclusion goes stale, each seen in practice:
 
 1. A durable claim with an expiring tail welded on. "ids are minted only by the writer, never \

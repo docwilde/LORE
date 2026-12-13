@@ -152,6 +152,16 @@ fn confidence(req: &Value) -> Result<f64> {
         .map(|n| n.clamp(0., 1.))
         .ok_or(Error::InvalidRequest)
 }
+/// When the evidence was said. A review or a sync can come much later.
+fn observed(conn: &Connection, req: &Value) -> Result<String> {
+    let now = crate::utcnow();
+    let said: Option<String> = conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',?)",
+        [optional(req, "observed", 64)?],
+        |row| row.get(0),
+    )?;
+    Ok(said.map_or(now.clone(), |said| said.min(now)))
+}
 fn evidence_fields(
     req: &Value,
 ) -> Result<(
@@ -409,12 +419,13 @@ pub(crate) fn reinforce_in_transaction(
     })?;
     let confidence = old.max(confidence);
     let now = crate::utcnow();
+    let said = observed(conn, req)?;
     let (sid, project, note, engine) = evidence_fields(req)?;
     conn.execute(
         "UPDATE beliefs SET confidence=?,updated=? WHERE id=?",
         params![confidence, now, bid],
     )?;
-    conn.execute("INSERT INTO belief_evidence(belief_id,session_id,project,note,created,source_engine) VALUES(?,?,?,?,?,?)",params![bid,sid,project,note,now,engine])?;
+    conn.execute("INSERT INTO belief_evidence(belief_id,session_id,project,note,created,source_engine) VALUES(?,?,?,?,?,?)",params![bid,sid,project,note,said,engine])?;
     let pk = key(conn, &subject)?;
     store::append_op(
         cfg,
@@ -422,7 +433,7 @@ pub(crate) fn reinforce_in_transaction(
         "belief",
         "reinforce",
         pk.as_deref(),
-        &json!({"uid":uid,"confidence":confidence,"evidence":{"session_id":sid,"project_key":pk,"note":note,"source_engine":engine}}),
+        &json!({"uid":uid,"confidence":confidence,"evidence":{"session_id":sid,"project_key":pk,"note":note,"source_engine":engine,"created":said}}),
     )
 }
 pub(crate) fn insert_in_transaction(
@@ -461,6 +472,7 @@ pub(crate) fn insert_in_transaction(
     }
     let uid = optional(req, "uid", 128)?.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let now = crate::utcnow();
+    let said = observed(conn, req)?;
     let via = optional(req, "via", 32)?.unwrap_or_else(|| "direct".into());
     let writer = optional(req, "writer", 32)?;
     let (sid, project, note, engine) = evidence_fields(req)?;
@@ -470,7 +482,7 @@ pub(crate) fn insert_in_transaction(
         "INSERT INTO belief_fts(belief_id,claim) VALUES(?,?)",
         params![bid, claim],
     )?;
-    conn.execute("INSERT INTO belief_evidence(belief_id,session_id,project,note,created,source_engine) VALUES(?,?,?,?,?,?)",params![bid,sid,project,note,now,engine])?;
+    conn.execute("INSERT INTO belief_evidence(belief_id,session_id,project,note,created,source_engine) VALUES(?,?,?,?,?,?)",params![bid,sid,project,note,said,engine])?;
     let pk = key(conn, subject)?;
     store::append_op(
         cfg,
@@ -478,7 +490,7 @@ pub(crate) fn insert_in_transaction(
         "belief",
         "insert",
         pk.as_deref(),
-        &json!({"uid":uid,"subject":subject,"claim":claim,"confidence":confidence,"via":via,"writer":writer,"created":now,"source_engine":engine,"evidence":{"session_id":sid,"project_key":pk,"note":note,"source_engine":engine}}),
+        &json!({"uid":uid,"subject":subject,"claim":claim,"confidence":confidence,"via":via,"writer":writer,"created":now,"source_engine":engine,"evidence":{"session_id":sid,"project_key":pk,"note":note,"source_engine":engine,"created":said}}),
     )?;
     Ok((bid, true))
 }

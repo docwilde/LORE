@@ -437,7 +437,8 @@ fn belief(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let project = local_slug(conn, optional(&e, "project_key", 2048)?.as_deref())?;
-            let req = json!({"uid":uid,"subject":subject,"claim":text(p,"claim",65536)?,"confidence":confidence(p.get("confidence").unwrap_or(&json!(0.)))?,"session_id":optional(&e,"session_id",128)?,"project":project,"note":optional(&e,"note",4096)?});
+            let said = optional(&e, "created", 128)?.or(optional(p, "created", 128)?);
+            let req = json!({"observed":said,"uid":uid,"subject":subject,"claim":text(p,"claim",65536)?,"confidence":confidence(p.get("confidence").unwrap_or(&json!(0.)))?,"session_id":optional(&e,"session_id",128)?,"project":project,"note":optional(&e,"note",4096)?});
             let (id, created) = beliefs::insert_in_transaction(&cfg, conn, &req, &authority)?;
             if !created {
                 conn.execute(
@@ -462,7 +463,13 @@ fn belief(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
                 agent: "sync-replay".into(),
                 engine: fallback(&e, "source_engine", "unknown", 32)?,
             };
-            let req = json!({"session_id":optional(&e,"session_id",128)?,"project":local_slug(conn,optional(&e,"project_key",2048)?.as_deref())?,"note":optional(&e,"note",4096)?});
+            // LORE before 0.62.42 sends no date. The belief's own one is not
+            // too new, unlike the time of this pull.
+            let said = match optional(&e, "created", 128)? {
+                Some(said) => Some(said),
+                None => conn.query_row("SELECT created FROM beliefs WHERE id=?", [id], |r| r.get(0))?,
+            };
+            let req = json!({"observed":said,"session_id":optional(&e,"session_id",128)?,"project":local_slug(conn,optional(&e,"project_key",2048)?.as_deref())?,"note":optional(&e,"note",4096)?});
             beliefs::reinforce_in_transaction(
                 &cfg,
                 conn,
@@ -2568,6 +2575,24 @@ mod tests {
         for original in &ops {
             assert!(bundle["ops"].as_array().unwrap().iter().any(|row| row["op_id"] == original["op_id"] && row["mac"] == original["mac"]));
         }
+    }
+
+    #[test]
+    fn evidence_keeps_its_date_on_every_machine() {
+        let (_temp, cfg) = fixture();
+        let insert = |id: &str, seq: i64, evidence: Value| op(&cfg, id, seq, "belief", "insert", None,
+            json!({"uid":id,"subject":"user","claim":format!("claim {id}"),"confidence":0.8,"created":"2026-03-01T00:00:00Z","evidence":evidence}));
+        let ops = [
+            insert("dated", 1, json!({"session_id":"s1","created":"2026-02-01T00:00:00Z"})),
+            insert("older-lore", 2, json!({"session_id":"s1"})),
+            op(&cfg, "again", 3, "belief", "reinforce", None, json!({"uid":"dated","confidence":0.8,"evidence":{"session_id":"s2","created":"2026-04-01T00:00:00Z"}})),
+            op(&cfg, "again-older-lore", 4, "belief", "reinforce", None, json!({"uid":"older-lore","confidence":0.8,"evidence":{"session_id":"s2"}})),
+        ];
+        assert_eq!(apply_ops(&cfg, &ops).unwrap()["deferred"], 0);
+        let conn = store::connect(&cfg).unwrap();
+        let dates = |uid: &str| conn.query_row("SELECT min(e.created)||' '||max(e.created) FROM belief_evidence e JOIN beliefs b ON b.id=e.belief_id WHERE b.uid=?", [uid], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(dates("dated"), "2026-02-01T00:00:00Z 2026-04-01T00:00:00Z");
+        assert_eq!(dates("older-lore"), "2026-03-01T00:00:00Z 2026-03-01T00:00:00Z");
     }
 
     #[test]
