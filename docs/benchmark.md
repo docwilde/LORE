@@ -30,6 +30,7 @@ Each model answered every question three times, with the same answer prompt:
 |---|---|
 | No memory | none |
 | LORE 0.62.44 | hits from LORE session search: messages, commands and short tool outputs |
+| LORE 0.62.45 | the same from 0.62.45: up to 24 messages and 12 calls, a repeated line once; Opus, Sonnet and Haiku 5.5 so far |
 | Full history | every earlier session of the workload |
 
 LORE indexed the same transcripts with `lore index`, and its hits were
@@ -76,6 +77,11 @@ Per model, LORE against the full history:
   with LORE. On long histories six of eight stated more.
 - **All 300 questions.** LORE scores 83.0–90.0% and the full history
   85.7–95.7%. With no memory every model scores 27%.
+- **LORE 0.62.45**, Opus, Sonnet and Haiku 5.5. On long histories its accuracy
+  is 88.0–90.0%, against 82.7–84.7% with 0.62.44 and 90.7–95.3% with the full
+  history. On short histories it is within a point of 0.62.44. It adds 552
+  tokens per question on short histories and 831 on long ones. These questions
+  played no part in its design.
 
 Each comparison rests on 150 questions per history length. A difference of a
 few points between two bars is within the noise of that sample.
