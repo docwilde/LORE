@@ -2,8 +2,9 @@
 
 This page describes how the charts in the [README](../README.md#benchmark) were
 measured, and what they do not show. The numbers are in
-[`benchmark/2026-12-models.json`](benchmark/2026-12-models.json); the run on
-long histories is described [at the end](#long-histories).
+[`benchmark/2026-12-models.json`](benchmark/2026-12-models.json). The
+comparison with Mem0 and Mem0g is [below](#mem0-and-mem0g); the run on long
+histories is described [at the end](#long-histories).
 
 ## Questions
 
@@ -31,6 +32,7 @@ Each model answered every question three times, with the same answer prompt:
 | No memory | none |
 | LORE 0.62.44 | hits from LORE session search: messages, commands and short tool outputs |
 | LORE 0.62.45 | the same from 0.62.45: up to 24 messages and 12 calls, a repeated line once; Opus, Sonnet and Haiku 5.5 so far |
+| Mem0, Mem0g | Mem0 1.0.11's memories closest to the question; Opus, Sonnet and Haiku 5.5, see [Mem0 and Mem0g](#mem0-and-mem0g) |
 | Full history | every earlier session of the workload |
 
 LORE indexed the same transcripts with `lore index`, and its hits were
@@ -98,14 +100,115 @@ few points between two bars is within the noise of that sample.
   LORE 0.62.45.
 - Answers use low reasoning effort. Higher effort was not measured.
 
+## Mem0 and Mem0g
+
+Opus, Sonnet and Haiku 5.5 also answered the 300 questions from
+[Mem0](https://github.com/mem0ai/mem0) and Mem0g, its graph variant, the
+systems of the Mem0 paper ([arXiv 2504.19413](https://arxiv.org/abs/2504.19413)).
+The protocol was written down before any Mem0 run; the coding prompt below was
+added after. The numbers are in
+[`benchmark/2026-12-mem0.json`](benchmark/2026-12-mem0.json).
+
+### Setup
+
+| | Mem0 | Mem0g |
+|---|---|---|
+| Release | mem0ai 1.0.11 | the same, with its Neo4j graph store (Neo4j 5.26) |
+| Extraction and updates | gpt-4.1-mini, temperature 0 | the same, also for entities and relations |
+| Embeddings | text-embedding-3-small, local Qdrant | the same |
+| Writes | one call per session, in order, with the session's date | the same |
+| Evidence | the 10 memories closest to the question, each with its date | the same, then its 5 top relations |
+
+Evidence was capped at 2,000 tokens, as for LORE; Mem0's averaged 204–433
+memory tokens per question.
+Each system ran twice:
+
+- **As shipped:** Mem0's own extraction prompt, which lists personal facts such
+  as preferences, plans and health.
+- **Coding prompt:** the same prompt with that list replaced by a definition
+  of coding facts, as in LEDGER's second Mem0 configuration. It changes fact
+  extraction only; Mem0g's graph extraction keeps Mem0's prompt. It was added
+  after the shipped prompt was seen to keep remarks about a fact and drop its
+  value.
+
+The answer prompt, models, CLI and effort are those of the other conditions;
+none of the 3,600 answers was invalid. One deviation: Mem0 1.0.11 sends
+relation names containing `.`, `:` or `,` to Neo4j unescaped, and the write
+fails. The adapter replaces those characters with `_`.
+
+### Results
+
+Accuracy, recall, precision and tokens per model are in the
+[README](../README.md#against-mem0-and-mem0g). Paired counts over all 300
+questions: the questions LORE 0.62.45 got right and the other got wrong, then
+the reverse.
+
+| Model | Mem0 | Mem0g | Mem0, coding prompt | Mem0g, coding prompt | Full history |
+|---|---:|---:|---:|---:|---:|
+| Opus 5.5 | 96 / 12 | 90 / 10 | 87 / 15 | 85 / 14 | 14 / 23 |
+| Sonnet 5.5 | 99 / 10 | 96 / 10 | 87 / 11 | 88 / 11 | 12 / 21 |
+| Haiku 5.5 | 97 / 7 | 94 / 7 | 90 / 12 | 94 / 12 | 20 / 19 |
+
+Against every Mem0 configuration p < 10⁻¹² (two-sided sign test); against the
+full history p ≥ 0.16. Between the Mem0 configurations nothing is significant:
+the graph changes at most 7 answers either way (p ≥ 0.29), and the coding
+prompt gains about 4 points on Mem0 (p = 0.08–0.10) and 2–3 on Mem0g
+(p ≥ 0.23).
+
+Right answers by question type, Sonnet 5.5:
+
+| Question | Questions | LORE 0.62.45 | Mem0 | Mem0, coding prompt | Mem0g, coding prompt | Full history |
+|---|---:|---:|---:|---:|---:|---:|
+| Current value | 70 | 61 | 47 | 56 | 58 | 67 |
+| Value after an update | 54 | 50 | 32 | 37 | 37 | 52 |
+| Value before a change | 54 | 45 | 5 | 4 | 4 | 51 |
+| A wrong value nearby | 42 | 38 | 21 | 23 | 21 | 33 |
+| After a deletion | 13 | 13 | 13 | 12 | 12 | 13 |
+| No value: "don't know" | 67 | 67 | 67 | 66 | 65 | 67 |
+
+- **Values before a change.** Mem0's update step rewrites a memory when its
+  fact changes, so the earlier value is gone. LEDGER reports the same.
+- **Other misses** split about evenly between a wrong value and a false
+  "don't know". In the false "don't know" cases the value is not among the 10
+  memories returned, which often hold remarks about the fact without its
+  value.
+- **Questions without a value** score near 100% for every system: 80 of the
+  300 questions reward "don't know", so accuracy has a floor that recall does
+  not.
+
+### Cost
+
+Storing a session costs Mem0 1.55 model calls as shipped and 1.66 with the
+coding prompt, and Mem0g 5.07 and 5.25. At $0.40 and $1.60 per million input
+and output tokens for gpt-4.1-mini and $0.02 for text-embedding-3-small, that
+is $1.23–1.34 per 1,000 sessions for Mem0 and $2.36–2.49 for Mem0g. Mem0g also
+calls the model once per question to find the entities in it. Storing the
+689 sessions in all four configurations and answering the questions cost
+$5.18.
+
+LORE's evidence here is session search over `lore index`, which calls no
+model. LORE's background review, which writes beliefs and memory proposals,
+does call one; it was not part of this run.
+
+### Limits of this comparison
+
+- One release, Mem0 1.0.11, and one extraction model, gpt-4.1-mini. Later
+  releases and stronger models were not measured.
+- Mem0 returned 10 memories; more were not tried. Its evidence stayed far
+  under the 2,000-token cap, so the cap did not bind.
+- The coding prompt was chosen after the shipped results were seen.
+- The data is synthetic, and half the questions test a change of value, where
+  Mem0's in-place updates lose information by design.
+
 ## Long histories
 
 A second run asked whether the full history loses accuracy as it grows to
 200,000 tokens while LORE holds, so that LORE overtakes it. Its hypotheses,
 tests and sample were written down before any answer was produced. Two
-additions came after the tests and are descriptive: a 400,000-token size for
-Sonnet 5.5 and Haiku 5.5, and [LORE 0.62.45](#lore-06245), whose change was
-designed from this run's misses. The numbers are in
+additions came after the tests and are descriptive: a 400,000-token size,
+[LORE 0.62.45](#lore-06245), whose change was designed from this run's
+misses, and three more models: Opus 5.5, DeepSeek V4 Pro and DeepSeek V4.1
+Flash. The numbers are in
 [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
 ### Questions and padding
@@ -133,7 +236,7 @@ designed from this run's misses. The numbers are in
 |---|---|
 | No memory | none |
 | LORE 0.62.44 | matching beliefs and session hits from `lore ask`, at most 2,000 tokens |
-| LORE 0.62.45 | the same, with up to 24 message and 12 call hits and a repeated line once; Sonnet 5.5 and Haiku 5.5 only |
+| LORE 0.62.45 | the same, with up to 24 message and 12 call hits and a repeated line once; not yet GPT-6-Luna |
 | Full history | the whole padded history, oldest first |
 
 LORE indexed and reviewed each padded history once per size, with Haiku 5.5
@@ -142,8 +245,11 @@ evidence. No one approved LORE's memory proposals, so they stayed pending and
 the evidence held no memory entries. The prompt gives the date, the question,
 then the evidence, as in the run above.
 
-Sonnet 5.5 and Haiku 5.5 answered through Claude Code 2.1.346, GPT-6-Luna
-through Codex 0.177.4, at low reasoning effort with no tools. Each model gave
+Opus, Sonnet and Haiku 5.5 answered through Claude Code 2.1.346, GPT-6-Luna
+through Codex 0.177.4, and DeepSeek V4 Pro (DeepSeek-V4-Pro-0813) and V4.1
+Flash (DeepSeek-V4.1-Flash-1017) through the DeepSeek API, all at low
+reasoning effort with no tools. Opus 5.5 has answered up to 200,000 tokens so
+far. Each model gave
 1,263 answers, none invalid and none lost to an infrastructure failure. Each
 answer's reported input was checked against the prompt's size; none fell
 short, so no prompt was cut or compacted. The 400,000-token answers passed the
@@ -219,12 +325,18 @@ Run 3, accuracy points against LORE 0.62.44 on the 96 questions, 95% intervals:
 
 | Model | 10,000 | 100,000 | 200,000 | 400,000 |
 |---|---|---|---|---|
+| Opus 5.5 | +4.3 (−1.5 to 10.1) | +7.1 (1.6 to 12.7) | +7.1 (0.9 to 13.4) | — |
 | Sonnet 5.5 | +2.4 (−4.3 to 9.1) | +7.4 (1.0 to 13.8) | +8.1 (1.1 to 15.1) | +10.2 (4.4 to 16.1) |
 | Haiku 5.5 | +6.2 (0.0 to 12.3) | +9.3 (2.8 to 15.8) | +8.1 (0.3 to 15.9) | +11.4 (3.6 to 19.2) |
+| DeepSeek V4 Pro | +3.1 (−2.3 to 8.5) | +7.1 (1.6 to 12.7) | +8.1 (1.8 to 14.4) | +9.3 (3.5 to 15.1) |
+| DeepSeek V4.1 Flash | +5.2 (0.0 to 10.5) | +7.1 (1.6 to 12.7) | +6.0 (−1.6 to 13.5) | +9.0 (2.3 to 15.8) |
 
 Against the full history at 400,000 tokens, LORE 0.62.45 is 2.4 points behind
-for Sonnet 5.5 (−8.4 to 3.7) and 40.0 points ahead for Haiku 5.5 (27.4 to
-52.6), with 1,220 tokens of evidence against 398,606.
+for Sonnet 5.5 (−8.4 to 3.7), 40.0 points ahead for Haiku 5.5 (27.4 to 52.6),
+and 0.7 and 4.3 points ahead for DeepSeek V4 Pro (−7.1 to 8.5) and V4.1 Flash
+(−4.4 to 13.0), with 1,220 tokens of evidence against 398,606. Opus 5.5 trails
+the full history by 9.3 points at 100,000 tokens (−15.1 to −3.5) and 7.9 at
+200,000 (−15.0 to −0.7).
 
 Confirmation: Sonnet 5.5 on the 1,187 questions of run 2's confirmation
 workloads, histories up to 15,000 tokens, paired with its 0.62.44 answers. The
@@ -265,10 +377,13 @@ Tried and not shipped:
   for Haiku 5.5 and GPT-6-Luna: no accuracy changed by more than 2.1 points,
   and no related belief held a missing value.
 - Sizes are o200k tokens. Claude models read about 1.5 times as many: Sonnet
-  5.5's 200,000-token prompts are about 305,000 of its own tokens.
-- Three models. GPT-6.2-Sol answers up to 100,000 tokens and is still running.
-  Gemini 4 Neon and Hydrogen answer up to 30,000 tokens, because Antigravity
-  cuts messages above about 190 KB without an error.
+  5.5's 200,000-token prompts are about 305,000 of its own tokens. DeepSeek
+  reads about 1.06 times as many.
+- The tests above pool Sonnet 5.5, Haiku 5.5 and GPT-6-Luna, as fixed before
+  the run; the models added later are descriptive. GPT-6.2-Sol answers up to
+  100,000 tokens and is still running. Gemini 4 Neon and Hydrogen answer at
+  10,000 tokens only, because Antigravity cuts messages above about 190 KB
+  without an error.
 - With 96 questions, a single model's difference under about 12 points is
   within noise.
 - The data is synthetic; answers use low reasoning effort; LORE reviewed each
