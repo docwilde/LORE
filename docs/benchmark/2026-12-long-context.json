@@ -59,19 +59,19 @@
    },
    "diffs": {
     "lore_minus_full_R1": {
-     "mean": -9.7,
-     "lo": -18.9,
-     "hi": -0.6
+     "mean": -8.3,
+     "lo": -16.3,
+     "hi": -0.4
     },
     "lore_minus_full_R3": {
-     "mean": -14.6,
-     "lo": -23.1,
-     "hi": -6.1
+     "mean": -14.3,
+     "lo": -22.6,
+     "hi": -6.0
     },
     "lore_minus_full_R4": {
-     "mean": -13.7,
-     "lo": -22.0,
-     "hi": -5.3
+     "mean": -13.1,
+     "lo": -21.2,
+     "hi": -5.0
     },
     "full_R4_minus_R1": {
      "mean": 1.0,
@@ -79,14 +79,14 @@
      "hi": 2.9
     },
     "lore_R4_minus_R1": {
-     "mean": -3.0,
-     "lo": -7.5,
-     "hi": 1.6
+     "mean": -3.8,
+     "lo": -8.9,
+     "hi": 1.3
     },
     "gap_R4_minus_R1": {
-     "mean": -3.9,
-     "lo": -9.6,
-     "hi": 1.7
+     "mean": -4.8,
+     "lo": -10.8,
+     "hi": 1.3
     }
    }
   },
@@ -130,34 +130,34 @@
    },
    "diffs": {
     "lore_minus_full_R1": {
-     "mean": -7.8,
-     "lo": -15.7,
-     "hi": 0.0
+     "mean": -6.7,
+     "lo": -14.6,
+     "hi": 1.2
     },
     "lore_minus_full_R3": {
-     "mean": -3.9,
-     "lo": -12.2,
-     "hi": 4.5
+     "mean": -3.3,
+     "lo": -13.1,
+     "hi": 6.4
     },
     "lore_minus_full_R4": {
-     "mean": 10.8,
-     "lo": 1.1,
-     "hi": 20.5
+     "mean": 10.5,
+     "lo": -3.6,
+     "hi": 24.5
     },
     "full_R4_minus_R1": {
-     "mean": -22.6,
-     "lo": -29.3,
-     "hi": -15.8
+     "mean": -23.1,
+     "lo": -31.6,
+     "hi": -14.6
     },
     "lore_R4_minus_R1": {
-     "mean": -3.9,
-     "lo": -11.3,
-     "hi": 3.4
+     "mean": -6.0,
+     "lo": -13.5,
+     "hi": 1.6
     },
     "gap_R4_minus_R1": {
-     "mean": 18.6,
-     "lo": 8.3,
-     "hi": 28.9
+     "mean": 17.1,
+     "lo": 5.2,
+     "hi": 29.1
     }
    }
   },
@@ -201,34 +201,34 @@
    },
    "diffs": {
     "lore_minus_full_R1": {
-     "mean": 0.8,
-     "lo": -8.8,
-     "hi": 10.5
+     "mean": 1.7,
+     "lo": -7.8,
+     "hi": 11.1
     },
     "lore_minus_full_R3": {
-     "mean": -2.7,
-     "lo": -14.2,
-     "hi": 8.8
+     "mean": -5.2,
+     "lo": -14.1,
+     "hi": 3.6
     },
     "lore_minus_full_R4": {
-     "mean": 10.5,
-     "lo": -4.3,
-     "hi": 25.2
+     "mean": 6.7,
+     "lo": -6.6,
+     "hi": 20.0
     },
     "full_R4_minus_R1": {
-     "mean": -9.9,
-     "lo": -23.2,
-     "hi": 3.5
+     "mean": -8.8,
+     "lo": -19.0,
+     "hi": 1.4
     },
     "lore_R4_minus_R1": {
-     "mean": -0.2,
-     "lo": -9.7,
-     "hi": 9.3
+     "mean": -3.8,
+     "lo": -12.6,
+     "hi": 5.0
     },
     "gap_R4_minus_R1": {
-     "mean": 9.6,
-     "lo": -8.2,
-     "hi": 27.4
+     "mean": 5.0,
+     "lo": -11.6,
+     "hi": 21.6
     }
    }
   }
@@ -241,60 +241,60 @@
   ],
   "primary": {
    "H1": {
-    "mean": -10.5,
-    "lo": -15.2,
-    "hi": -5.8,
-    "p": 0.00014,
+    "mean": -10.3,
+    "lo": -14.5,
+    "hi": -6.1,
+    "p": 4.8e-05,
     "interval": "95%",
-    "p_holm": 0.00043,
+    "p_holm": 0.00014,
     "holds": true
    },
    "H2": {
-    "mean": -2.4,
-    "lo": -7.5,
-    "hi": 2.8,
-    "p": 0.038,
+    "mean": -4.5,
+    "lo": -9.9,
+    "hi": 0.8,
+    "p": 0.14,
     "interval": "90%",
-    "p_holm": 0.075,
+    "p_holm": 0.28,
     "holds": false
    },
    "H3": {
-    "mean": 8.1,
-    "lo": -0.8,
-    "hi": 17.0,
-    "p": 0.072,
+    "mean": 5.8,
+    "lo": -3.6,
+    "hi": 15.2,
+    "p": 0.21,
     "interval": "95%",
-    "p_holm": 0.075,
+    "p_holm": 0.28,
     "holds": false
    }
   },
   "without_runtime_and_test_command": {
    "questions": 67,
    "H1": {
-    "mean": -9.1,
-    "lo": -15.0,
-    "hi": -3.2,
-    "p": 0.0045,
+    "mean": -8.0,
+    "lo": -13.2,
+    "hi": -2.9,
+    "p": 0.004,
     "interval": "95%",
-    "p_holm": 0.013,
+    "p_holm": 0.012,
     "holds": true
    },
    "H2": {
-    "mean": -2.0,
-    "lo": -8.6,
-    "hi": 4.6,
-    "p": 0.066,
+    "mean": -4.0,
+    "lo": -10.1,
+    "hi": 2.1,
+    "p": 0.14,
     "interval": "90%",
-    "p_holm": 0.13,
+    "p_holm": 0.27,
     "holds": false
    },
    "H3": {
-    "mean": 7.1,
-    "lo": -3.9,
-    "hi": 18.1,
-    "p": 0.19,
+    "mean": 4.0,
+    "lo": -6.8,
+    "hi": 14.8,
+    "p": 0.45,
     "interval": "95%",
-    "p_holm": 0.19,
+    "p_holm": 0.45,
     "holds": false
    }
   },
@@ -303,23 +303,23 @@
     "mean": -10.1,
     "lo": -14.6,
     "hi": -5.6,
-    "p": 0.0002,
+    "p": 0.0,
     "interval": "95%",
-    "p_holm": 0.0006,
+    "p_holm": 0.0,
     "holds": true
    },
    "H2": {
     "mean": -4.9,
     "lo": -9.4,
     "hi": -0.3,
-    "p": 0.12,
+    "p": 0.11,
     "interval": "90%",
     "p_holm": 0.23,
     "holds": false
    },
    "H3": {
     "mean": 5.2,
-    "lo": -1.7,
+    "lo": -2.1,
     "hi": 12.5,
     "p": 0.15,
     "interval": "95%",
@@ -327,5 +327,6 @@
     "holds": false
    }
   }
- }
+ },
+ "corrected": "2026-12-13: intervals and tests recomputed after 32 of the 96 questions had been grouped under the wrong user history; accuracies unchanged"
 }

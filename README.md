@@ -141,8 +141,9 @@ on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7% with LORE.
 Three models answered the same 96 questions with each history padded to
 10,000, 100,000 and 200,000 tokens. The padding is neutral filler: Python
 standard-library files, command output and edits that state no fact. Facts,
-changes and questions stay the same at every size. LORE built its memory from
-each padded history; the full-history condition pasted all of it.
+changes and questions stay the same at every size. LORE indexed and reviewed
+each padded history and answered with the beliefs and session hits of
+`lore ask`; the full-history condition pasted all of it.
 [Method, tests and limits](docs/benchmark.md#long-histories)
 
 <picture>
@@ -154,14 +155,16 @@ each padded history; the full-history condition pasted all of it.
   200,000 tokens, Haiku 5.5 fell from 91.7% to 68.8% and GPT-6-Luna from 80.2%
   to 71.9%. Sonnet 5.5 stayed at 96–97%.
 - **LORE loses 4–6 points**, within noise for each model. Its evidence grows
-  from about 490 to 640 tokens while the history grows to 199,000.
-- **On Haiku 5.5, LORE overtakes the full history:** 79.2% against 68.8% at
-  200,000 tokens. GPT-6-Luna leans the same way, within noise. Sonnet 5.5 with
-  the full history stays 8–15 points ahead at every size.
+  from about 490 to 640 tokens while the history grows to 199,000. For Sonnet
+  5.5, every question lost had its value-carrying session hit pushed out by
+  filler.
+- **At 200,000 tokens LORE is ahead on the small models,** within noise: Haiku
+  5.5 79.2% against 68.8%, GPT-6-Luna 78.1% against 71.9%. Sonnet 5.5 with the
+  full history stays 8–15 points ahead at every size.
 - **Tests fixed before the run.** Pooled over the three models, the full
-  history's fall holds (−10.5 points, 95% interval −15.2 to −5.8). That LORE
+  history's fall holds (−10.3 points, 95% interval −14.5 to −6.1). That LORE
   stays within 8 points, and that its gap to the full history closes, are not
-  confirmed after correction for three tests.
+  confirmed.
 
 <details>
 <summary>Numbers behind the chart (accuracy, %)</summary>
