@@ -7,6 +7,8 @@ For each candidate pair below decide:
 - "supersede_a" / "supersede_b": they conflict — the NAMED one is wrong or outdated and the other stands (optionally with an updated claim).
 - "keep_both": genuinely distinct facts; leave them alone.
 
+The dates say when a claim was first and last seen in a session. Two claims that give different values for the same thing usually mean that the value changed: supersede the one last seen earlier. With equal dates, decide from what the claims say, or keep both. Repeated older evidence does not outweigh a later correction.
+
 Also: from the full active-belief list, propose at most 2 promotions — beliefs with strong repeated evidence (3+) and lasting relevance that deserve a slot in the hard-capped core memory. Promotion text <= 200 chars, dense, declarative.
 
 A promotion names the REPOSITORY, never a worktree, a branch or an issue key: a belief about a linked checkout (`.claude-worktrees/fix-63`) describes a directory that disappears when the branch merges -- promote the durable fact with the checkout's name removed, or not at all. Two beliefs differing only in which worktree derived them are one belief, and the merged claim names neither.

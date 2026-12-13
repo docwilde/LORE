@@ -450,9 +450,9 @@ fn belief_plan(conn: &Connection, log: &[Value], plan: &mut Vec<Descriptor>) -> 
             continue;
         };
         if !coverage.contains(&("insert".into(), uid.into(), String::new())) {
-            let evidence=conn.query_row("SELECT session_id,project,note,source_engine FROM belief_evidence WHERE belief_id=? ORDER BY created LIMIT 1",[bid],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?))).optional()?;
-            let ev = if let Some((sid, project, note, engine)) = evidence {
-                json!({"session_id":sid,"project_key":project.map(|p|store::project_key_for_slug(conn,&p)).transpose()?,"note":note,"source_engine":engine.unwrap_or_else(||"unknown".into())})
+            let evidence=conn.query_row("SELECT session_id,project,note,source_engine,created FROM belief_evidence WHERE belief_id=? ORDER BY created DESC LIMIT 1",[bid],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?))).optional()?;
+            let ev = if let Some((sid, project, note, engine, said)) = evidence {
+                json!({"session_id":sid,"project_key":project.map(|p|store::project_key_for_slug(conn,&p)).transpose()?,"note":note,"source_engine":engine.unwrap_or_else(||"unknown".into()),"created":said})
             } else {
                 json!({"session_id":null,"project_key":null,"note":null,"source_engine":"unknown"})
             };

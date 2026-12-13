@@ -16,7 +16,11 @@ struct Belief {
     subject: String,
     claim: String,
     confidence: f64,
+    /// When it was said first and last, by its evidence.
+    first: String,
+    last: String,
 }
+const LAST: &str = "coalesce((SELECT max(created) FROM belief_evidence WHERE belief_id=beliefs.id),created)";
 pub struct Job {
     prompt: String,
     rows: BTreeMap<i64, Belief>,
@@ -61,7 +65,7 @@ fn lock(cfg: &Config) -> Result<Option<File>> {
     }
 }
 fn read(conn: &rusqlite::Connection) -> Result<BTreeMap<i64, Belief>> {
-    let mut stmt=conn.prepare("SELECT id,uid,subject,claim,confidence FROM beliefs WHERE status='active' ORDER BY subject,id LIMIT 4097")?;
+    let mut stmt=conn.prepare(&format!("SELECT id,uid,subject,claim,confidence,coalesce((SELECT min(created) FROM belief_evidence WHERE belief_id=beliefs.id),created),{LAST} FROM beliefs WHERE status='active' ORDER BY subject,id LIMIT 4097"))?;
     let mut rows = BTreeMap::new();
     let mut budget = crate::MAX_FRAME_BYTES;
     let mut cursor = stmt.query([])?;
@@ -75,10 +79,19 @@ fn read(conn: &rusqlite::Connection) -> Result<BTreeMap<i64, Belief>> {
             subject: crate::graph::db_text(row, 2, 1024, &mut budget)?,
             claim: crate::graph::db_text(row, 3, 65536, &mut budget)?,
             confidence: row.get(4)?,
+            first: crate::graph::db_text(row, 5, 64, &mut budget)?,
+            last: crate::graph::db_text(row, 6, 64, &mut budget)?,
         };
         rows.insert(row.id, row);
     }
     Ok(rows)
+}
+fn seen(row: &Belief) -> String {
+    let minute = |time: &str| time.chars().take(16).collect::<String>().replace('T', " ");
+    match (minute(&row.first), minute(&row.last)) {
+        (first, last) if first == last => format!("seen {last}"),
+        (first, last) => format!("seen {first} to {last}"),
+    }
 }
 pub fn build(cfg: &Config, cwd: &Path, authority: &Authority) -> Result<Option<Job>> {
     if !matches!(authority, Authority::Derived { .. }) {
@@ -118,21 +131,34 @@ pub fn build(cfg: &Config, cwd: &Path, authority: &Authority) -> Result<Option<J
         .values()
         .map(|row| (row.id, tokens(&row.claim)))
         .collect::<BTreeMap<_, _>>();
+    // What the deriver called a contradiction comes first, in any wording.
+    let mut stmt = conn.prepare("SELECT src,dst FROM belief_edges WHERE rel='contradicts'")?;
+    let contradictions = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    let threshold = review::threshold()?;
+    let words = rows
+        .values()
+        .map(|row| (row.id, crate::skills::overlap_tokens(&row.claim)))
+        .collect::<BTreeMap<_, _>>();
     let mut pairs = Vec::<(f64, i64, i64)>::new();
     for group in groups.values() {
         for (i, a) in group.iter().enumerate() {
             for b in group.iter().skip(i + 1) {
-                if reviewed.contains(&(a.id.min(b.id), a.id.max(b.id))) {
+                let pair = (a.id.min(b.id), a.id.max(b.id));
+                if reviewed.contains(&pair) {
                     continue;
                 }
                 let ta = &sets[&a.id];
                 let tb = &sets[&b.id];
-                let union = ta.union(tb).count();
-                if union == 0 {
-                    continue;
-                }
-                let score = ta.intersection(tb).count() as f64 / union as f64;
-                if score >= 0.4 {
+                let union = ta.union(tb).count().max(1);
+                let alike = ta.intersection(tb).count() as f64 / union as f64;
+                let (wa, wb) = (&words[&a.id], &words[&b.id]);
+                let covered = crate::skills::containment(wa, wb)
+                    .max(crate::skills::containment(wb, wa));
+                let contradicts = contradictions.contains(&pair);
+                if contradicts || alike >= 0.4 || (covered > 0. && covered >= threshold) {
+                    let score = if contradicts { 2. } else { alike.max(covered) };
                     pairs.push((score, a.id, b.id));
                     pairs.sort_by(|a, b| {
                         b.0.total_cmp(&a.0)
@@ -153,8 +179,10 @@ pub fn build(cfg: &Config, cwd: &Path, authority: &Authority) -> Result<Option<J
             .iter()
             .map(|(_, a, b)| {
                 Ok(format!(
-                    "pair: [{a}] {}  <->  [{b}] {}",
+                    "pair: [{a}] ({}) {}  <->  [{b}] ({}) {}",
+                    seen(&rows[a]),
                     crate::scrub::scrub(&rows[a].claim)?,
+                    seen(&rows[b]),
                     crate::scrub::scrub(&rows[b].claim)?
                 ))
             })
@@ -252,22 +280,31 @@ pub fn process(cfg: &Config, job: &Job, output: &str) -> Result<Value> {
         if ra.subject != rb.subject {
             continue;
         }
+        let mut said_again = false;
         for row in [ra, rb] {
-            let mut query =
-                tx.prepare("SELECT uid,subject,claim FROM beliefs WHERE id=? AND status='active'")?;
+            let mut query = tx.prepare(&format!(
+                "SELECT uid,subject,claim,{LAST} FROM beliefs WHERE id=? AND status='active'"
+            ))?;
             let mut cursor = query.query([row.id])?;
             let mut budget = crate::MAX_FRAME_BYTES;
             let current = match cursor.next()? {
-                Some(found) => Some((
+                Some(found) => {
+                    said_again |= found.get::<_, String>(3)? != row.last;
+                    Some((
                     crate::graph::db_text(found, 0, 128, &mut budget)?,
                     crate::graph::db_text(found, 1, 1024, &mut budget)?,
                     crate::graph::db_text(found, 2, 65536, &mut budget)?,
-                )),
+                ))
+                }
                 None => None,
             };
             if current != Some((row.uid.clone(), row.subject.clone(), row.claim.clone())) {
                 return Err(Error::Changed);
             }
+        }
+        // The decision rests on the dates. The pair comes again next time.
+        if said_again {
+            continue;
         }
         let reason = beliefs::crop(
             &crate::gate::one_line(&crate::scrub::scrub(
@@ -291,7 +328,7 @@ pub fn process(cfg: &Config, job: &Job, output: &str) -> Result<Value> {
                 let (id, _) = beliefs::insert_in_transaction(
                     cfg,
                     &tx,
-                    &json!({"subject":ra.subject,"claim":claim,"confidence":confidence,"project":job.slug,"note":format!("merge of {a}+{b}: {reason}"),"exclude_ids":[a,b]}),
+                    &json!({"subject":ra.subject,"claim":claim,"confidence":confidence,"project":job.slug,"observed":ra.last.clone().max(rb.last.clone()),"note":format!("merge of {a}+{b}: {reason}"),"exclude_ids":[a,b]}),
                     &job.authority,
                 )?;
                 beliefs::supersede_in_transaction(cfg, &tx, a, Some(id), &reason, &job.authority)?;
@@ -325,7 +362,7 @@ pub fn process(cfg: &Config, job: &Job, output: &str) -> Result<Value> {
                     let (corrected, _) = beliefs::insert_in_transaction(
                         cfg,
                         &tx,
-                        &json!({"subject":ra.subject,"claim":claim,"confidence":confidence,"project":job.slug,"note":format!("refinement of {winner}: {reason}"),"exclude_ids":[a,b]}),
+                        &json!({"subject":ra.subject,"claim":claim,"confidence":confidence,"project":job.slug,"observed":job.rows[&winner].last,"note":format!("refinement of {winner}: {reason}"),"exclude_ids":[a,b]}),
                         &job.authority,
                     )?;
                     beliefs::supersede_in_transaction(
@@ -441,6 +478,55 @@ mod tests {
         assert_eq!(active, 1);
         assert!(!cfg.root.join("USER.md").exists());
         assert_eq!(crate::pending::ids(&cfg).unwrap().len(), 1);
+    }
+    #[test]
+    fn the_dreamer_is_shown_contradictions_and_dates() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let auth = Authority::Derived { agent: "fixture".into(), engine: "claude".into() };
+        let mut ids = Vec::new();
+        for (session, claim) in [("old", "The deploy branch is main"), ("new", "Releases start from trunk"), ("other", "Tests need a database")] {
+            let observed = if session == "old" { "2026-01-02T04:04:05.678+01:00" } else { "2026-02-01T00:00:00Z" };
+            let row = json!({"subject":"project:x","claim":claim,"confidence":0.8,"session_id":session,"observed":observed});
+            ids.push(beliefs::insert(&cfg, &row, &auth).unwrap()["id"].as_i64().unwrap());
+        }
+        let prompt = |cfg: &Config| build(cfg, temp.path(), &auth).unwrap().unwrap().prompt().to_owned();
+        assert!(prompt(&cfg).contains("(none"), "different words alone make no pair");
+        crate::graph::edge_insert(&cfg, &json!({"src":ids[1],"dst":ids[0],"rel":"contradicts","source":"derived","session_id":"new"}), &auth).unwrap();
+        let text = prompt(&cfg);
+        assert!(text.contains(&format!("pair: [{}] (seen 2026-01-02 03:04) The deploy branch is main  <->  [{}] (seen 2026-02-01 00:00) Rel", ids[0], ids[1])), "{text}");
+    }
+    #[test]
+    fn decisions_keep_the_dates_and_yield_to_newer_evidence() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let auth = Authority::Derived { agent: "fixture".into(), engine: "claude".into() };
+        let say = |claim: &str, day: &str| beliefs::insert(&cfg, &json!({"subject":"project:x","claim":claim,"confidence":0.8,"session_id":day,"observed":format!("{day}T00:00:00Z")}), &auth).unwrap()["id"].as_i64().unwrap();
+        let (a, b) = (say("The deploy branch is main", "2026-01-01"), say("The branch to deploy is main", "2026-01-03"));
+        let (c, d) = (say("Tests need port 80", "2026-01-01"), say("Tests need port 81", "2026-01-04"));
+        let job = build(&cfg, temp.path(), &auth).unwrap().unwrap();
+        say("Tests need port 80", "2026-01-09");
+        let answer = json!({"resolutions":[{"a":a,"b":b,"decision":"merge","claim":"Deploys go out from main"},{"a":c,"b":d,"decision":"supersede_a"}],"promotions":[]}).to_string();
+        process(&cfg, &job, &answer).unwrap();
+        let rows = read(&store::connect(&cfg).unwrap()).unwrap();
+        let shown = rows.values().map(|row| format!("{}: {}", row.claim, seen(row))).collect::<Vec<_>>();
+        assert_eq!(shown, ["Tests need port 80: seen 2026-01-01 00:00 to 2026-01-09 00:00", "Tests need port 81: seen 2026-01-04 00:00", "Deploys go out from main: seen 2026-01-01 00:00 to 2026-01-03 00:00"]);
+    }
+    #[test]
+    fn pairs_need_no_latin_words_and_no_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let auth = Authority::Derived { agent: "fixture".into(), engine: "claude".into() };
+        let claims = ["部署分支是主干", "部署分支是发布", "Use WAL mode for SQLite", "Always enable WAL mode for SQLite databases before opening concurrent readers"];
+        for claim in claims {
+            beliefs::insert(&cfg, &json!({"subject":"project:x","claim":claim,"confidence":0.8,"session_id":"s"}), &auth).unwrap();
+        }
+        crate::graph::edge_insert(&cfg, &json!({"src":2,"dst":1,"rel":"contradicts","source":"derived","session_id":"s"}), &auth).unwrap();
+        let job = build(&cfg, temp.path(), &auth).unwrap().unwrap();
+        let pairs = job.prompt().lines().filter(|line| line.starts_with("pair: ")).collect::<Vec<_>>();
+        assert_eq!(pairs.len(), 2, "{pairs:?}");
+        assert!(pairs[0].contains("[1]") && pairs[0].contains("[2]"), "{pairs:?}");
+        assert!(pairs[1].contains("[3]") && pairs[1].contains("[4]"), "{pairs:?}");
     }
     #[test]
     fn changed_snapshot_rolls_back_all_reconciliation_and_promotions() {

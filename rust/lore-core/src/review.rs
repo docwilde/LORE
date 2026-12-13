@@ -7,7 +7,7 @@ use crate::{
     memory::{self, Scope},
     pending, skills, Error, Result,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::{
@@ -43,9 +43,10 @@ fn require_derived(authority: &Authority) -> Result<()> {
         Err(Error::Untrusted)
     }
 }
-fn threshold() -> Result<f64> {
+pub(crate) fn threshold() -> Result<f64> {
     std::env::var("LORE_DUP_CONTAINMENT")
         .ok()
+        .filter(|value| !value.is_empty())
         .map_or(Some(0.60), |value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
         .ok_or(Error::InvalidRequest)
@@ -87,6 +88,8 @@ pub struct ReviewJob {
     /// does before it compacts. Otherwise the session may keep writing.
     exact_source: bool,
     diagnostic_trace: Option<String>,
+    /// Time of the last message under review.
+    observed: Option<String>,
 }
 impl ReviewJob {
     pub fn prompt(&self) -> &str {
@@ -800,32 +803,40 @@ fn format_template(template: &str, values: &BTreeMap<&str, String>) -> Result<St
     }
     Ok(result)
 }
+/// The active beliefs whose words the session uses most, rare words first. The
+/// deriver can confirm or correct only what it is shown.
 fn neighbourhood(cfg: &Config, slug: &str, messages: &[Message]) -> Result<String> {
-    let tokens = skills::overlap_tokens(&build_digest(messages)?);
+    let session = skills::overlap_tokens(&build_digest(messages)?);
     let conn = crate::store::connect(cfg)?;
-    let subjects = [
-        "user".to_owned(),
-        format!("project:{slug}"),
-        "user-model".to_owned(),
-    ];
-    let mut found = BTreeMap::new();
-    let mut budget = crate::MAX_FRAME_BYTES;
-    for theme in tokens.into_iter().take(5) {
-        let expr = index::fts_expr(&theme, " OR ");
-        if expr.is_empty() {
-            continue;
+    let mut query = conn.prepare("SELECT id,claim FROM beliefs WHERE status='active' AND subject IN ('user','user-model',?) ORDER BY id DESC LIMIT 10000")?;
+    let mut cursor = query.query([format!("project:{slug}")])?;
+    let mut beliefs = Vec::new();
+    let mut uses = BTreeMap::<String, f64>::new();
+    while let Some(row) = cursor.next()? {
+        // Only the 30 chosen ones reach the prompt and its size limit.
+        let claim = crate::graph::db_text(row, 1, 65536, &mut 65536)?;
+        let tokens = skills::overlap_tokens(&claim);
+        for token in &tokens {
+            *uses.entry(token.clone()).or_default() += 1.;
         }
-        let mut query=conn.prepare("SELECT b.id,b.claim FROM beliefs b JOIN belief_fts f ON b.id=f.belief_id WHERE belief_fts MATCH ? AND b.status='active' AND b.subject IN (?,?,?) ORDER BY bm25(belief_fts) LIMIT 6")?;
-        let mut cursor = query.query(params![expr, subjects[0], subjects[1], subjects[2]])?;
-        while let Some(row) = cursor.next()? {
-            let id = row.get::<_, i64>(0)?;
-            let claim = crate::graph::db_text(row, 1, 65536, &mut budget)?;
-            found.entry(id).or_insert(claim);
-        }
+        beliefs.push((row.get::<_, i64>(0)?, claim, tokens));
     }
+    let total = beliefs.len() as f64;
+    let weight = |token: &String| (1. + total / uses[token]).ln();
+    let mut found = beliefs
+        .iter()
+        .filter_map(|(id, claim, tokens)| {
+            let shared = tokens.intersection(&session).map(weight).sum::<f64>();
+            let all = tokens.iter().map(weight).sum::<f64>();
+            (shared > 0.).then(|| (shared / all, *id, claim))
+        })
+        .collect::<Vec<_>>();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    found.truncate(30);
+    found.sort_by_key(|(_, id, _)| *id);
     let mut rows = Vec::new();
-    for (id, claim) in found {
-        rows.push(format!("- [{id}] {}", crate::scrub::scrub(&claim)?));
+    for (_, id, claim) in found {
+        rows.push(format!("- [{id}] {}", crate::scrub::scrub(claim)?));
     }
     Ok(rows.join("\n"))
 }
@@ -1117,6 +1128,11 @@ pub fn build_review_job(
         source,
         exact_source,
         diagnostic_trace,
+        observed: chosen
+            .iter()
+            .rev()
+            .map(|message| message.ts.clone())
+            .find(|ts| !ts.is_empty()),
     };
     job.validate_source()?;
     if record_usage {
@@ -1161,7 +1177,6 @@ fn stage_proposals_with_trace(
     if !config::valid_slug(slug) || !config::valid_id(sid) || !data.is_object() {
         return Err(Error::InvalidRequest);
     }
-    let threshold = threshold()?;
     let mut pending = pending_items(cfg, slug)?;
     let mut exact = BTreeSet::new();
     for item in &pending {
@@ -1170,7 +1185,7 @@ fn stage_proposals_with_trace(
             .filter(|text| !text.is_empty())
             .or_else(|| item["name"].as_str())
         {
-            exact.insert(text.to_lowercase());
+            exact.insert(plain(text));
         }
     }
     for (scope, key) in [
@@ -1181,7 +1196,7 @@ fn stage_proposals_with_trace(
         exact.extend(
             memory::read_entries(&scope.path(cfg, &key)?)?
                 .into_iter()
-                .map(|text| text.to_lowercase()),
+                .map(|text| plain(&text)),
         );
     }
     let cap = bound_env("LORE_MEMORY_PROPOSAL_CAP", 3, 50)?;
@@ -1212,7 +1227,9 @@ fn stage_proposals_with_trace(
             increment(&mut acct, "malformed");
             continue;
         };
-        if exact.contains(&text.to_lowercase()) {
+        // One word, its place or its case can be what changed.
+        let same = plain(&text);
+        if exact.contains(&same) {
             increment(&mut acct, "duplicate_exact");
             continue;
         }
@@ -1232,10 +1249,7 @@ fn stage_proposals_with_trace(
             && !needle.is_empty()
             && !memory::match_entries(&pool, &needle).is_empty();
         if !superseding {
-            let tokens = skills::overlap_tokens(&text);
-            if pool.iter().any(|entry| {
-                skills::containment(&tokens, &skills::overlap_tokens(entry)) >= threshold
-            }) {
+            if pool.iter().any(|entry| plain(entry) == same) {
                 increment(&mut acct, "already_covered");
                 continue;
             }
@@ -1247,7 +1261,7 @@ fn stage_proposals_with_trace(
         for (key, value) in extra.as_object().unwrap() {
             item[key] = value.clone();
         }
-        exact.insert(text.to_lowercase());
+        exact.insert(same);
         put(item)?;
         increment(&mut acct, "staged");
     }
@@ -1311,6 +1325,18 @@ fn stage_proposals_with_trace(
         .saturating_sub(acct["staged"].as_u64().unwrap_or(0) as usize));
     Ok(json!({"staged":staged,"memory":acct}))
 }
+/// A memory entry without the marks LORE adds and the final period.
+fn plain(entry: &str) -> String {
+    let mut text = entry.trim();
+    while let Some((before, _)) = text
+        .strip_suffix(']')
+        .and_then(|inner| inner.rsplit_once(" [source: "))
+    {
+        text = before.trim_end();
+    }
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    words.trim_end_matches('.').to_owned()
+}
 fn cover(conn: &Connection, subject: &str, claim: &str, threshold: f64) -> Result<Option<i64>> {
     let tokens = skills::overlap_tokens(claim);
     let mut query = conn.prepare(
@@ -1319,7 +1345,6 @@ fn cover(conn: &Connection, subject: &str, claim: &str, threshold: f64) -> Resul
     let mut cursor = query.query([subject])?;
     let mut best = None;
     let mut score = threshold;
-    let mut budget = crate::MAX_FRAME_BYTES;
     let mut count = 0;
     while let Some(row) = cursor.next()? {
         if count >= 10000 {
@@ -1327,7 +1352,7 @@ fn cover(conn: &Connection, subject: &str, claim: &str, threshold: f64) -> Resul
         }
         count += 1;
         let id = row.get::<_, i64>(0)?;
-        let claim = crate::graph::db_text(row, 1, 65536, &mut budget)?;
+        let claim = crate::graph::db_text(row, 1, 65536, &mut 65536)?;
         let overlap = skills::containment(&tokens, &skills::overlap_tokens(&claim));
         if overlap >= score && (best.is_none() || overlap > score) {
             best = Some(id);
@@ -1353,6 +1378,18 @@ pub fn derive_conclusions(
     data: &Value,
     slug: &str,
     sid: &str,
+    authority: &Authority,
+) -> Result<Value> {
+    derive_conclusions_at(cfg, data, slug, sid, None, authority)
+}
+/// `observed` is the time of the last reviewed message. Without it the review
+/// itself counts as the time, as for a session that has just ended.
+fn derive_conclusions_at(
+    cfg: &Config,
+    data: &Value,
+    slug: &str,
+    sid: &str,
+    observed: Option<&str>,
     authority: &Authority,
 ) -> Result<Value> {
     require_derived(authority)?;
@@ -1407,8 +1444,20 @@ pub fn derive_conclusions(
             .unwrap_or(0.6)
             .clamp(0.0, 1.0);
         let evidence = crate::scrub::scrub(&scalar(&proposal["evidence"]))?;
+        // Only the model can say that other words state the same fact: "branch
+        // is main" and "branch is release" differ in one word as well. Without
+        // its word a similar claim becomes its own belief, and the dreamer
+        // merges the two or replaces the older one.
         let mut fold = None;
-        if let Some(id) = proposal["evidence_for"].as_i64().filter(|id| *id > 0) {
+        let contradicted = |id: i64| {
+            proposal["relates"].as_array().into_iter().flatten().any(|relation| {
+                relation["rel"] == "contradicts" && relation["to"].as_i64() == Some(id)
+            })
+        };
+        if let Some(id) = proposal["evidence_for"]
+            .as_i64()
+            .filter(|id| *id > 0 && !contradicted(*id))
+        {
             if let Some((other, status)) = cited_subject(&tx, id)? {
                 if other == subject {
                     if status == "active" {
@@ -1419,17 +1468,14 @@ pub fn derive_conclusions(
                 }
             }
         }
-        if fold.is_none() {
-            fold = cover(&tx, &subject, &claim, threshold)?;
-        }
-        let req = json!({"subject":subject,"claim":claim,"confidence":confidence,"session_id":sid,"project":target,"note":if evidence.is_empty(){claim.as_str()}else{evidence.as_str()}});
+        let req = json!({"subject":subject,"claim":claim,"confidence":confidence,"session_id":sid,"project":target,"observed":observed,"note":if evidence.is_empty(){claim.as_str()}else{evidence.as_str()}});
         let bid = if let Some(id) = fold {
             crate::beliefs::reinforce_in_transaction(cfg, &tx, id, confidence, &req, authority)?;
             increment(&mut acct, "folded");
             id
         } else {
-            let (id, _) = crate::beliefs::insert_in_transaction(cfg, &tx, &req, authority)?;
-            increment(&mut acct, "derived");
+            let (id, new) = crate::beliefs::insert_in_transaction(cfg, &tx, &req, authority)?;
+            increment(&mut acct, if new { "derived" } else { "folded" });
             id
         };
         // Calls whose output backs the claim keep an excerpt with the belief.
@@ -1575,7 +1621,7 @@ pub fn process_result(cfg: &Config, job: &ReviewJob, output: &str) -> Result<Val
     validate_channels(&data)?;
     let staged = stage_proposals_with_trace(cfg, &data, &job.project, &job.session_id, &job.authority, job.diagnostic_trace.as_deref())
         .map_err(|_| Error::MayHaveApplied)?;
-    let derived = derive_conclusions(cfg, &data, &job.project, &job.session_id, &job.authority)
+    let derived = derive_conclusions_at(cfg, &data, &job.project, &job.session_id, job.observed.as_deref(), &job.authority)
         .map_err(|_| Error::MayHaveApplied)?;
     let outcomes = skills::record_outcomes(cfg, &data, &job.cwd, &job.authority)
         .map_err(|_| Error::MayHaveApplied)?;
@@ -1893,11 +1939,12 @@ mod tests {
             1000,
         )
         .unwrap();
-        let data = json!({"memory":[{"scope":"user","action":"replace","match":"verified evidence","text":"reviewer requires complete verified evidence and code"},{"scope":"user","text":"requires complete verified evidence"}],"skills":[{"name":"../escape","body":"unsafe"}]});
+        let data = json!({"memory":[{"scope":"user","action":"replace","match":"verified evidence","text":"reviewer requires complete verified evidence and code"},{"scope":"user","text":"requires complete verified evidence"},{"scope":"user","text":"reviewer requires complete verified evidence."}],"skills":[{"name":"../escape","body":"unsafe"}]});
         let result = stage_proposals(&cfg, &data, "fixture", "session", &auth()).unwrap();
-        assert_eq!(result["staged"], 1);
-        assert_eq!(result["memory"]["already_covered"], 1);
-        assert_eq!(pending::ids(&cfg).unwrap().len(), 1);
+        // A part of an entry can contradict it: "Never use mocks" holds "use mocks".
+        assert_eq!(result["staged"], 2);
+        assert_eq!(result["memory"]["duplicate_exact"], 1);
+        assert_eq!(pending::ids(&cfg).unwrap().len(), 2);
         let staged = pending::snapshot(&cfg.root.join("pending").join(format!("{}.json", pending::ids(&cfg).unwrap()[0]))).unwrap();
         assert_eq!(staged.item["source_project"], "fixture");
         assert_eq!(staged.item["session_id"], "session");
@@ -1925,6 +1972,65 @@ mod tests {
         assert_eq!(result["cross_subject"], 1);
         assert_eq!(result["folded"], 1);
         assert_eq!(result["derived"], 0);
+    }
+    #[test]
+    fn a_changed_fact_is_kept_beside_the_old_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let derive = |session: &str, mut conclusion: Value| {
+            conclusion["scope"] = json!("project");
+            let data = json!({"conclusions":[conclusion]});
+            let stats = derive_conclusions(&cfg, &data, "fixture", session, &auth()).unwrap();
+            (stats["derived"].as_u64().unwrap(), stats["folded"].as_u64().unwrap())
+        };
+        for (old, new) in [
+            ("The deploy branch is main", "The deploy branch is release"),
+            ("The API runs on port 80", "The API runs on port 81"),
+            ("Never use mocks in the payment tests", "Always use mocks in the payment tests"),
+            ("Copy the data from staging to production", "Copy the data from production to staging"),
+        ] {
+            assert_eq!(derive("s1", json!({"claim":old})), (1, 0));
+            assert_eq!(derive("s2", json!({"claim":new})), (1, 0), "{new}");
+            assert_eq!(derive("s3", json!({"claim":new})), (0, 1), "the same words confirm it");
+        }
+        // Both fields name belief 1: the contradiction counts, and is saved.
+        let changed = json!({"claim":"Deployments start from trunk now","evidence_for":1,"relates":[{"to":1,"rel":"contradicts"}]});
+        let conn = crate::store::connect(&cfg).unwrap();
+        conn.execute("INSERT INTO dream_reviewed(a,b) VALUES(1,9)", []).unwrap();
+        assert_eq!(derive("s4", changed), (1, 0));
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM belief_edges WHERE rel='contradicts' AND src=1"), 1);
+        assert_eq!(count("SELECT count(*) FROM belief_evidence WHERE belief_id=1"), 1);
+        assert_eq!(count("SELECT count(*) FROM dream_reviewed"), 0, "the dreamer looks again");
+    }
+    #[test]
+    fn evidence_has_the_time_of_the_reviewed_messages() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let data = |claim: &str| json!({"conclusions":[{"scope":"project","claim":claim}]});
+        // A long session is reviewed newest part first.
+        for (part, at, claim) in [("s-w001", "2026-02-02T10:00:00.5Z", "Deploys start from trunk"), ("s-w000", "2026-02-02T08:00:00Z", "Deploys start from main"), ("s2", "2999-01-01T00:00:00Z", "Deploys need a tag"), ("s3", "no time", "Deploys need a tag")] {
+            derive_conclusions_at(&cfg, &data(claim), "fixture", part, Some(at), &auth()).unwrap();
+        }
+        let conn = crate::store::connect(&cfg).unwrap();
+        let created = |id: i64| conn.query_row("SELECT max(created) FROM belief_evidence WHERE belief_id=?", [id], |row| row.get::<_, String>(0)).unwrap();
+        assert_eq!((created(1).as_str(), created(2).as_str()), ("2026-02-02T10:00:00Z", "2026-02-02T08:00:00Z"));
+        let last = created(3);
+        assert!(last.as_str() > "2026-02-03" && last <= crate::utcnow(), "{last}");
+    }
+    #[test]
+    fn the_deriver_sees_the_beliefs_the_session_is_about() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let mut claims = (0..40).map(|n| format!("100 files of module{n} need 200 checks")).collect::<Vec<_>>();
+        claims.push("Deployments start from the main branch".into());
+        for claim in &claims {
+            crate::beliefs::insert(&cfg, &json!({"subject":"project:fixture","claim":claim,"confidence":0.8}), &auth()).unwrap();
+        }
+        let messages = [Message { ts: String::new(), role: "user".into(), content: "100 200: we moved deployments to another branch".into() }];
+        let shown = neighbourhood(&cfg, "fixture", &messages).unwrap();
+        assert!(shown.contains("Deployments start from the main branch"), "{shown}");
+        assert_eq!(shown.lines().count(), 30);
     }
     #[test]
     fn model_json_accepts_literal_multiline_body_and_quoted_braces_without_eval() {

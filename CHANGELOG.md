@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.62.42 — 2026-12-13
+
+**Changed facts**
+
+- Fix a changed fact that was counted as a confirmation of the old one. "The deploy branch is
+  release" shares most words with "the deploy branch is main", so the new value was lost.
+- Store such a claim beside the old one. The dreamer then merges the two or replaces the one last
+  said earlier. Evidence now has the date of the session, not of the review, also after a sync.
+- Stage a memory proposal unless it repeats an entry. Sharing 60% of the words was enough to drop it.
+
+**Reviews**
+
+- Show the reviewer the 30 beliefs closest to the session. LORE searched for the alphabetically
+  first five words, mostly numbers, so a review could hardly confirm or correct a belief.
+- Hand every contradiction a review reports to the dreamer. Both facts stayed active when their
+  wording differed.
+
+**Not covered**
+
+- Changes lost before this version are not restored. `lore backfill` reads old sessions again.
+- The Python library `lore_core` still uses the old rule.
+- A change of only upper and lower case still counts as the same belief.
+
 ## 0.62.41 — 2026-12-12
 
 **Reviews**

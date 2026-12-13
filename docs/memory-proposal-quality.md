@@ -103,6 +103,23 @@ carries the value.
 0.81% is the point of keeping this number: the filter is real and cheap,
 and it is not the fix — the ceiling and the prompt rewrite are.
 
+### Since 0.62.42: the same text, not 60%
+
+The threshold also dropped changed facts. "The deploy branch is release"
+shares three of its four words with "The deploy branch is main", so the new
+value was discarded without a trace. Overlap cannot tell a restatement from
+an update, and neither can a full match of the words: "Never use mocks"
+holds all of "Use mocks". A proposal is now dropped only when it repeats an
+entry. By the replay above, that lets through at most 8 more proposals in
+1,000.
+
+Beliefs had the same fault: a similar claim was counted as a confirmation of
+the older belief. A claim now confirms a belief only in the same words, or
+when the deriver cites that belief. Any other similar claim is stored, and
+the dreamer merges the two or replaces the older one. It is shown when each
+claim was last said. That is the time of the reviewed messages, not of the
+review, and it travels with sync.
+
 ### `replace` is exempt
 
 `_REVIEW_MEMORY_RULES` asks the deriver to update an existing entry with
