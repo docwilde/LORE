@@ -382,12 +382,40 @@ fn session_search(cfg: &Config, identity: &Value, args: &Value) -> Result<Value>
     let limit = args["limit"].as_i64().unwrap_or(6);
     let slug = config::project_slug(gate::cwd(identity)?);
     let conn = store::connect(cfg)?;
-    for scope in [Some(slug.as_str()), None] {
-        for op in [" ", " OR "] {
-            let expr = crate::index::fts_expr(query, op);
-            if expr.is_empty() {
-                return Err(Error::InvalidRequest);
-            }
+    let exprs = [" ", " OR "].map(|op| crate::index::fts_expr(query, op));
+    if exprs[0].is_empty() {
+        return Err(Error::InvalidRequest);
+    }
+    let scopes = [Some(slug.as_str()), None];
+    let mut out = message_hits(&conn, &scopes, &exprs, limit)?;
+    crate::tool_actions::ensure(&conn)?;
+    let calls = u64::try_from(limit).unwrap_or(0).div_ceil(2);
+    // Once this project answered, calls of other projects are only noise.
+    let scopes = &scopes[..if out["scope"] == "project" { 1 } else { 2 }];
+    let mut calls = crate::tool_actions::hits(&conn, scopes, &exprs, calls)?;
+    // A reply over the frame limit fails whole: calls fill half of it at most.
+    let mut used = serde_json::to_vec(&out).map_err(|_| Error::Unavailable)?.len();
+    calls.retain(|call| {
+        used += serde_json::to_vec(call).map_or(FRAME_CAP, |v| v.len() + 1);
+        used <= FRAME_CAP / 2
+    });
+    if !calls.is_empty() {
+        out["tool_calls"] = json!(calls);
+        out["tool_calls_note"] = json!(crate::tool_actions::UNTRUSTED_NOTE);
+    } else if out["count"] == 0 {
+        out["note"] = json!("no hits in the session index");
+    }
+    Ok(out)
+}
+
+fn message_hits(
+    conn: &rusqlite::Connection,
+    scopes: &[Option<&str>],
+    exprs: &[String],
+    limit: i64,
+) -> Result<Value> {
+    for scope in scopes {
+        for expr in exprs {
             let mut stmt=conn.prepare("SELECT m.session_id,m.project,m.ts,m.role,snippet(msg,4,'[',']','…',16),(SELECT engine FROM sessions s WHERE s.session_id=m.session_id) FROM msg m WHERE msg MATCH ? AND m.project IS NOT NULL AND (? IS NULL OR m.project=?) ORDER BY bm25(msg) LIMIT ?")?;
             let mut query = stmt.query(params![expr, scope, scope, limit])?;
             let mut hits = Vec::new();
@@ -414,7 +442,7 @@ fn session_search(cfg: &Config, identity: &Value, args: &Value) -> Result<Value>
             }
         }
     }
-    Ok(json!({"scope":"all","hits":[],"count":0,"note":"no hits in the session index"}))
+    Ok(json!({"scope":"all","hits":[],"count":0}))
 }
 
 fn remember(cfg: &Config, identity: &Value, args: &Value) -> Result<Value> {
@@ -525,6 +553,44 @@ mod tests {
         .unwrap();
         assert_eq!(result["hits"][0]["session_id"], "known");
         assert_eq!(result["count"], 1);
+        assert!(result.get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn agent_search_lists_matching_tool_calls_apart_from_messages() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let dir = cfg.projects.join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |role: &str, content: Value| {
+            json!({"type":role,"sessionId":"s1","cwd":"/w","timestamp":"2026-12-01T10:00:00Z",
+                   "message":{"role":role,"content":content}})
+            .to_string()
+                + "\n"
+        };
+        let body = line("user", json!("check the region"))
+            + &line("assistant", json!([{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"svc show"}}]))
+            + &line("user", json!([{"type":"tool_result","tool_use_id":"toolu_1","content":"region = unicorn-7"}]));
+        std::fs::write(dir.join("s1.jsonl"), body).unwrap();
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let search = |query: &str| {
+            session_search(&cfg, &json!({"cwd":temp.path()}), &json!({"query":query})).unwrap()
+        };
+        let found = search("unicorn");
+        assert_eq!(found["count"], 0);
+        assert_eq!(found["tool_calls"][0]["action"], "svc show");
+        assert!(found["tool_calls"][0]["snippet"].as_str().unwrap().contains("unicorn"));
+        assert!(found.get("note").is_none());
+        assert_eq!(search("absentneedle")["note"], "no hits in the session index");
+        // Messages of this project answered: no calls from another one.
+        let here = cfg.projects.join(config::project_slug(temp.path()));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join("s2.jsonl"), line("user", json!("unicorn here")).replace("s1", "s2"))
+            .unwrap();
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let found = search("unicorn");
+        assert_eq!((&found["scope"], &found["count"]), (&json!("project"), &json!(1)));
+        assert!(found.get("tool_calls").is_none());
     }
 
     use super::*;
