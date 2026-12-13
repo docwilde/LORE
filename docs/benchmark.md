@@ -122,13 +122,14 @@ are in [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.js
 | Condition | Evidence in the prompt |
 |---|---|
 | No memory | none |
-| LORE 0.62.44 | curated memory, matching beliefs and session hits from `lore ask`, at most 2,000 tokens |
+| LORE 0.62.44 | matching beliefs and session hits from `lore ask`, at most 2,000 tokens |
 | Full history | the whole padded history, oldest first |
 
 LORE indexed and reviewed each padded history once per size, with Haiku 5.5
 reviewing and Sonnet 5.5 consolidating, and every model read the same
-evidence. The prompt gives the date, the question, then the evidence, as in
-the run above.
+evidence. No one approved LORE's memory proposals, so they stayed pending and
+the evidence held no memory entries. The prompt gives the date, the question,
+then the evidence, as in the run above.
 
 Sonnet 5.5 and Haiku 5.5 answered through Claude Code 2.1.346, GPT-6-Luna
 through Codex 0.177.4, at low reasoning effort with no tools. Each model gave
@@ -145,31 +146,55 @@ over the 21 history means. H1 and H3 are two-sided, H2 is tested against an
 
 | Hypothesis | Estimate, points | Interval | p, Holm | Holds |
 |---|---:|---|---:|---|
-| H1: the full history is less accurate at 200,000 than at 10,000 tokens | −10.5 | 95%: −15.2 to −5.8 | 0.0004 | yes |
-| H2: LORE loses less than 8 points from 10,000 to 200,000 tokens | −2.4 | 90%: −7.5 to 2.8 | 0.075 | no |
-| H3: LORE's lead over the full history grows from 10,000 to 200,000 tokens | +8.1 | 95%: −0.8 to 17.0 | 0.075 | no |
+| H1: the full history is less accurate at 200,000 than at 10,000 tokens | −10.3 | 95%: −14.5 to −6.1 | 0.0001 | yes |
+| H2: LORE loses less than 8 points from 10,000 to 200,000 tokens | −4.5 | 90%: −9.9 to 0.8 | 0.28 | no |
+| H3: LORE's lead over the full history grows from 10,000 to 200,000 tokens | +5.8 | 95%: −3.6 to 15.2 | 0.28 | no |
 
-H2's interval alone stays inside the margin; after correction for three tests
-it does not. Estimates weight the 21 histories equally, so they can differ by
-a few points from the difference of two accuracies in the README table.
+Estimates weight the 21 histories equally, so they can differ by a few points
+from the difference of two accuracies in the README table.
 
 Per model, 95% intervals, not corrected:
 
-| Model | Full history, 200,000 − 10,000 | LORE, 200,000 − 10,000 | LORE − full history at 200,000 |
-|---|---|---|---|
-| Sonnet 5.5 | +1.0 (−1.0 to 2.9) | −3.0 (−7.5 to 1.6) | −13.7 (−22.0 to −5.3) |
-| Haiku 5.5 | −22.6 (−29.3 to −15.8) | −3.9 (−11.3 to 3.4) | +10.8 (1.1 to 20.5) |
-| GPT-6-Luna | −9.9 (−23.2 to 3.5) | −0.2 (−9.7 to 9.3) | +10.5 (−4.3 to 25.2) |
+| Model | Full history, 200,000 − 10,000 | LORE, 200,000 − 10,000 | LORE − full history at 200,000 | Change in LORE − full history |
+|---|---|---|---|---|
+| Sonnet 5.5 | +1.0 (−1.0 to 2.9) | −3.8 (−8.9 to 1.3) | −13.1 (−21.2 to −5.0) | −4.8 (−10.8 to 1.3) |
+| Haiku 5.5 | −23.1 (−31.6 to −14.6) | −6.0 (−13.5 to 1.6) | +10.5 (−3.6 to 24.5) | +17.1 (5.2 to 29.1) |
+| GPT-6-Luna | −8.8 (−19.0 to 1.4) | −3.8 (−12.6 to 5.0) | +6.7 (−6.6 to 20.0) | +5.0 (−11.6 to 21.6) |
 
 Sensitivity analyses, also fixed before the run:
 
 - **Without runtime and test-command questions** (67 left), since Python code
-  and command output could hint at those values: H1 holds (−9.1, 95% interval
-  −15.0 to −3.2); H2 and H3 do not.
+  and command output could hint at those values: H1 holds (−8.0, 95% interval
+  −13.2 to −2.9); H2 and H3 do not.
 - **Per-question bootstrap** instead of history clusters: H1 holds (−10.1,
-  −14.6 to −5.6); H2 (−4.9, 90% interval −9.4 to −0.3) and H3 (+5.2, −1.7 to
+  −14.6 to −5.6); H2 (−4.9, 90% interval −9.4 to −0.3) and H3 (+5.2, −2.1 to
   12.5) do not.
 - **Infrastructure failures dropped:** there were none, so nothing changes.
+
+Correction, 13 December 2026: the first version of this section grouped 32 of
+the 96 questions under the wrong user history, because question ids repeat
+across workloads. Accuracies were not affected. With the right grouping, H2's
+interval no longer stays inside its margin, and Haiku's lead with LORE at
+200,000 tokens is within noise.
+
+### Why LORE loses points
+
+An analysis after the run traced every answer Sonnet 5.5 gave with LORE.
+
+- **Retrieval, not reading.** With the right value in its evidence, Sonnet
+  answered right in 63 of 64, 58 of 60 and 59 of 61 questions at the three
+  sizes. Without it, every answer was wrong. Haiku and GPT-6-Luna failed every
+  question Sonnet failed with LORE at 100,000 tokens.
+- **Filler crowds the hit list.** `lore ask` returns at most 12 message hits
+  and 6 tool hits. Filler's share of those hits grows from 23% at 10,000 tokens
+  to 59% at 200,000. Each of the 6 questions lost at 100,000 tokens and 5 at
+  200,000 lost the hit that carried its value, mostly to repeated generic lines
+  that share one word with the question ("what did that change?").
+- **The gap at 10,000 tokens** comes from 4 values that appear only inside
+  files the agent read, whose content `lore ask` does not return, and 6
+  statements worded so differently from the question that search never
+  returns them.
+- **The budget never binds.** LORE's evidence never exceeded 880 tokens.
 
 ### Limits of this run
 
@@ -179,6 +204,9 @@ Sensitivity analyses, also fixed before the run:
   was chosen, to keep the prompt of the run above.
 - The filler is library code and templated output, less related to the facts
   than a real project's files.
+- LORE answered without approved memory and without its belief graph's
+  related beliefs, which `lore ask` returns but the benchmark's evidence
+  format leaves out.
 - Sizes are o200k tokens. Claude models read about 1.5 times as many: Sonnet
   5.5's 200,000-token prompts are about 305,000 of its own tokens.
 - Three models. GPT-6.2-Sol answers up to 100,000 tokens and is still running.
