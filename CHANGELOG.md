@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.62.44 — 2026-12-13
+
+**Session search**
+
+- `lore search` and `lore ask` also find tool calls: the command, and its scrubbed output when that
+  has at most 2,000 characters. DOXA's `lore_session_search` returns them as `tool_calls`.
+- Leave out reads of files and web pages, commands that can print secrets and LORE's own queries.
+  Stale copies of files cost more right answers than they added.
+- On 1,187 new synthetic questions Sonnet 5.5 answered 87.7% right, against 76.7% with the search
+  of 0.62.42. Wrong answers fell from 128 to 44. With reads indexed it was 86.9% and 97.
+
+**Speed**
+
+- Fix a search that parsed every native Codex transcript again: 74 s on a store with 640 of them
+  (4.3 GB). LORE now records what an unchanged file holds, and the next search took 0.05 s.
+
+**Upgrade**
+
+- Run `lore index --force` once to make older calls searchable. On a store of 49,309 calls this took
+  88 s and grew the database from 290 to 350 MB.
+
+**Not covered**
+
+- Output over 2,000 characters is not searchable. `lore session --call` still shows it.
+- Successful output still does not reach the reviewer, so it does not become a belief.
+- `lore search --actions` of 0.62.43 and older shows the command as the snippet of a hit in its
+  output.
+
 ## 0.62.43 — 2026-12-13
 
 **Short answers**

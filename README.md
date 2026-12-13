@@ -33,15 +33,17 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.43 can ask the model for [short answers](#short-answers). This is off by default.
-[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.43)
+LORE 0.62.44 finds commands and short tool outputs in session search. Run
+`lore index --force` once to add older calls.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.44)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.
 - **Beliefs with evidence.** Query conclusions, citations, and their graph on
   demand, or enable experimental, bounded graph context.
 - **Session search.** SQLite FTS5 searches indexed Claude Code, Codex,
-  Antigravity, and DOXA transcripts locally.
+  Antigravity, and DOXA transcripts locally: messages, commands and short
+  tool outputs.
 - **Team sharing.** Publish selected session summaries, project beliefs, and
   exact skill revisions to a team account. [Team sharing guide](docs/team-sharing.md)
 - **File maps.** A short `path — purpose` guide to important project files.
@@ -193,8 +195,8 @@ as your other agents. Set `LORE_ROOT` if you keep the store outside `~/.claude/l
 | `Stop` | Indexes scrubbed user and assistant messages locally when the agent is idle. |
 | `PostToolUse` | Records reported tool outcomes for later review. |
 
-Use `lore search "terms"` from the workspace to find indexed messages. Start
-a fresh conversation to load an updated snapshot. Antigravity may retain the
+Use `lore search "terms"` from the workspace to find indexed messages and tool
+calls. Start a fresh conversation to load an updated snapshot. Antigravity may retain the
 startup context in its own history. Set `LORE_DISABLE_INJECT=1` to turn off
 startup memory, `LORE_DISABLE_INDEX=1` to turn off transcript indexing, or
 `LORE_TOOL_EVIDENCE=0` to turn off tool evidence recording. [Tool evidence guide](docs/tool-evidence.md)

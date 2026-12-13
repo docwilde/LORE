@@ -1,10 +1,11 @@
 //! Tool actions from provider transcripts. Each call's name and scrubbed
-//! arguments go into a local FTS index; its result stays in the transcript
-//! behind a pointer (byte offset, length and SHA-256 of the line that holds
-//! it). `session --call` reads the result back and checks the hash first. A
-//! scrubbed excerpt enters the store only when a reviewer links the call as
-//! evidence. Nothing here is emitted as a sync operation, and `msg` still
-//! holds user and assistant text only.
+//! arguments go into a local FTS index, with its output when that is short and
+//! the command is not on the never-copy list. Every result also stays in the
+//! transcript behind a pointer (byte offset, length and SHA-256 of the line
+//! that holds it); `session --call` reads it back and checks the hash first. A
+//! scrubbed excerpt is kept as evidence only when a reviewer links the call.
+//! Nothing here is emitted as a sync operation, and `msg` still holds user and
+//! assistant text only.
 use crate::{
     beliefs::{crop, one_line},
     config::{self, Config},
@@ -39,7 +40,7 @@ pub(crate) const SCHEMA: &str = "
     );
     CREATE INDEX IF NOT EXISTS tool_actions_project ON tool_actions(project, id);
     CREATE VIRTUAL TABLE IF NOT EXISTS tool_action_fts USING fts5(
-        tool, action, tokenize='porter unicode61');
+        tool, action, output, tokenize='porter unicode61');
     CREATE TABLE IF NOT EXISTS tool_call_excerpts (
         session_id TEXT NOT NULL,
         call_id TEXT NOT NULL,
@@ -68,7 +69,9 @@ const CITED_PER_BELIEF: i64 = 5;
 
 /// Create the tables and bring a store written by an earlier build up to date:
 /// `tool_actions` gains `call_ref` and `secret`, and reviewed excerpts keyed by
-/// observation move to `tool_call_excerpts`, keyed by call.
+/// observation move to `tool_call_excerpts`, keyed by call. `tool_action_fts`
+/// gains `output`, empty for calls indexed before it existed. An earlier build
+/// that shares the store names its columns and so still writes the new table.
 pub(crate) fn ensure(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     let has = |column: &str| -> rusqlite::Result<bool> {
@@ -78,9 +81,21 @@ pub(crate) fn ensure(conn: &Connection) -> Result<()> {
             |r| r.get(0),
         )
     };
+    // Another process may add the column between the check and the change.
+    let add = |column: &str| -> Result<()> {
+        match conn.execute_batch(&format!("ALTER TABLE tool_actions ADD COLUMN {column} INTEGER")) {
+            Err(_) if has(column)? => Ok(()),
+            other => Ok(other?),
+        }
+    };
+    add_output_column(conn)?;
     // NULL marks a call indexed before this column: see `may_be_secret`.
     if !has("secret")? {
-        conn.execute_batch("ALTER TABLE tool_actions ADD COLUMN secret INTEGER")?;
+        add("secret")?;
+    }
+    // NULL here too: `unsearched` then judges the stored action line.
+    if !has("unsearched")? {
+        add("unsearched")?;
     }
     if !has("call_ref")? {
         conn.execute_batch("ALTER TABLE tool_actions ADD COLUMN call_ref TEXT")?;
@@ -112,6 +127,66 @@ pub(crate) fn ensure(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Two processes can open an old store at once, so the check that decides runs
+/// under the write lock: a second rebuild would drop outputs the first process
+/// has indexed since.
+fn add_output_column(conn: &Connection) -> Result<()> {
+    let done = || -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT (SELECT count(*) FROM pragma_table_info('tool_action_fts') WHERE name='output')
+                  * (SELECT count(*) FROM sqlite_master WHERE name='tool_output_outdated')",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )
+    };
+    if done()? {
+        return Ok(());
+    }
+    let tx = if conn.is_autocommit() {
+        Some(rusqlite::Transaction::new_unchecked(
+            conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?)
+    } else {
+        None
+    };
+    if !done()? {
+        conn.execute_batch("SAVEPOINT tool_output")?;
+        let columns: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('tool_action_fts') WHERE name='output'",
+            [],
+            |r| r.get(0),
+        )?;
+        if columns == 0 {
+            conn.execute_batch(
+                "CREATE VIRTUAL TABLE tool_action_fts_next USING fts5(
+                     tool, action, output, tokenize='porter unicode61');
+                 INSERT INTO tool_action_fts_next(rowid, tool, action)
+                     SELECT rowid, tool, action FROM tool_action_fts;
+                 DROP TABLE tool_action_fts;
+                 ALTER TABLE tool_action_fts_next RENAME TO tool_action_fts;",
+            )?;
+        }
+        // Once a call points at another result, the old output must not be
+        // found any more. A trigger, because an earlier build moves the
+        // pointer too and knows nothing of outputs.
+        conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS tool_output_outdated
+                 AFTER UPDATE OF result_sha256 ON tool_actions
+                 WHEN old.result_sha256 IS NOT new.result_sha256
+             BEGIN
+                 UPDATE tool_action_fts SET output=NULL
+                 WHERE rowid=new.id AND output IS NOT NULL;
+             END;
+             RELEASE tool_output;",
+        )?;
+    }
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 /// The tag a review digest shows for a call: the first 8 hex digits of the
 /// SHA-256 of its id. Short enough for every `T:` line, and resolved back to
 /// one call within the cited session.
@@ -132,6 +207,9 @@ pub(crate) fn digest_ref(tool: &str, id: &Value) -> String {
 const ACTION_CHARS: usize = 600;
 /// What `session --call` returns of a live result.
 const OUTPUT_CHARS: usize = 16000;
+/// The longest output that is indexed for search, whole. A longer one is found
+/// by its action and read back with `session --call`.
+const SEARCH_OUTPUT_CHARS: usize = 2000;
 /// What a reviewed link copies into the store.
 const EXCERPT_CHARS: usize = 4000;
 /// Text is cropped to this before scrubbing, then scrubbed, then cropped to
@@ -161,6 +239,9 @@ struct Call {
     /// On the never-copy list, judged from the complete command: `action` has
     /// lost its line breaks and everything past `ACTION_CHARS`.
     secret: bool,
+    /// Its output stays out of search (`unsearched`), judged from the complete
+    /// command as well.
+    unsearched: bool,
     ts: String,
     line: usize,
 }
@@ -172,6 +253,9 @@ struct ResultPointer {
     len: u64,
     sha256: String,
     is_error: Option<bool>,
+    /// The output as it came, when it is short enough to search. Scrubbed in
+    /// `write`: a search parses every Codex transcript, also unchanged ones.
+    output: Option<String>,
 }
 
 fn token(value: &Value, max: usize) -> Option<String> {
@@ -211,6 +295,18 @@ fn command(value: &Value) -> Option<String> {
 
 /// What ran, by tool: the command, the path, the pattern, the URL, the plan.
 /// File bodies (`Write`, `Edit`) are never part of an action.
+/// What the never-copy rule and `unsearched` judge: the description, or all
+/// arguments when a known tool used a key `describe` does not know. Never
+/// stored, so an edit's text may be part of it.
+fn judged(tool: &str, input: &Value) -> String {
+    let text = describe(tool, input);
+    if text.is_empty() {
+        serde_json::to_string(input).unwrap_or_default()
+    } else {
+        text
+    }
+}
+
 fn describe(tool: &str, input: &Value) -> String {
     match tool {
         "Bash" => field(input, "command").into(),
@@ -263,6 +359,7 @@ fn describe(tool: &str, input: &Value) -> String {
                 "TargetFile",
                 "file_path",
                 "FilePath",
+                "Path",
                 "path",
             ],
         ),
@@ -323,6 +420,7 @@ const FALLBACK_KEYS: &[&str] = &[
     "TargetFile",
     "file_path",
     "FilePath",
+    "Path",
     "path",
     "DirectoryPath",
     "Url",
@@ -422,9 +520,11 @@ impl Extracted {
         let Ok(ts) = scrub::scrub(&crop(ts, 128)) else {
             return;
         };
+        let command = judged(&tool, input);
         self.calls.push(Call {
             call_id,
-            secret: withheld(&describe(&tool, input)),
+            secret: withheld(&command),
+            unsearched: unsearched(&tool, &command),
             tool,
             action,
             ts,
@@ -434,6 +534,7 @@ impl Extracted {
     fn push_result(
         &mut self,
         call_id: Option<String>,
+        v: &Value,
         raw: &str,
         line: usize,
         offset: u64,
@@ -445,14 +546,23 @@ impl Extracted {
             return;
         }
         self.results.push(ResultPointer {
-            call_id,
             line,
             offset,
             len: raw.len() as u64,
             sha256: crate::digest(raw.as_bytes()),
             is_error,
+            output: output_text(v, &call_id)
+                .filter(|text| text.chars().nth(SEARCH_OUTPUT_CHARS).is_none()),
+            call_id,
         });
     }
+}
+
+/// The output as the index stores it: scrubbed, on one line. `None` when it is
+/// empty or cannot be scrubbed.
+fn searchable(text: &str) -> Option<String> {
+    let text = one_line(&scrub::scrub(text).ok()?);
+    (!text.is_empty()).then_some(text)
 }
 
 /// A tool call Codex ran, as its `item_completed` record reports it. Current
@@ -625,7 +735,7 @@ pub(crate) fn extract(
         if let Some(item) = codex_item(v) {
             let id = token(&json!(item.id), 256);
             out.push_call(id.clone(), token(&json!(item.tool), 128), &item.input, ts, line);
-            out.push_result(id, raw, line, offset, item.is_error);
+            out.push_result(id, v, raw, line, offset, item.is_error);
             return;
         }
         if v["type"] != "response_item" {
@@ -662,6 +772,7 @@ pub(crate) fn extract(
             ),
             Some("function_call_output" | "custom_tool_call_output") => out.push_result(
                 token(&p["call_id"], 256),
+                v,
                 raw,
                 line,
                 offset,
@@ -681,7 +792,7 @@ pub(crate) fn extract(
             "tool_call" => {
                 out.push_call(id, token(&data["name"], 128), &data["input"], ts, line)
             }
-            _ => out.push_result(id, raw, line, offset, data["is_error"].as_bool()),
+            _ => out.push_result(id, v, raw, line, offset, data["is_error"].as_bool()),
         }
         return;
     }
@@ -704,6 +815,7 @@ pub(crate) fn extract(
             for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
                 out.push_result(
                     token(&b["tool_use_id"], 256),
+                    v,
                     raw,
                     line,
                     offset,
@@ -800,7 +912,7 @@ pub(crate) fn extract_antigravity(
             // A step still running has no result yet; a later line for the
             // same step replaces the pointer.
             if !matches!(v["status"].as_str(), Some("RUNNING" | "PENDING")) {
-                out.push_result(Some(call_id), raw, line, offset, antigravity_error(v));
+                out.push_result(Some(call_id), v, raw, line, offset, antigravity_error(v));
             }
         }
         _ => {}
@@ -860,8 +972,12 @@ pub(crate) fn write(
     }
     let transcript = transcript.to_str().ok_or(Error::InvalidRequest)?;
     let mut insert = conn.prepare(
-        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref, secret)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
+        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref, secret, unsearched)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
+    )?;
+    // A repeated id keeps its first call, but a result may belong to either.
+    let mut doubt = conn.prepare(
+        "UPDATE tool_actions SET secret=1 WHERE session_id=? AND call_id=? AND secret IS NOT 1",
     )?;
     let mut fts =
         conn.prepare("INSERT INTO tool_action_fts(rowid, tool, action) VALUES (?, ?, ?)")?;
@@ -881,10 +997,13 @@ pub(crate) fn write(
             c.action,
             line,
             call_ref(&c.call_id),
-            c.secret
+            c.secret,
+            c.unsearched
         ])? == 1
         {
             fts.execute(params![conn.last_insert_rowid(), c.tool, c.action])?;
+        } else if c.secret {
+            doubt.execute(params![sid, c.call_id])?;
         }
     }
     // A call can have two result records, one with its outcome and one with its
@@ -894,6 +1013,7 @@ pub(crate) fn write(
                 is_error=coalesce(?, is_error)
          WHERE session_id=? AND call_id=?",
     )?;
+    let mut output = conn.prepare("UPDATE tool_action_fts SET output=? WHERE rowid=?")?;
     for r in ex
         .results
         .iter()
@@ -908,8 +1028,18 @@ pub(crate) fn write(
             sid,
             r.call_id
         ])?;
+        let Some(text) = r.output.as_deref() else {
+            continue;
+        };
+        if let Some((id, call, left_out)) = indexed(conn, sid, &r.call_id)? {
+            let left_out = left_out.unwrap_or_else(|| unsearched(&call.tool, &call.action));
+            // An earlier build may have judged an empty description.
+            if !left_out && !may_be_secret(&call) && !call.action.is_empty() {
+                output.execute(params![searchable(text), id])?;
+            }
+        }
     }
-    drop((insert, fts, update));
+    drop((insert, doubt, fts, update, output));
     // A review may have cited calls of this session before they were indexed.
     resolve_citations(cfg, conn, sid)
 }
@@ -1076,7 +1206,8 @@ fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
 }
 
 /// Where a shell command can start. `\\n` is a line break inside JSON.
-const START: &str = r#"(^|[\r\n;&|({`'"]|\\n|\b(then|do|else|sudo|command|exec|builtin|eval|nohup|time)\b([ \t]+-\S+)*|[ \t]-[a-z]*c|[ \t]--|\b(docker|podman|kubectl|oc|ssh)\b[^\r\n;&|]*)[ \t]*"#;
+/// Variable assignments may stand in front: `LC_ALL=C printenv`.
+const START: &str = r#"(^|[\r\n;&|({`'"]|\\n|\b(then|do|else|sudo|command|exec|builtin|eval|nohup|time)\b([ \t]+-\S+)*|[ \t]-[a-z]*c|[ \t]--|\b(docker|podman|kubectl|oc|ssh)\b[^\r\n;&|]*)[ \t]*([A-Za-z_]\w*=("[^"]*"|'[^']*'|[^\s;&|]*)[ \t]+)*"#;
 /// Where it ends without having run another program.
 const END: &str = r##"[ \t]*($|\\n|\d?>|[\r\n;&|)}`'"#])"##;
 /// `env` with options and assignments only: it prints what it would pass on.
@@ -1088,10 +1219,10 @@ fn never_copy() -> &'static [regex::Regex] {
         [
             r#"(^|[\s/'"=:])\.env(rc)?(\.[\w-]+)*($|[\s'";|&)>])"#,
             r"\.(pem|key|p12|pfx|jks|keystore|kdbx)\b",
-            r"(^|[\s/])id_(rsa|dsa|ecdsa|ed25519)\b",
+            r#"(^|[\s/"'])id_(rsa|dsa|ecdsa|ed25519)\b"#,
             r"\.ssh/|\.aws/|\.gnupg/|\.docker/config\.json|\.kube/config|\.config/gh/hosts",
             r"\.(netrc|npmrc|pypirc|pgpass|git-credentials)\b",
-            r"(^|[\s/])credentials(\.json|\.toml)?\b",
+            r#"(^|[\s/"'])credentials(\.json|\.toml)?\b"#,
             // Commands that print the environment, wherever one can start:
             // a line, a list, a subshell, a quoted script, a remote shell.
             &format!(r"{START}(/\S*/)?printenv\b"),
@@ -1119,6 +1250,69 @@ fn never_copy() -> &'static [regex::Regex] {
 /// `command` is the original text, before it becomes an action line.
 fn withheld(command: &str) -> bool {
     never_copy().iter().any(|re| re.is_match(command))
+}
+
+/// Whether a call's output stays out of search: a read of a source that can be
+/// read again, or a question to LORE itself. A file or page has its current
+/// state at the source, and a stale copy would compete with it: in a benchmark
+/// of 1,154 questions, indexed file content cost 44 right answers and won 26,
+/// command output won 123 and cost none. On 1,187 new questions, leaving reads
+/// out kept the share of right answers (87.7% against 86.9%) and cut wrong
+/// answers from 97 to 44. LORE's answer repeats what is already in the store,
+/// so it would return old answers as new evidence.
+fn unsearched(tool: &str, command: &str) -> bool {
+    reads_source(tool, command) || asks_lore(tool, command)
+}
+
+const READ_TOOLS: &[&str] = &[
+    "Read",
+    "NotebookRead",
+    "WebFetch",
+    "view_file",
+    "read_file",
+    "read_url_content",
+    "view_content_chunk",
+];
+
+/// A read tool, or a shell command that only shows files: `cat`, `head`,
+/// `tail`, `less`, `more`, `bat`, `nl` or `sed -n`, possibly behind `cd`.
+fn reads_source(tool: &str, command: &str) -> bool {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    READ_TOOLS.contains(&tool)
+        || RE
+            .get_or_init(|| {
+                regex::Regex::new(
+                    r"^\s*(cd\s+\S+\s*(&&|;)\s*)?(cat|head|tail|less|more|bat|nl|sed\s+-n)\s[^|;&<>`$]*$",
+                )
+                .expect("static read pattern")
+            })
+            .is_match(command)
+}
+
+fn asks_lore(tool: &str, command: &str) -> bool {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"\blore(-rs|\.py)?["']?\s+(ask|dialectic|consult|search|session|history|belief|evidence|graph|memory|filemap|pending|context|snapshot|inject|refresh|provenance|crosscheck|audit|motd|request|tool-evidence)\b"#,
+        )
+        .expect("static lore command pattern")
+    });
+    tool.starts_with("lore_") || tool.contains("__lore_") || re.is_match(command)
+}
+
+fn indexed(
+    conn: &Connection,
+    sid: &str,
+    call_id: &str,
+) -> Result<Option<(i64, Row, Option<bool>)>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {ROW_COLUMNS}, id, unsearched FROM tool_actions WHERE session_id=? AND call_id=?"
+        ))?
+        .query_row(params![sid, call_id], |r| {
+            Ok((r.get(11)?, row(r)?, r.get(12)?))
+        })
+        .optional()?)
 }
 
 /// The never-copy rule for an indexed call. One indexed by an earlier build has
@@ -1482,7 +1676,7 @@ pub(crate) fn call(cfg: &Config, req: &Value) -> Result<Value> {
     bounded(value)
 }
 
-/// `lore search --actions <terms>`: the action index, current project first.
+/// `lore search --actions <terms>`: the calls only, current project first.
 pub(crate) fn search(cfg: &Config, req: &Value) -> Result<Value> {
     let cwd = crate::beliefs::text(req, "cwd", 4096)?;
     let query = crate::beliefs::text(req, "query", 200)?;
@@ -1495,56 +1689,61 @@ pub(crate) fn search(cfg: &Config, req: &Value) -> Result<Value> {
         .filter(|n| *n <= 100)
         .ok_or(Error::InvalidRequest)?;
     let slug = config::project_slug(Path::new(cwd));
-    let all = req["all"] == true;
     let conn = store::connect(cfg)?;
     ensure(&conn)?;
-    let scopes: &[Option<&str>] = if all {
+    let scopes: &[Option<&str>] = if req["all"] == true {
         &[None]
     } else {
         &[Some(slug.as_str()), None]
     };
+    let exprs = [
+        crate::index::fts_expr(query, " "),
+        crate::index::fts_expr(query, " OR "),
+    ];
+    Ok(json!(hits(&conn, scopes, &exprs, limit)?))
+}
+
+/// The best calls for the first scope and expression that match any, by their
+/// name, action or short output. `snippet` is cut from whichever matched best.
+pub(crate) fn hits(
+    conn: &Connection,
+    scopes: &[Option<&str>],
+    exprs: &[String],
+    limit: u64,
+) -> Result<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.session_id, a.call_id, a.project, a.tool, a.action, a.ts,
+                snippet(tool_action_fts, -1, '[', ']', '…', 24), a.is_error, a.result_sha256
+         FROM tool_action_fts f JOIN tool_actions a ON a.id = f.rowid
+         WHERE tool_action_fts MATCH ? AND (? IS NULL OR a.project = ?)
+         ORDER BY bm25(tool_action_fts) LIMIT ?",
+    )?;
     for scope in scopes {
-        for expr in [
-            crate::index::fts_expr(query, " "),
-            crate::index::fts_expr(query, " OR "),
-        ] {
-            if expr.is_empty() {
-                continue;
-            }
-            let mut stmt = conn.prepare(
-                "SELECT a.session_id, a.call_id, a.project, a.tool, snippet(tool_action_fts, 1, '[', ']', '…', 16), a.is_error, a.result_sha256
-                 FROM tool_action_fts f JOIN tool_actions a ON a.id = f.rowid
-                 WHERE tool_action_fts MATCH ? AND (? IS NULL OR a.project = ?)
-                 ORDER BY bm25(tool_action_fts) LIMIT ?",
-            )?;
-            let mut hits = Vec::new();
-            for h in stmt.query_map(params![expr, scope, scope, limit as i64], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, Option<bool>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                ))
-            })? {
-                let (sid, call_id, project, tool, snippet, is_error, sha) = h?;
-                hits.push(json!({
-                    "session_id": sid,
-                    "call_id": call_id,
-                    "project": project,
-                    "tool": tool,
-                    "snippet": crop(&one_line(&scrub::scrub(&snippet)?), 280),
-                    "outcome": outcome(is_error, sha.is_some()),
+        for expr in exprs.iter().filter(|e| !e.is_empty()) {
+            let mut found = Vec::new();
+            let mut rows = stmt.query(params![expr, scope, scope, limit as i64])?;
+            while let Some(r) = rows.next()? {
+                let shown = |text: String, chars| -> Result<String> {
+                    Ok(crop(&one_line(&scrub::scrub(&text)?), chars))
+                };
+                found.push(json!({
+                    "session_id": r.get::<_, String>(0)?,
+                    "call_id": r.get::<_, String>(1)?,
+                    "project": r.get::<_, String>(2)?,
+                    "ts": r.get::<_, Option<String>>(5)?,
+                    "role": "tool",
+                    "tool": r.get::<_, String>(3)?,
+                    "action": shown(r.get(4)?, 160)?,
+                    "snippet": shown(r.get(6)?, 400)?,
+                    "outcome": outcome(r.get(7)?, r.get::<_, Option<String>>(8)?.is_some()),
                 }));
             }
-            if !hits.is_empty() {
-                return Ok(json!(hits));
+            if !found.is_empty() {
+                return Ok(found);
             }
         }
     }
-    Ok(json!([]))
+    Ok(Vec::new())
 }
 
 fn bounded(value: Value) -> Result<Value> {
@@ -1660,6 +1859,176 @@ mod tests {
         assert_eq!(outcomes, ["error", "ok", "pending"]);
         let hits = search(&cfg, &json!({"cwd":"/elsewhere","query":"retry deploy"})).unwrap();
         assert_eq!(hits[0]["call_id"], "toolu_plan");
+    }
+
+    fn find(cfg: &Config, query: &str) -> Vec<Value> {
+        crate::standalone_ops::search(cfg, &json!({"cwd":"/elsewhere","query":query,"all":true}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn search_finds_short_outputs_and_keeps_secret_and_long_ones_out() {
+        let (_temp, cfg, slug) = fixture();
+        let long = format!("longneedle {}", "x ".repeat(SEARCH_OUTPUT_CHARS / 2));
+        let body = [
+            user_text("what does staging run on? hostneedle"),
+            tool_use("toolu_show", "Bash", json!({"command":"svc show billing"})),
+            tool_result("toolu_show", &format!("region = hostneedle-7\ntoken {SECRET}"), false),
+            tool_use("toolu_env", "Bash", json!({"command":"cat .env"})),
+            tool_result("toolu_env", "PLAIN=envneedle", false),
+            tool_use("toolu_lore", "Bash", json!({"command":"/opt/lore/bin/lore ask \"billing\""})),
+            tool_result("toolu_lore", "echoneedle", false),
+            tool_use("toolu_long", "Bash", json!({"command":"svc logs billing"})),
+            tool_result("toolu_long", &long, false),
+        ]
+        .concat();
+        transcript(&cfg, &slug, "s3", &body);
+        crate::index::index(&cfg, &json!({})).unwrap();
+
+        // Messages come first; the call carries what it takes to read it back.
+        let found = find(&cfg, "hostneedle");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!((&found[0]["role"], &found[1]["role"]), (&json!("user"), &json!("tool")));
+        assert_eq!(found[1]["call_id"], "toolu_show");
+        assert_eq!(found[1]["action"], "svc show billing");
+        assert_eq!(found[1]["outcome"], "ok");
+        let text = serde_json::to_string(&found).unwrap();
+        assert!(text.contains("REDACTED") && !text.contains(SECRET), "{text}");
+
+        for absent in ["envneedle", "echoneedle", "longneedle"] {
+            assert!(find(&cfg, absent).is_empty(), "{absent}");
+        }
+        // A long output is still found by its command.
+        assert_eq!(find(&cfg, "logs billing")[0]["call_id"], "toolu_long");
+
+        let conn = store::connect(&cfg).unwrap();
+        for hidden in ["hostneedle-7", "envneedle"] {
+            assert_eq!(
+                count(&conn, &format!("SELECT count(*) FROM msg WHERE content LIKE '%{hidden}%'")),
+                0
+            );
+            assert_eq!(
+                count(&conn, &format!("SELECT count(*) FROM sync_ops WHERE payload LIKE '%{hidden}%'")),
+                0
+            );
+        }
+        // Re-indexing replaces the rows instead of adding to them.
+        crate::index::index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!(find(&cfg, "hostneedle").len(), 2);
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM tool_action_fts"),
+            count(&conn, "SELECT count(*) FROM tool_actions")
+        );
+    }
+
+    #[test]
+    fn an_index_without_outputs_migrates_and_stays_usable_for_older_builds() {
+        let (_temp, cfg, slug) = fixture();
+        let body = [
+            tool_use("toolu_a", "Bash", json!({"command":"make oldneedle"})),
+            tool_result("toolu_a", "outneedle", false),
+        ]
+        .concat();
+        transcript(&cfg, &slug, "s4", &body);
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER tool_output_outdated;
+             DROP TABLE tool_action_fts;
+             CREATE VIRTUAL TABLE tool_action_fts USING fts5(tool, action, tokenize='porter unicode61');
+             INSERT INTO tool_action_fts(rowid, tool, action) SELECT id, tool, action FROM tool_actions;",
+        )
+        .unwrap();
+        ensure(&conn).unwrap();
+        ensure(&conn).unwrap();
+        assert_eq!(find(&cfg, "oldneedle").len(), 1);
+        assert!(find(&cfg, "outneedle").is_empty());
+        // What an earlier build runs against the migrated table.
+        conn.execute("INSERT INTO tool_action_fts(rowid, tool, action) VALUES (99, 'Bash', 'x')", [])
+            .unwrap();
+        conn.execute("DELETE FROM tool_action_fts WHERE rowid=99", []).unwrap();
+        // The documented way to add the outputs of calls indexed before.
+        crate::index::index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!(find(&cfg, "outneedle").len(), 1);
+        // An earlier build moves the pointer and knows nothing of outputs.
+        conn.execute("UPDATE tool_actions SET result_sha256='other' WHERE call_id='toolu_a'", [])
+            .unwrap();
+        assert!(find(&cfg, "outneedle").is_empty());
+        assert_eq!(find(&cfg, "oldneedle").len(), 1);
+    }
+
+    #[test]
+    fn two_processes_migrating_at_once_keep_the_outputs() {
+        let (_temp, cfg, _) = fixture();
+        let conn = store::connect(&cfg).unwrap();
+        ensure(&conn).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER tool_output_outdated;
+             DROP TABLE tool_action_fts;
+             CREATE VIRTUAL TABLE tool_action_fts USING fts5(tool, action, tokenize='porter unicode61');",
+        )
+        .unwrap();
+        // The first process holds the lock and has not committed yet.
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let other = cfg.clone();
+        let second = std::thread::spawn(move || ensure(&store::connect(&other).unwrap()));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        ensure(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO tool_action_fts(rowid, tool, action, output) VALUES (1, 'Bash', 'x', 'keepneedle')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM tool_action_fts WHERE tool_action_fts MATCH 'keepneedle'"),
+            1
+        );
+    }
+
+    #[test]
+    fn an_output_follows_its_call_across_increments_and_replacements() {
+        let (_temp, cfg, slug) = fixture();
+        let path = cfg.projects.join(&slug).join("s5.jsonl");
+        let mut body = String::new();
+        let mut live = |text: &str| {
+            body.push_str(text);
+            transcript(&cfg, &slug, "s5", &body);
+            let conn = store::connect(&cfg).unwrap();
+            let file = fs::File::open(&path).unwrap();
+            crate::index::index_live_fd(&cfg, &conn, &file, &path).unwrap();
+        };
+        // The command decides, also when the result arrives later, when the
+        // telling part is past the stored action line, and for agent tools.
+        let long = format!("echo {}; lore ask billing", "x".repeat(ACTION_CHARS));
+        live(&tool_use("toolu_env", "Bash", json!({"command":"cat .env"})));
+        live(&tool_use("toolu_ask", "Bash", json!({"command":long})));
+        live(&tool_use("toolu_dia", "Bash", json!({"command":"lore dialectic billing"})));
+        live(&tool_use("toolu_mcp", "mcp__doxa__lore_session_search", json!({"query":"billing"})));
+        live(&tool_use("toolu_path", "read_file", json!({"Path":"/repo/.env"})));
+        live(&tool_use("toolu_read", "Read", json!({"file_path":"/w/README.md"})));
+        live(&tool_use("toolu_cat", "Bash", json!({"command":"cd /w && cat README.md"})));
+        live(&tool_use("toolu_edit", "Edit", json!({"path":"/w/a.rs","old_string":"bodyneedle","new_string":"x"})));
+        live(&tool_use("toolu_ok", "Bash", json!({"command":"svc show"})));
+        for id in ["toolu_env", "toolu_ask", "toolu_dia", "toolu_mcp", "toolu_path", "toolu_read", "toolu_cat"] {
+            live(&tool_result(id, "hiddenneedle", false));
+        }
+        live(&tool_result("toolu_ok", "firstneedle", false));
+        assert!(find(&cfg, "hiddenneedle").is_empty());
+        assert_eq!(find(&cfg, "firstneedle").len(), 1);
+        // An argument the description does not know is judged, never stored.
+        assert!(find(&cfg, "bodyneedle").is_empty());
+        // A second, longer result takes over; the first must not stay behind.
+        live(&tool_result("toolu_ok", &"later ".repeat(SEARCH_OUTPUT_CHARS), false));
+        assert!(find(&cfg, "firstneedle").is_empty());
+        // A repeated id with a secret command withholds whatever follows.
+        live(&tool_use("toolu_ok", "Bash", json!({"command":"cat .env"})));
+        live(&tool_result("toolu_ok", "hiddenneedle", false));
+        assert!(find(&cfg, "hiddenneedle").is_empty());
     }
 
     #[test]
@@ -2454,6 +2823,11 @@ mod tests {
             "kubectl get secret db -o yaml",
             "security find-generic-password -s x -w",
             "/w/tls/server.key",
+            "LC_ALL=C printenv DB_PASSWORD",
+            "cd /w && A=1 B='x y' printenv",
+            "FOO=\"a b\" env",
+            r#"{"Path":"id_rsa"}"#,
+            r#"{"Path":"credentials.json"}"#,
         ] {
             assert!(withheld(hit), "{hit}");
         }
@@ -2475,8 +2849,36 @@ mod tests {
             "set -euo pipefail\ncargo test",
             "docker run --env MODE=ci web make",
             "git config --set x",
+            "CC=gcc make",
+            "RUST_LOG=debug cargo test",
         ] {
             assert!(!withheld(miss), "{miss}");
+        }
+    }
+
+    #[test]
+    fn reads_of_files_and_pages_and_questions_to_lore_stay_out_of_search() {
+        for (tool, command) in [
+            ("Read", "/w/README.md"),
+            ("WebFetch", "https://example.org"),
+            ("view_file", "/w/a.rs"),
+            ("Bash", "cat README.md"),
+            ("Bash", "cd /w && sed -n 1,40p src/main.rs"),
+            ("Bash", "head -50 CHANGELOG.md"),
+            ("Bash", "lore ask billing"),
+            ("mcp__doxa__lore_session_search", "billing"),
+        ] {
+            assert!(unsearched(tool, command), "{tool} {command}");
+        }
+        for (tool, command) in [
+            ("Bash", "cargo test"),
+            ("Bash", "cat build.log | grep error"),
+            ("Bash", "kubectl get pods"),
+            ("Bash", "git log --oneline -5"),
+            ("Bash", "terraform apply"),
+            ("Grep", "region src/"),
+        ] {
+            assert!(!unsearched(tool, command), "{tool} {command}");
         }
     }
 

@@ -304,6 +304,8 @@ fn open_regular(path: &Path) -> Result<File> {
     Ok(parent)
 }
 
+/// Raise when the parser judges a native transcript differently.
+const CODEX_FILES_FORMAT: &str = "1";
 fn stamp(st: &fs::Metadata) -> String {
     format!(
         "{}:{}",
@@ -902,40 +904,69 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
     let mut conn = store::connect(cfg)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let threads = doxa_threads(cfg)?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS index_state(key TEXT PRIMARY KEY,value TEXT)")?;
-    let state = serde_json::to_string(&threads).map_err(|_| Error::Unavailable)?;
-    let previous = tx
-        .query_row(
-            "SELECT value FROM index_state WHERE key='codex_sidecar_threads'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
+    // What a full parse of a native transcript found: its thread and whether it
+    // holds a session to index, nothing to index (a subagent, no header), or
+    // too much. Codex keeps gigabytes of these files, so an unchanged one must
+    // not be read again to learn that.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS index_state(key TEXT PRIMARY KEY,value TEXT);
+         CREATE TABLE IF NOT EXISTS codex_files(
+             path TEXT PRIMARY KEY, stamp TEXT NOT NULL, thread TEXT,
+             holds TEXT NOT NULL CHECK (holds IN ('session','nothing','too_much')))",
+    )?;
+    // A later parser may judge a file otherwise: a new format starts over.
+    let format: Option<String> = tx
+        .query_row("SELECT value FROM index_state WHERE key='codex_files_format'", [], |r| {
+            r.get(0)
+        })
         .optional()?;
+    if format.as_deref() != Some(CODEX_FILES_FORMAT) {
+        tx.execute_batch("DELETE FROM codex_files")?;
+        tx.execute(
+            "INSERT OR REPLACE INTO index_state(key,value) VALUES('codex_files_format',?)",
+            [CODEX_FILES_FORMAT],
+        )?;
+    }
+    let known: BTreeMap<String, (String, Option<String>, String)> = tx
+        .prepare("SELECT path,stamp,thread,holds FROM codex_files")?
+        .query_map([], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    crate::tool_actions::ensure(&tx)?;
+    let state = serde_json::to_string(&threads).map_err(|_| Error::Unavailable)?;
     let mut stmt = tx.prepare("SELECT path,stamp FROM files")?;
-    let mut cached: BTreeMap<String, Option<String>> = stmt
+    let cached: BTreeMap<String, Option<String>> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<std::result::Result<_, _>>()?;
     drop(stmt);
-    if previous.as_ref() != Some(&state) {
-        for path in cached
-            .keys()
-            .filter(|p| Path::new(p).starts_with(&cfg.codex_sessions))
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            tx.execute("DELETE FROM files WHERE path=?", [&path])?;
-            cached.remove(&path);
-        }
-    }
+    // An earlier build sharing the store compares this value and starts over
+    // when it differs, so it stays up to date.
     tx.execute(
         "INSERT OR REPLACE INTO index_state(key,value) VALUES('codex_sidecar_threads',?)",
         [state],
     )?;
     for thread in &threads {
         let sid = format!("codex:{thread}");
+        // `msg` has no index on the session, so each delete reads all of it.
+        let indexed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)
+                 OR EXISTS(SELECT 1 FROM tool_actions WHERE session_id=?1)",
+            [&sid],
+            |r| r.get(0),
+        )?;
+        if !indexed {
+            continue;
+        }
         tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
         crate::tool_actions::delete_session(&tx, &sid)?;
         tx.execute("DELETE FROM sessions WHERE session_id=?", [sid])?;
+        // Also a rollout that is absent now: back unchanged, it must be read
+        // again once DOXA lets go of the thread.
+        tx.execute(
+            "DELETE FROM files WHERE path IN (SELECT path FROM codex_files WHERE thread=?)",
+            [thread],
+        )?;
     }
     let mut claude = Vec::new();
     collect(&cfg.projects, 0, &mut claude, ".jsonl")?;
@@ -954,27 +985,48 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         let st = descriptor(&file)?;
         let pathkey = path.to_string_lossy().into_owned();
         let current = stamp(&st);
-        // Full parsing precedes native-cache admission: session_meta may occur
-        // after a large preamble, and a new sidecar must still remove duplicates.
-        let parsed = if native {
-            match parse_transcript_actions_fd(&file, true) {
-                Ok(parsed) => Some(parsed),
-                Err(Error::TooLarge) => {
-                    refused += 1;
-                    continue;
+        // Which file this is, beyond its time and size: a rollout recreated
+        // with both preserved may belong to another thread.
+        let identity_stamp = format!("{current}:{}:{}", st.dev(), st.ino());
+        // Only a full parse tells whose native transcript this is: session_meta
+        // may follow a large preamble. Its answer holds until the file changes,
+        // while the set of DOXA threads can change at any time.
+        let mut parsed = None;
+        if native {
+            let (thread, holds) = match known.get(&pathkey) {
+                Some((stamp, thread, holds)) if !force && *stamp == identity_stamp => {
+                    (thread.clone(), holds.clone())
                 }
-                Err(error) => return Err(error),
+                _ => {
+                    let (thread, holds) = match parse_transcript_actions_fd(&file, true) {
+                        Ok(found) => {
+                            let meta = &found.0;
+                            let thread = meta.session_id.clone();
+                            let session = thread.as_deref().is_some_and(config::valid_id)
+                                && meta.cwd.is_some()
+                                && !meta.internal;
+                            parsed = Some(found);
+                            (thread, if session { "session" } else { "nothing" })
+                        }
+                        Err(Error::TooLarge) => (None, "too_much"),
+                        Err(error) => return Err(error),
+                    };
+                    tx.execute(
+                        "INSERT OR REPLACE INTO codex_files(path,stamp,thread,holds) VALUES(?,?,?,?)",
+                        params![pathkey, identity_stamp, thread, holds],
+                    )?;
+                    (thread, holds.to_owned())
+                }
+            };
+            if holds == "too_much" {
+                refused += 1;
+                continue;
             }
-        } else {
-            None
-        };
-        if let Some((meta, _, _)) = &parsed {
-            if meta
-                .session_id
-                .as_ref()
-                .is_some_and(|id| threads.contains(id))
-            {
+            if thread.is_some_and(|id| threads.contains(&id)) {
                 tx.execute("DELETE FROM files WHERE path=?", [&pathkey])?;
+                continue;
+            }
+            if holds == "nothing" {
                 continue;
             }
         }
@@ -986,7 +1038,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         // must not roll back the whole run and freeze every other session.
         let (meta, rows, actions) = match parsed {
             Some(v) => v,
-            None => match parse_transcript_actions_fd(&file, false) {
+            None => match parse_transcript_actions_fd(&file, native) {
                 Ok(parsed) => parsed,
                 Err(Error::TooLarge) => {
                     refused += 1;
@@ -1009,10 +1061,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             continue;
         }
         let (sid, project) = if native {
-            let Some(id) = meta.session_id.as_deref().filter(|s| config::valid_id(s)) else {
-                continue;
-            };
-            let Some(cwd) = meta.cwd.as_deref() else {
+            let (Some(id), Some(cwd)) = (meta.session_id.as_deref(), meta.cwd.as_deref()) else {
                 continue;
             };
             if meta.internal {
@@ -1262,6 +1311,33 @@ mod tests {
             .unwrap();
         assert_eq!(content, "descriptor truth");
     }
+    #[test]
+    fn an_unchanged_native_transcript_is_judged_without_reading_it_again() {
+        let (_temp, cfg) = fixture();
+        fs::create_dir_all(&cfg.codex_sessions).unwrap();
+        let write = |name: &str, meta: Value| {
+            let row = json!({"type":"response_item","timestamp":"now","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("{name} fact")}]}});
+            let head = json!({"type":"session_meta","payload":meta});
+            fs::write(cfg.codex_sessions.join(format!("{name}.jsonl")), format!("{head}\n{row}\n")).unwrap();
+        };
+        write("main", json!({"id":"thread-main","cwd":"/w"}));
+        write("sub", json!({"id":"thread-sub","cwd":"/w","parent_thread_id":"thread-main"}));
+        let run = || index(&cfg, &json!({})).unwrap();
+        assert_eq!(run()["indexed"], 1);
+        // The stored answer now contradicts both files. Only a pass that reads
+        // them again would notice.
+        let conn = store::connect(&cfg).unwrap();
+        conn.execute("UPDATE codex_files SET holds='too_much'", []).unwrap();
+        let second = run();
+        assert_eq!((&second["indexed"], &second["refused"]), (&json!(0), &json!(2)));
+        // A changed file is read again, and so is every file on request.
+        write("main", json!({"id":"thread-main","cwd":"/w","more":"changed"}));
+        assert_eq!(run()["indexed"], 1);
+        assert_eq!(run()["indexed"], 0);
+        assert_eq!(index(&cfg, &json!({"force":true})).unwrap()["indexed"], 1);
+        assert_eq!(count(&conn), 1);
+    }
+
     #[test]
     fn native_codex_late_header_dedup_recovers_when_owned_sidecar_disappears() {
         let (_temp, cfg) = fixture();

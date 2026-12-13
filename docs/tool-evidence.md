@@ -40,7 +40,7 @@ A review runs in the background through the CLI of the harness that wrote the se
 
 ## Actions, outputs and excerpts
 
-`lore index` also records each tool call from Claude Code, Codex and DOXA transcripts, and Antigravity's `Stop` hook does the same for its transcript: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. Results are not copied.
+`lore index` also records each tool call from Claude Code, Codex and DOXA transcripts, and Antigravity's `Stop` hook does the same for its transcript: the tool name, its arguments reduced to one scrubbed line of at most 600 characters, and a pointer to its result (the byte offset, length and SHA-256 of the transcript line that holds it). File bodies passed to **Write** or **Edit** are not part of the action. An output of at most 2,000 characters goes into the same index, scrubbed and on one line, so **lore search** and **lore ask** can find it. Left out are reads of files and web pages, whose current state is at the source; commands from the withheld list below; and LORE's own queries.
 
 Codex runs shell commands from inside a script and writes an `item_completed` record for each command and MCP call, with the command, its exit code and its output. LORE indexes those records under the item's id. It leaves out the script when it only ran commands that all have a record, and keeps it otherwise. DOXA writes `tool_call`, `tool_result` and `tool_result_detail` records for its Codex sessions; LORE indexes them under the DOXA session.
 
@@ -53,6 +53,6 @@ Antigravity writes one step per line. Each call listed in a `PLANNER_RESPONSE` s
 
 Action rows, pointers and excerpts are local. They are never written to the session message index or the sync log.
 
-A store indexed before actions existed records them only for lines written since. Run **lore index --force** once to index the calls of existing transcripts.
+A store indexed before actions existed records them only for lines written since. The same holds for outputs, which are searchable since 0.62.44. Run **lore index --force** once to index the calls and short outputs of existing transcripts.
 
 [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Antigravity hooks](https://antigravity.google/docs/build-plugins/#lifecycle-hooks)
