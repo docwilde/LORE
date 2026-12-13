@@ -33,8 +33,9 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.43 can ask the model for [short answers](#short-answers). This is off by default.
-[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.43)
+LORE 0.62.44 finds commands and short tool outputs in session search. Run
+`lore index --force` once to add older calls.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.44)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.
@@ -42,7 +43,7 @@ LORE 0.62.43 can ask the model for [short answers](#short-answers). This is off 
   demand, or enable experimental, bounded graph context.
 - **Session search.** SQLite FTS5 searches indexed Claude Code, Codex,
   Antigravity, and DOXA transcripts locally: messages, commands and short
-  command outputs.
+  tool outputs.
 - **Team sharing.** Publish selected session summaries, project beliefs, and
   exact skill revisions to a team account. [Team sharing guide](docs/team-sharing.md)
 - **File maps.** A short `path — purpose` guide to important project files.
