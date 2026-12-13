@@ -1256,8 +1256,10 @@ fn withheld(command: &str) -> bool {
 /// read again, or a question to LORE itself. A file or page has its current
 /// state at the source, and a stale copy would compete with it: in a benchmark
 /// of 1,154 questions, indexed file content cost 44 right answers and won 26,
-/// command output won 123 and cost none. LORE's answer repeats what is already
-/// in the store, so it would return old answers as new evidence.
+/// command output won 123 and cost none. On 1,187 new questions, leaving reads
+/// out kept the share of right answers (87.7% against 86.9%) and cut wrong
+/// answers from 97 to 44. LORE's answer repeats what is already in the store,
+/// so it would return old answers as new evidence.
 fn unsearched(tool: &str, command: &str) -> bool {
     reads_source(tool, command) || asks_lore(tool, command)
 }
