@@ -101,8 +101,8 @@ answer, and "don't know" is then right. [Method, limits and data](docs/benchmark
   on accuracy for every model, and higher on precision (89–98% against
   84–93%). LORE 0.62.45 stays within a point of 0.62.44 on accuracy.
 - **Long histories.** The full history wins by 7–13 accuracy points against
-  LORE 0.62.44. LORE 0.62.45 closes most of it for the Claude models: Opus
-  88.0% against 95.3%, Sonnet 90.0% against 95.3%, Haiku 90.0% against 90.7%.
+  LORE 0.62.44. LORE 0.62.45 narrows it for the Claude models: Haiku 90.0%
+  against 90.7%, Sonnet 90.0% against 95.3%, Opus 88.0% against 95.3%.
 - **Small models gain as much as large ones.** Over all 300 questions, Haiku 5.5
   with LORE 0.62.45 scores 91.3%, as high as with the full history (91.0%) on
   8% of its tokens. With no memory every model says "don't know" and scores 27%.
