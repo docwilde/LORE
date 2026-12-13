@@ -1258,8 +1258,10 @@ fn withheld(command: &str) -> bool {
 /// of 1,154 questions, indexed file content cost 44 right answers and won 26,
 /// command output won 123 and cost none. On 1,187 new questions, leaving reads
 /// out kept the share of right answers (87.7% against 86.9%) and cut wrong
-/// answers from 97 to 44. LORE's answer repeats what is already in the store,
-/// so it would return old answers as new evidence.
+/// answers from 97 to 44. Measured again with 0.62.45's 24 + 12 session hits:
+/// indexing reads raised wrong answers from 57 to 103 and lost 30 values the
+/// user had stated. LORE's answer repeats what is already in the store, so it
+/// would return old answers as new evidence.
 fn unsearched(tool: &str, command: &str) -> bool {
     reads_source(tool, command) || asks_lore(tool, command)
 }
@@ -1700,7 +1702,7 @@ pub(crate) fn search(cfg: &Config, req: &Value) -> Result<Value> {
         crate::index::fts_expr(query, " "),
         crate::index::fts_expr(query, " OR "),
     ];
-    Ok(json!(hits(&conn, scopes, &exprs, limit)?))
+    Ok(json!(hits(&conn, scopes, &exprs, limit, req["distinct"] == true)?))
 }
 
 /// The best calls for the first scope and expression that match any, by their
@@ -1710,7 +1712,15 @@ pub(crate) fn hits(
     scopes: &[Option<&str>],
     exprs: &[String],
     limit: u64,
+    distinct: bool,
 ) -> Result<Vec<Value>> {
+    // As for messages (`standalone_ops::message_hits`): a call whose snippet
+    // repeats an earlier one's is skipped, from a larger pool of rows.
+    let rows_read = if distinct {
+        (crate::standalone_ops::DISTINCT_POOL as u64).max(limit)
+    } else {
+        limit
+    };
     let mut stmt = conn.prepare(
         "SELECT a.session_id, a.call_id, a.project, a.tool, a.action, a.ts,
                 snippet(tool_action_fts, -1, '[', ']', '…', 24), a.is_error, a.result_sha256
@@ -1721,11 +1731,16 @@ pub(crate) fn hits(
     for scope in scopes {
         for expr in exprs.iter().filter(|e| !e.is_empty()) {
             let mut found = Vec::new();
-            let mut rows = stmt.query(params![expr, scope, scope, limit as i64])?;
+            let mut seen = std::collections::BTreeSet::new();
+            let mut rows = stmt.query(params![expr, scope, scope, rows_read as i64])?;
             while let Some(r) = rows.next()? {
                 let shown = |text: String, chars| -> Result<String> {
                     Ok(crop(&one_line(&scrub::scrub(&text)?), chars))
                 };
+                let snippet = shown(r.get(6)?, 400)?;
+                if distinct && !seen.insert(crate::standalone_ops::hit_text(&snippet)) {
+                    continue;
+                }
                 found.push(json!({
                     "session_id": r.get::<_, String>(0)?,
                     "call_id": r.get::<_, String>(1)?,
@@ -1734,9 +1749,12 @@ pub(crate) fn hits(
                     "role": "tool",
                     "tool": r.get::<_, String>(3)?,
                     "action": shown(r.get(4)?, 160)?,
-                    "snippet": shown(r.get(6)?, 400)?,
+                    "snippet": snippet,
                     "outcome": outcome(r.get(7)?, r.get::<_, Option<String>>(8)?.is_some()),
                 }));
+                if found.len() as u64 == limit {
+                    break;
+                }
             }
             if !found.is_empty() {
                 return Ok(found);
@@ -2880,6 +2898,53 @@ mod tests {
         ] {
             assert!(!unsearched(tool, command), "{tool} {command}");
         }
+    }
+
+    #[test]
+    fn distinct_search_gives_a_repeated_line_one_slot() {
+        let (_temp, cfg, slug) = fixture();
+        let mut body = String::new();
+        for _ in 0..6 {
+            body += &user_text("billing, again");
+        }
+        body += &user_text("billing deploys from the trunk branch for every release");
+        body += &user_text("billing runs on CircleCI for every build it makes");
+        for i in 0..4 {
+            body += &tool_use(&format!("toolu_{i}"), "Bash", json!({"command":"svc show billing"}));
+            body += &tool_result(&format!("toolu_{i}"), "billing ok", false);
+        }
+        body += &tool_use("toolu_log", "Bash", json!({"command":"svc logs billing"}));
+        body += &tool_result("toolu_log", "billing restarted", false);
+        transcript(&cfg, &slug, "s9", &body);
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let search = |distinct: bool| {
+            crate::standalone_ops::search(
+                &cfg,
+                &json!({"cwd":"/elsewhere","query":"billing","all":true,"or_only":true,"limit":3,"distinct":distinct}),
+            )
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+        };
+        let text = |hits: &[Value], role: &str| -> Vec<String> {
+            hits.iter()
+                .filter(|h| (h["role"] == "tool") == (role == "tool"))
+                .map(|h| crate::standalone_ops::hit_text(h["snippet"].as_str().unwrap()))
+                .collect()
+        };
+        let plain = search(false);
+        let messages = text(&plain, "user");
+        assert_eq!(messages.len(), 3);
+        assert!(messages.iter().all(|m| m.starts_with("billing, again")), "{messages:?}");
+        let distinct = search(true);
+        let messages = text(&distinct, "user");
+        assert_eq!(messages.len(), 3, "{distinct:?}");
+        assert_eq!(messages.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("trunk")) && messages.iter().any(|m| m.contains("circleci")));
+        let calls = text(&distinct, "tool");
+        assert_eq!(calls.len(), 2, "{distinct:?}");
+        assert_ne!(calls[0], calls[1]);
     }
 
     #[test]

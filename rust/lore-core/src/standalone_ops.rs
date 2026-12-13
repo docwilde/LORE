@@ -1614,7 +1614,10 @@ pub fn search(cfg: &Config, req: &Value) -> Result<Value> {
     } else {
         vec![crate::index::fts_expr(query, " "), any]
     };
-    let (mut found, scope) = message_hits(&conn, &scopes, &exprs, limit)?;
+    // `distinct` skips a hit whose text repeats an earlier one's, so a line said
+    // in many sessions takes one slot, not all of them.
+    let distinct = req["distinct"] == true;
+    let (mut found, scope) = message_hits(&conn, &scopes, &exprs, limit, distinct)?;
     // Ranked apart, because scores of two indexes do not compare, and fewer of
     // them: a long session holds far more calls than messages.
     crate::tool_actions::ensure(&conn)?;
@@ -1629,7 +1632,7 @@ pub fn search(cfg: &Config, req: &Value) -> Result<Value> {
     let mut used = size(&json!(found))?;
     // Once this project answered, calls of other projects are only noise.
     let scopes = &scopes[..=scope];
-    for call in crate::tool_actions::hits(&conn, scopes, &exprs, calls)? {
+    for call in crate::tool_actions::hits(&conn, scopes, &exprs, calls, distinct)? {
         used += size(&call)? + 512;
         if used > crate::MAX_FRAME_BYTES / 2 {
             break;
@@ -1638,6 +1641,21 @@ pub fn search(cfg: &Config, req: &Value) -> Result<Value> {
     }
     Ok(json!(found))
 }
+/// Rows read per index when `distinct` skips repeats, so that the slots still
+/// fill when one line was said in many sessions.
+pub(crate) const DISTINCT_POOL: usize = 200;
+
+/// What `distinct` compares: the snippet without its match marks, case or
+/// spacing.
+pub(crate) fn hit_text(snippet: &str) -> String {
+    snippet
+        .replace(['[', ']'], "")
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The best messages and the index of the scope that held them, the last one
 /// when none matched.
 fn message_hits(
@@ -1645,15 +1663,25 @@ fn message_hits(
     scopes: &[Option<&str>],
     exprs: &[String],
     limit: usize,
+    distinct: bool,
 ) -> Result<(Vec<Value>, usize)> {
+    let rows = if distinct { DISTINCT_POOL.max(limit) } else { limit };
     for (i, scope) in scopes.iter().enumerate() {
         for expr in exprs {
             let mut stmt=conn.prepare("SELECT m.session_id,m.project,m.ts,m.role,snippet(msg,4,'[',']','…',16),bm25(msg) FROM msg m WHERE msg MATCH ? AND (? IS NULL OR project=?) ORDER BY bm25(msg) LIMIT ?")?;
-            let mut cursor = stmt.query(params![expr, scope, scope, limit as i64])?;
+            let mut cursor = stmt.query(params![expr, scope, scope, rows as i64])?;
             let mut budget = crate::MAX_FRAME_BYTES;
             let mut hits = Vec::new();
+            let mut seen = BTreeSet::new();
             while let Some(row) = cursor.next()? {
-                hits.push(json!({"session_id":crate::graph::db_text(row,0,134,&mut budget)?,"project":crate::graph::db_optional_text(row,1,4096,&mut budget)?,"ts":crate::graph::db_text(row,2,128,&mut budget)?,"role":crate::graph::db_text(row,3,32,&mut budget)?,"snippet":crate::scrub::scrub(&crate::graph::db_text(row,4,65536,&mut budget)?)?,"score":row.get::<_,f64>(5)?}));
+                let hit = json!({"session_id":crate::graph::db_text(row,0,134,&mut budget)?,"project":crate::graph::db_optional_text(row,1,4096,&mut budget)?,"ts":crate::graph::db_text(row,2,128,&mut budget)?,"role":crate::graph::db_text(row,3,32,&mut budget)?,"snippet":crate::scrub::scrub(&crate::graph::db_text(row,4,65536,&mut budget)?)?,"score":row.get::<_,f64>(5)?});
+                if distinct && !seen.insert(hit_text(hit["snippet"].as_str().unwrap_or(""))) {
+                    continue;
+                }
+                hits.push(hit);
+                if hits.len() == limit {
+                    break;
+                }
             }
             if !hits.is_empty() {
                 return Ok((hits, i));
@@ -1788,12 +1816,23 @@ pub fn consult(cfg: &Config, req: &Value, ask: bool) -> Result<Value> {
         json!({"matches":matches,"steer":steer,"cite_only":cite,"related_by_structure":related,"structure_error":graph_error,"calibration_min_outcomes":3,"note":"Confidence is deriver-claimed until the outcome ledger admits calibration. Structural relations never establish evidence or influence."}),
     )
 }
+/// Message hits `ask` returns; calls get half as many (`search`).
+pub(crate) const ASK_SESSION_HITS: usize = 24;
 pub fn ask(cfg: &Config, req: &Value) -> Result<Value> {
     let mut search_req = req.clone();
     search_req["all"] = json!(true);
     search_req["limit"] = json!(12);
     search_req["or_only"] = json!(true);
-    let sessions = search(cfg, &search_req)?;
+    // Sessions: 24 messages and 12 calls, a repeated line once. Run 3 of the
+    // benchmark (docs/benchmark.md#long-histories) lost answers when repeated
+    // chatter filled the 12 + 6 slots of 0.62.44; beliefs keep their 12. On
+    // 1,187 questions not used to design it, Sonnet 5.5 answered 89.4% right
+    // against 87.7% (40 gained, 20 lost), with no significant rise in wrong
+    // answers (57 against 50). Evidence grew from about 340 to 460 tokens.
+    let mut session_req = search_req.clone();
+    session_req["limit"] = json!(ASK_SESSION_HITS);
+    session_req["distinct"] = json!(true);
+    let sessions = search(cfg, &session_req)?;
     let beliefs = if cfg.disabled("LORE_DISABLE_BELIEFS") {
         json!({"disabled":true})
     } else {

@@ -392,7 +392,7 @@ fn session_search(cfg: &Config, identity: &Value, args: &Value) -> Result<Value>
     let calls = u64::try_from(limit).unwrap_or(0).div_ceil(2);
     // Once this project answered, calls of other projects are only noise.
     let scopes = &scopes[..if out["scope"] == "project" { 1 } else { 2 }];
-    let mut calls = crate::tool_actions::hits(&conn, scopes, &exprs, calls)?;
+    let mut calls = crate::tool_actions::hits(&conn, scopes, &exprs, calls, false)?;
     // A reply over the frame limit fails whole: calls fill half of it at most.
     let mut used = serde_json::to_vec(&out).map_err(|_| Error::Unavailable)?.len();
     calls.retain(|call| {
