@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.62.43 — 2026-12-13
+
+**Short answers**
+
+- Add `LORE_SHORT_ANSWERS`, off by default. `1` asks the model for short sentences, `caveman` for
+  fragments. It works in Claude Code, Codex and Antigravity. Code, commits and warnings stay normal.
+- In one run of 8 questions with Sonnet 5.5, replies had 30% fewer tokens with `1` and 38% fewer
+  with `caveman`. The request itself adds about 200 tokens to a session.
+- Claude Code switches it on from the next prompt, Codex and Antigravity from the next session. To
+  switch it off in an open session, restart that session.
+
 ## 0.62.42 — 2026-12-13
 
 **Changed facts**

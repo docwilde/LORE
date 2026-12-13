@@ -300,6 +300,7 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_NOTIFY_ICON` | `assets/logo.svg` | icon-theme name, or a path that exists |
 | `LORE_AGENT_ID` | `main` | names the deriving agent; lands on proposals as `derived_by` and on every skill outcome |
 | `LORE_SCOPE` | `all` | default tier for `snapshot`/`inject`: `user`, `project` or `all` |
+| `LORE_SHORT_ANSWERS` | unset | `1` asks the model for short replies, `caveman` for fragments instead of sentences. The request is part of the memory snapshot, so `LORE_DISABLE_INJECT` turns it off too. Code, commits, documents and warnings keep their normal form |
 | `LORE_STREAM_INDEX` | unset | `1` streams the growing transcript into the index every prompt |
 | `LORE_CONSULT` | unset | `1` enables act-time `lore consult` |
 | `LORE_DISABLE_INJECT` | unset | snapshot off; manual `lore snapshot`/`inject` keep working |

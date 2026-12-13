@@ -33,8 +33,8 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.42 keeps a changed fact instead of counting it as a confirmation of the old one.
-[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.42)
+LORE 0.62.43 can ask the model for [short answers](#short-answers). This is off by default.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.43)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.
@@ -252,6 +252,23 @@ With graph context enabled, `lore graph context --prompt "topic terms"` reads
 the block explicitly. `lore graph stats`, `lore graph neighbours <id>`, and the
 MCP tool `lore_belief_neighbours` support on-demand inspection and traversal.
 Graph-retrieved beliefs retain their own evidence and citation status.
+
+## Short answers
+
+LORE can ask the model to keep its replies short. This is off by default:
+
+```sh
+lore config set LORE_SHORT_ANSWERS 1        # short, whole sentences
+lore config set LORE_SHORT_ANSWERS caveman  # fragments: "Tests red. Fixed, 214 pass."
+lore config unset LORE_SHORT_ANSWERS        # off
+```
+
+It changes only what the model says to you. Code, commit messages, documents,
+security warnings and questions before an irreversible step stay as they are.
+Claude Code switches it on from the next prompt, Codex and Antigravity from the
+next session. To switch it off in an open session, restart that session. In one run of 8 questions with Claude Sonnet 5.5, the replies
+had 30% fewer tokens with `1` and 38% fewer with `caveman`. Coding sessions
+save less, because most of their output is tool calls and code.
 
 ## Review and cleanup
 

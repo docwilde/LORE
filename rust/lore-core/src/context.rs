@@ -151,6 +151,29 @@ fn freshness_rule(policy: RefreshPolicy, engine: &str) -> String {
         "- This snapshot is injected once, at session start: a write lands in your files immediately but reaches context next session. Read it back with lore-rs memory show.".into()
     }
 }
+/// How `LORE_SHORT_ANSWERS` is set: short sentences, fragments, or not at all.
+pub(crate) fn short_answers(cfg: &Config) -> Option<&'static str> {
+    match cfg.var("LORE_SHORT_ANSWERS").ok()?.trim() {
+        "" | "0" => None,
+        "caveman" => Some("caveman"),
+        _ => Some("1"),
+    }
+}
+/// The style changes what the model says to the user, never what it writes
+/// elsewhere or what it must report.
+fn answer_style(level: &str) -> String {
+    let form = if level == "caveman" {
+        "Fragments, not sentences. Drop articles, filler, politeness and every word whose loss leaves the meaning clear. Example: \"Tests red. parse() drops last line. Fixed, 214 pass.\""
+    } else {
+        "Short, whole sentences. Cut filler, hedging and repetition."
+    };
+    format!("## Answer style (LORE_SHORT_ANSWERS={level}, switched on by the user)\n\
+        Keep your replies in this conversation short:\n\
+        - Start with the answer or result. No preamble, no recap of the question, no closing offer.\n\
+        - {form}\n\
+        - Keep every fact the user needs: numbers, paths, commands, errors, what failed and what you did not check.\n\
+        Write as usual wherever else: code, comments, commit messages, pull requests, documents, memory entries, quoted commands and errors, security warnings, and questions before a step that cannot be undone. If the user asks for more detail or another style, do that. This section applies until a newer snapshot comes without it.")
+}
 pub fn build_context(
     cfg: &Config,
     cwd: &Path,
@@ -265,6 +288,9 @@ pub fn build_context(
     parts.extend(["Rules:".into(),"- Store durable facts in curated user memory (preferences/style) or project memory (repo environment/conventions/workarounds); model writes stage for human approval.".into(),
         "- Caps are hard. Consolidate past 80%; over-cap writes fail instead of truncating.".into(),freshness_rule(policy,engine),
         "- RETRIEVAL LADDER: (1) this snapshot; (2) file map; (3) belief store; (4) session index; only if all four miss, re-derive or measure fresh.".into()]);
+    if let Some(level) = short_answers(cfg).filter(|_| scope == "all") {
+        parts.extend([String::new(), answer_style(level)]);
+    }
     let text = parts.join("\n");
     if text.len() > crate::MAX_FRAME_BYTES {
         return Err(Error::TooLarge);
