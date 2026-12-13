@@ -77,8 +77,8 @@ Use `/lore:filemap` to inspect file maps; `LORE_FILEMAP_CAP` and
 Eight models answered 300 synthetic questions about facts that changed over
 earlier coding sessions, once with LORE 0.62.44 session search and once with
 the full history pasted in. Opus, Sonnet and Haiku 5.5 also answered with LORE
-0.62.45, Mem0 and Mem0g; the other models follow when their usage windows
-reset. Questions come from the [LEDGER](https://arxiv.org/abs/2611.20927)
+0.62.45, Mem0 and Mem0g; LORE 0.62.45 follows for the other models when their
+usage windows reset. Questions come from the [LEDGER](https://arxiv.org/abs/2611.20927)
 generator; some have no answer, and "don't know" is then right.
 [Method, limits and data](docs/benchmark.md)
 
@@ -151,7 +151,8 @@ stored the same histories: gpt-4.1-mini extracted the facts, and Neo4j held
 Mem0g's graph. Opus, Sonnet and Haiku 5.5 answered from Mem0's 10 memories
 closest to the question, plus Mem0g's 5 top relations, with the same prompt.
 Each ran once as shipped and once with a coding extraction prompt, as LEDGER
-did; the charts show the coding prompt.
+did for Mem0. The coding prompt was added after the shipped results were
+seen; the charts show it.
 [Setup and limits](docs/benchmark.md#mem0-and-mem0g)
 
 - **LORE 0.62.45 scores 24–27 points higher.** Over all 300 questions LORE
@@ -164,11 +165,11 @@ did; the charts show the coding prompt.
   a wrong value and a false "don't know", where the value is not among the
   memories it returns.
 - **The graph adds nothing measurable.** Mem0g and Mem0 differ by at most 7
-  questions either way (p ≥ 0.29). Mem0g makes 5.1–5.3 model calls per stored
-  session against Mem0's 1.6–1.7, and one more per question.
+  questions either way (p > 0.28). Mem0g makes 6.6–6.9 model calls per stored
+  session against Mem0's 2.0–2.2, and one more per question.
 - **Mem0 sends fewer tokens and pays to store.** Mem0 adds 222–263 memory
   tokens per question and Mem0g 309–431, against LORE 0.62.45's 552–831.
-  Storing 1,000 sessions costs Mem0 $1.34 and Mem0g $2.49 at gpt-4.1-mini
+  Storing 1,000 sessions costs Mem0 $1.75 and Mem0g $3.25 at gpt-4.1-mini
   prices; LORE's session index makes no model call.
 
 <details>
@@ -195,16 +196,16 @@ did; the charts show the coding prompt.
 | Haiku 5.5 | Earlier values, of 54 | 46 | 4 | 5 | 3 | 3 | 49 |
 | Haiku 5.5 | False "don't know" | 18 | 91 | 83 | 74 | 77 | 5 |
 | All three | Memory tokens, short / long | 552 / 831 | 204 / 276 | 291 / 433 | 222 / 263 | 309 / 431 | 1,528 / 14,930 |
-| All three | Model calls per stored session | 0 | 1.55 | 5.07 | 1.66 | 5.25 | — |
+| All three | Model calls per stored session | 0 | 2.02 | 6.62 | 2.17 | 6.85 | — |
 | All three | Extra model calls per question | 0 | 0 | 1 | 0 | 1 | 0 |
-| All three | Storing cost per 1,000 sessions | $0 | $1.23 | $2.36 | $1.34 | $2.49 | — |
+| All three | Storing cost per 1,000 sessions | $0 | $1.60 | $3.09 | $1.75 | $3.25 | — |
 
 </details>
 
 ### Long histories
 
 Six models answered the same 96 questions with each history padded to
-10,000, 100,000, 200,000 and 400,000 tokens. The padding is neutral filler:
+10,000, 100,000, 200,000 and, for four of them, 400,000 tokens. The padding is neutral filler:
 Python standard-library files, command output and edits that state no fact.
 Facts, changes and questions stay the same at every size. LORE indexed and
 reviewed each padded history and answered with the beliefs and session hits of

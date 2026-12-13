@@ -7,7 +7,7 @@
   "embedder": "text-embedding-3-small, local Qdrant",
   "graph_store": "Neo4j 5.26 community (Mem0g)",
   "evidence": "the 10 memories closest to the question, with their dates; Mem0g adds its 5 top relations; at most 2,000 tokens",
-  "writes": "one add() per session, in order, with the session's date"
+  "writes": "one add() per session, in order, with the session's date; a session is written in two parts when a question checkpoint falls inside it"
  },
  "conditions": {
   "mem0": "Mem0's own extraction prompt",
@@ -23,7 +23,7 @@
   "memory_tokens": "input tokens the CLI reported minus the same model's input with no memory",
   "comparisons": "questions the first condition got right and the second wrong, the reverse, and a two-sided sign test p",
   "by_question_type": "question type -> condition -> [right, questions], all 300",
-  "write": "OpenAI usage while storing; usd_per_1000_sessions at gpt-4.1-mini 0.40 / 1.60 and text-embedding-3-small 0.02 per 1M tokens; read_calls are Mem0g's entity extraction per question"
+  "write": "OpenAI usage while storing the workloads' sessions (user and session pairs); replay_ops counts add() parts and deletion requests; usd_per_1000_sessions at gpt-4.1-mini 0.40 / 1.60 and text-embedding-3-small 0.02 per 1M tokens; read_calls are Mem0g's entity extraction, one per question"
  },
  "models": {
   "opus-5.5": {
@@ -373,32 +373,6 @@
       70
      ]
     },
-    "post_update": {
-     "lore_0_62_45": [
-      51,
-      54
-     ],
-     "mem0": [
-      32,
-      54
-     ],
-     "mem0g": [
-      32,
-      54
-     ],
-     "mem0_coding_prompt": [
-      35,
-      54
-     ],
-     "mem0g_coding_prompt": [
-      36,
-      54
-     ],
-     "full": [
-      52,
-      54
-     ]
-    },
     "abstention": {
      "lore_0_62_45": [
       66,
@@ -423,6 +397,32 @@
      "full": [
       66,
       67
+     ]
+    },
+    "post_update": {
+     "lore_0_62_45": [
+      51,
+      54
+     ],
+     "mem0": [
+      32,
+      54
+     ],
+     "mem0g": [
+      32,
+      54
+     ],
+     "mem0_coding_prompt": [
+      35,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      36,
+      54
+     ],
+     "full": [
+      52,
+      54
      ]
     },
     "post_delete": {
@@ -808,32 +808,6 @@
       70
      ]
     },
-    "post_update": {
-     "lore_0_62_45": [
-      50,
-      54
-     ],
-     "mem0": [
-      32,
-      54
-     ],
-     "mem0g": [
-      32,
-      54
-     ],
-     "mem0_coding_prompt": [
-      37,
-      54
-     ],
-     "mem0g_coding_prompt": [
-      37,
-      54
-     ],
-     "full": [
-      52,
-      54
-     ]
-    },
     "abstention": {
      "lore_0_62_45": [
       67,
@@ -858,6 +832,32 @@
      "full": [
       67,
       67
+     ]
+    },
+    "post_update": {
+     "lore_0_62_45": [
+      50,
+      54
+     ],
+     "mem0": [
+      32,
+      54
+     ],
+     "mem0g": [
+      32,
+      54
+     ],
+     "mem0_coding_prompt": [
+      37,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      37,
+      54
+     ],
+     "full": [
+      52,
+      54
      ]
     },
     "post_delete": {
@@ -1243,32 +1243,6 @@
       70
      ]
     },
-    "post_update": {
-     "lore_0_62_45": [
-      50,
-      54
-     ],
-     "mem0": [
-      32,
-      54
-     ],
-     "mem0g": [
-      31,
-      54
-     ],
-     "mem0_coding_prompt": [
-      36,
-      54
-     ],
-     "mem0g_coding_prompt": [
-      36,
-      54
-     ],
-     "full": [
-      51,
-      54
-     ]
-    },
     "abstention": {
      "lore_0_62_45": [
       67,
@@ -1293,6 +1267,32 @@
      "full": [
       66,
       67
+     ]
+    },
+    "post_update": {
+     "lore_0_62_45": [
+      50,
+      54
+     ],
+     "mem0": [
+      32,
+      54
+     ],
+     "mem0g": [
+      31,
+      54
+     ],
+     "mem0_coding_prompt": [
+      36,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      36,
+      54
+     ],
+     "full": [
+      51,
+      54
      ]
     },
     "post_delete": {
@@ -1334,7 +1334,8 @@
  },
  "write": {
   "mem0": {
-   "sessions": 689,
+   "sessions": 528,
+   "replay_ops": 689,
    "write_calls": 1068,
    "write_in": 1426001,
    "write_out": 172104,
@@ -1342,11 +1343,12 @@
    "read_calls": 0,
    "read_in": 0,
    "read_out": 0,
-   "calls_per_session": 1.55,
-   "usd_per_1000_sessions": 1.23
+   "calls_per_session": 2.02,
+   "usd_per_1000_sessions": 1.6
   },
   "mem0g": {
-   "sessions": 689,
+   "sessions": 528,
+   "replay_ops": 689,
    "write_calls": 3493,
    "write_in": 2645543,
    "write_out": 356324,
@@ -1354,11 +1356,12 @@
    "read_calls": 300,
    "read_in": 49493,
    "read_out": 8709,
-   "calls_per_session": 5.07,
-   "usd_per_1000_sessions": 2.36
+   "calls_per_session": 6.62,
+   "usd_per_1000_sessions": 3.09
   },
   "mem0_coding_prompt": {
-   "sessions": 689,
+   "sessions": 528,
+   "replay_ops": 689,
    "write_calls": 1146,
    "write_in": 1480367,
    "write_out": 206210,
@@ -1366,11 +1369,12 @@
    "read_calls": 0,
    "read_in": 0,
    "read_out": 0,
-   "calls_per_session": 1.66,
-   "usd_per_1000_sessions": 1.34
+   "calls_per_session": 2.17,
+   "usd_per_1000_sessions": 1.75
   },
   "mem0g_coding_prompt": {
-   "sessions": 689,
+   "sessions": 528,
+   "replay_ops": 689,
    "write_calls": 3617,
    "write_in": 2707001,
    "write_out": 396022,
@@ -1378,8 +1382,8 @@
    "read_calls": 300,
    "read_in": 50093,
    "read_out": 8738,
-   "calls_per_session": 5.25,
-   "usd_per_1000_sessions": 2.49
+   "calls_per_session": 6.85,
+   "usd_per_1000_sessions": 3.25
   }
  }
 }

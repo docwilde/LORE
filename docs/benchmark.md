@@ -151,7 +151,7 @@ the reverse.
 
 Against every Mem0 configuration p < 10⁻¹² (two-sided sign test); against the
 full history p ≥ 0.16. Between the Mem0 configurations nothing is significant:
-the graph changes at most 7 answers either way (p ≥ 0.29), and the coding
+the graph changes at most 7 answers either way (p > 0.28), and the coding
 prompt gains about 4 points on Mem0 (p = 0.08–0.10) and 2–3 on Mem0g
 (p ≥ 0.23).
 
@@ -178,13 +178,14 @@ Right answers by question type, Sonnet 5.5:
 
 ### Cost
 
-Storing a session costs Mem0 1.55 model calls as shipped and 1.66 with the
-coding prompt, and Mem0g 5.07 and 5.25. At $0.40 and $1.60 per million input
-and output tokens for gpt-4.1-mini and $0.02 for text-embedding-3-small, that
-is $1.23–1.34 per 1,000 sessions for Mem0 and $2.36–2.49 for Mem0g. Mem0g also
-calls the model once per question to find the entities in it. Storing the
-689 sessions in all four configurations and answering the questions cost
-$5.18.
+Storing a session costs Mem0 2.02 model calls as shipped and 2.17 with the
+coding prompt, and Mem0g 6.62 and 6.85, over the workloads' 528 sessions. The
+replay writes a session in two parts when a question checkpoint falls inside
+it, which adds a little. At $0.40 and $1.60 per million input and output
+tokens for gpt-4.1-mini and $0.02 for text-embedding-3-small, that is
+$1.60–1.75 per 1,000 sessions for Mem0 and $3.09–3.25 for Mem0g. Mem0g also
+calls the model once per question to find the entities in it. All four
+configurations, storing and answering, cost $5.18.
 
 LORE's evidence here is session search over `lore index`, which calls no
 model. LORE's background review, which writes beliefs and memory proposals,
@@ -249,8 +250,8 @@ Opus, Sonnet and Haiku 5.5 answered through Claude Code 2.1.346, GPT-6-Luna
 through Codex 0.177.4, and DeepSeek V4 Pro (DeepSeek-V4-Pro-0813) and V4.1
 Flash (DeepSeek-V4.1-Flash-1017) through the DeepSeek API, all at low
 reasoning effort with no tools. Opus 5.5 has answered up to 200,000 tokens so
-far. Each model gave
-1,263 answers, none invalid and none lost to an infrastructure failure. Each
+far. Sonnet, Haiku and GPT-6-Luna gave 1,263 answers each; no model's answer
+was invalid or lost to an infrastructure failure. Each
 answer's reported input was checked against the prompt's size; none fell
 short, so no prompt was cut or compacted. The 400,000-token answers passed the
 same check.
