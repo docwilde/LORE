@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.62.45 — 2026-12-13
+
+**Session search**
+
+- `lore ask` returns up to 24 messages and 12 tool calls, up from 12 and 6, and a line repeated across
+  sessions takes one slot. Belief matches stay at 12. The Python carrier does the same.
+- On 1,187 benchmark questions not used to design it, Sonnet 5.5 answered 89.4% right, against 87.7%
+  with 0.62.44. Values the user stated rose from 93.8% to 97.9%.
+- On histories padded to 400,000 tokens, Sonnet 5.5 answered 90.6% right with 1,220 tokens of evidence,
+  the whole history 92.7%, 0.62.44 80.2%. These questions shaped the change.
+
+**Upgrade**
+
+- No reindex is needed. Evidence from `lore ask` grows from about 340 to 460 tokens on short histories
+  and from 640 to 1,250 on long ones.
+
+**Not covered**
+
+- Wrong answers went from 50 to 57 on the 1,187 questions, within noise.
+- File reads stay out of search. Indexed with the new search, they raised wrong answers from 57 to 103.
+- `lore search` keeps its limits and still lists a repeated line once per session.
+
 ## 0.62.44 — 2026-12-13
 
 **Session search**

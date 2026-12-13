@@ -33,9 +33,9 @@ and relations between beliefs do not turn them into approved facts.
 
 ## What you get
 
-LORE 0.62.44 finds commands and short tool outputs in session search. Run
-`lore index --force` once to add older calls.
-[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.44)
+LORE 0.62.45 returns twice as many session hits from `lore ask`, and a line
+repeated across sessions takes one slot.
+[Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.45)
 
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.
@@ -134,60 +134,65 @@ Precision counts right values over the answers that state a value.
 </details>
 
 The data is synthetic. LORE's rule to leave file reads out of search was chosen
-on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7% with LORE.
+on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7% with LORE
+0.62.44 and 89.4% with 0.62.45.
 
 ### Long histories
 
 Three models answered the same 96 questions with each history padded to
-10,000, 100,000 and 200,000 tokens. The padding is neutral filler: Python
-standard-library files, command output and edits that state no fact. Facts,
-changes and questions stay the same at every size. LORE indexed and reviewed
-each padded history and answered with the beliefs and session hits of
+10,000, 100,000, 200,000 and 400,000 tokens. The padding is neutral filler:
+Python standard-library files, command output and edits that state no fact.
+Facts, changes and questions stay the same at every size. LORE indexed and
+reviewed each padded history and answered with the beliefs and session hits of
 `lore ask`; the full-history condition pasted all of it.
 [Method, tests and limits](docs/benchmark.md#long-histories)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/long-dark.svg">
-  <img src="assets/benchmark/long.svg" width="960" alt="Line charts of accuracy against history size for Sonnet 5.5, Haiku 5.5 and GPT-6-Luna. With the full history, Haiku falls from 92% to 69% and Luna from 80% to 72% between 10,000 and 200,000 tokens; Sonnet stays at 96 to 97%. With LORE all three stay between 76% and 88%.">
+  <img src="assets/benchmark/long.svg" width="960" alt="Line charts of accuracy against history size for Sonnet 5.5, Haiku 5.5 and GPT-6-Luna. With the full history, Haiku falls from 92% to 51% between 10,000 and 400,000 tokens and Luna from 80% to 72% at 200,000; Sonnet stays at 93 to 97%. LORE 0.62.45 holds Sonnet and Haiku at 88 to 92%; LORE 0.62.44 at 76 to 88%.">
 </picture>
 
 - **The full history degrades, but not for every model.** From 10,000 to
-  200,000 tokens, Haiku 5.5 fell from 91.7% to 68.8% and GPT-6-Luna from 80.2%
-  to 71.9%. Sonnet 5.5 stayed at 96–97%.
-- **LORE loses 4–6 points**, within noise for each model. Its evidence grows
-  from about 490 to 640 tokens while the history grows to 199,000. For Sonnet
-  5.5, every question lost had its value-carrying session hit pushed out by
-  filler.
-- **At 200,000 tokens LORE is ahead on the small models,** within noise: Haiku
-  5.5 79.2% against 68.8%, GPT-6-Luna 78.1% against 71.9%. Sonnet 5.5 with the
-  full history stays 8–15 points ahead at every size.
-- **Tests fixed before the run.** Pooled over the three models, the full
-  history's fall holds (−10.3 points, 95% interval −14.5 to −6.1). That LORE
-  stays within 8 points, and that its gap to the full history closes, are not
-  confirmed.
+  400,000 tokens Haiku 5.5 fell from 91.7% to 51.0%; GPT-6-Luna fell from
+  80.2% to 71.9% at 200,000. Sonnet 5.5 stayed at 93–97%.
+- **LORE 0.62.45 holds 87.5–91.7%** with about 1,200 tokens of evidence. At 400,000
+  tokens Sonnet 5.5 scores 90.6% against 92.7% with the full history, within
+  noise, on 0.3% of its tokens. Haiku 5.5 scores 90.6% against 51.0%.
+- **These questions shaped 0.62.45.** Repeated filler lines had pushed the
+  hits that held the answer out of 0.62.44's 12 + 6 slots. Its gain of 7–9
+  points here is therefore exploratory. On 1,187 questions not used to design
+  it, Sonnet 5.5 rose from 87.7% to 89.4% (p = 0.013).
+- **Tests fixed before the run**, with 0.62.44 up to 200,000 tokens: pooled
+  over the three models, the full history's fall holds (−10.3 points, 95%
+  interval −14.5 to −6.1). That LORE stays within 8 points, and that its gap to
+  the full history closes, are not confirmed.
 
 <details>
 <summary>Numbers behind the chart (accuracy, %)</summary>
 
-| Model | Evidence | 10,000 tokens | 100,000 tokens | 200,000 tokens |
-|---|---|---:|---:|---:|
-| Sonnet 5.5 | LORE | 87.5 | 82.3 | 83.3 |
-| Sonnet 5.5 | Full history | 95.8 | 96.9 | 96.9 |
-| Haiku 5.5 | LORE | 85.4 | 81.2 | 79.2 |
-| Haiku 5.5 | Full history | 91.7 | 84.4 | 68.8 |
-| GPT-6-Luna | LORE | 82.3 | 76.0 | 78.1 |
-| GPT-6-Luna | Full history | 80.2 | 81.2 | 71.9 |
-| All three | No memory | 21.9 | 21.9 | 21.9 |
-| | LORE evidence, tokens | 489 | 611 | 641 |
-| | Full history, tokens | 9,651 | 99,229 | 199,372 |
+| Model | Evidence | 10,000 tokens | 100,000 tokens | 200,000 tokens | 400,000 tokens |
+|---|---|---:|---:|---:|---:|
+| Sonnet 5.5 | LORE 0.62.45 | 89.6 | 89.6 | 91.7 | 90.6 |
+| Sonnet 5.5 | LORE 0.62.44 | 87.5 | 82.3 | 83.3 | 80.2 |
+| Sonnet 5.5 | Full history | 95.8 | 96.9 | 96.9 | 92.7 |
+| Haiku 5.5 | LORE 0.62.45 | 91.7 | 90.6 | 87.5 | 90.6 |
+| Haiku 5.5 | LORE 0.62.44 | 85.4 | 81.2 | 79.2 | 79.2 |
+| Haiku 5.5 | Full history | 91.7 | 84.4 | 68.8 | 51.0 |
+| GPT-6-Luna | LORE 0.62.44 | 82.3 | 76.0 | 78.1 | — |
+| GPT-6-Luna | Full history | 80.2 | 81.2 | 71.9 | — |
+| All three | No memory | 21.9 | 21.9 | 21.9 | 21.9 |
+| | LORE 0.62.45 evidence, tokens | 745 | 1,200 | 1,247 | 1,220 |
+| | LORE 0.62.44 evidence, tokens | 489 | 611 | 641 | 641 |
+| | Full history, tokens | 9,651 | 99,229 | 199,372 | 398,606 |
 
 </details>
 
 The question comes before the history in the prompt, as in the run above, so
-with the full history the model reads up to 200,000 tokens between the question
+with the full history the model reads up to 400,000 tokens between the question
 and its answer; that favours LORE more as the history grows. Sizes are o200k
-tokens; Claude models read about 1.5 times as many. GPT-6.2-Sol and the Gemini
-models are not in the chart yet.
+tokens; Claude models read about 1.5 times as many. 400,000 tokens and LORE
+0.62.45 were measured on Sonnet 5.5 and Haiku 5.5 only. GPT-6.2-Sol and the
+Gemini models are not in the chart yet.
 
 ## Install
 
