@@ -40,7 +40,9 @@ repeated across sessions takes one slot.
 - **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
   user and project facts from the same local store. Host facts stay local.
 - **Beliefs with evidence.** Query conclusions, citations, and their graph on
-  demand, or enable experimental, bounded graph context.
+  demand, or enable experimental, bounded graph context. Hooks record each
+  tool call's reported outcome by default; link it to a belief or a learned
+  recipe as evidence. [Tool evidence](docs/tool-evidence.md)
 - **Session search.** SQLite FTS5 searches indexed Claude Code, Codex,
   Antigravity, and DOXA transcripts locally: messages, commands and short
   tool outputs.
@@ -53,7 +55,6 @@ repeated across sessions takes one slot.
   while preserving human review of each complete, exact proposal.
 - **Reviewed cleanup.** [Preview diagnostic retention and select orphaned
   codegraph snapshots](docs/retention.md) before applying a reviewed plan.
-- **Tool evidence.** LORE [captures reported tool outcomes](docs/tool-evidence.md) by default. Link relevant observations to beliefs and learned recipes.
 - **Learned skills.** Recipes carry outcome history and staged updates or retirement.
 - **Local skill experiments.** [Compare exact pending coding skills](docs/skill-evaluation.md)
   against frozen tests before human approval. The experimental subscription
@@ -75,61 +76,66 @@ Use `/lore:filemap` to inspect file maps; `LORE_FILEMAP_CAP` and
 
 Eight models answered 300 synthetic questions about facts that changed over
 earlier coding sessions, once with LORE 0.62.44 session search and once with
-the full history pasted in. Questions come from the
-[LEDGER](https://arxiv.org/abs/2611.20927) generator; some have no answer, and
-"don't know" is then right. [Method, limits and data](docs/benchmark.md)
+the full history pasted in. Opus, Sonnet and Haiku 5.5 also answered with LORE
+0.62.45; the other models follow when their usage windows reset. Questions come
+from the [LEDGER](https://arxiv.org/abs/2611.20927) generator; some have no
+answer, and "don't know" is then right. [Method, limits and data](docs/benchmark.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/tokens-dark.svg">
-  <img src="assets/benchmark/tokens.svg" width="900" alt="Bar chart of memory tokens per question for eight models. LORE adds 330 to 530 tokens; the full history adds 1,100 to 1,500 on short histories and 10,900 to 14,900 on long ones.">
+  <img src="assets/benchmark/tokens.svg" width="900" alt="Bar chart of memory tokens per question for eight models. LORE 0.62.44 adds 330 to 530 tokens and LORE 0.62.45 550 to 830 for the Claude models; the full history adds 1,100 to 1,500 on short histories and 10,900 to 14,900 on long ones.">
 </picture>
 
-- **Tokens.** LORE adds 330–530 input tokens per question. It uses 70–73% fewer
-  tokens than the full history on short histories and 96–97% fewer on long ones.
+- **Tokens.** LORE 0.62.44 adds 330–530 input tokens per question, 70–73%
+  fewer than the full history on short histories and 96–97% fewer on long
+  ones. LORE 0.62.45 adds 552 and 831 for the Claude models: 64% and 94% fewer.
 - **Same evidence for every model.** Models that share a tokenizer show the same
   counts. Counts are the CLI's reported input minus its input with no memory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/quality-dark.svg">
-  <img src="assets/benchmark/quality.svg" width="960" alt="Bar charts of accuracy, recall and precision for eight models, LORE against the full history, on short and long histories. LORE matches or beats the full history on short histories and trails it by 7 to 13 accuracy points on long ones.">
+  <img src="assets/benchmark/quality.svg" width="960" alt="Bar charts of accuracy, recall and precision for eight models, LORE 0.62.44, LORE 0.62.45 for the Claude models, and the full history, on short and long histories. On long histories LORE 0.62.44 trails the full history by 7 to 13 accuracy points; LORE 0.62.45 trails it by 1 to 7.">
 </picture>
 
-- **Short histories.** LORE scores at least as high as the full history on
-  accuracy for every model, and higher on precision (89–98% against 84–93%).
-- **Long histories.** The full history wins by 7–13 accuracy points. LORE's
-  search misses more facts (recall 72–80% against 82–96%).
-- **Small models gain as much as large ones.** Haiku 5.5 with LORE scores 88.0%
-  over all 300 questions, Opus 5.5 87.3%. With no memory every model says
-  "don't know" and scores 27%.
+- **Short histories.** LORE 0.62.44 scores at least as high as the full history
+  on accuracy for every model, and higher on precision (89–98% against
+  84–93%). LORE 0.62.45 stays within a point of 0.62.44 on accuracy.
+- **Long histories.** The full history wins by 7–13 accuracy points against
+  LORE 0.62.44. LORE 0.62.45 closes most of it for the Claude models: Opus
+  88.0% against 95.3%, Sonnet 90.0% against 95.3%, Haiku 90.0% against 90.7%.
+- **Small models gain as much as large ones.** Over all 300 questions, Haiku 5.5
+  with LORE 0.62.45 scores 91.3%, as high as with the full history (91.0%) on
+  8% of its tokens. With no memory every model says "don't know" and scores 27%.
 
 Accuracy counts right answers, including a right "don't know", over all
 questions. Recall counts right values over the questions that have one.
-Precision counts right values over the answers that state a value.
+Precision counts right values over the answers that state a value. These 300
+questions played no part in designing 0.62.45.
 
 <details>
-<summary>Numbers behind the charts (LORE / full history)</summary>
+<summary>Numbers behind the charts (LORE 0.62.44 / LORE 0.62.45 / full history)</summary>
 
-| Model | Tokens, short | Saved | Tokens, long | Saved |
+| Model | Short: 0.62.44 / 0.62.45 / full | Saved, 0.62.44 / 0.62.45 | Long: 0.62.44 / 0.62.45 / full | Saved, 0.62.44 / 0.62.45 |
 |---|---:|---:|---:|---:|
-| Opus 5.5 | 462 / 1,528 | 70% | 529 / 14,930 | 96% |
-| Sonnet 5.5 | 462 / 1,528 | 70% | 529 / 14,930 | 96% |
-| Haiku 5.5 | 462 / 1,528 | 70% | 529 / 14,930 | 96% |
-| GPT-6.2-Sol | 327 / 1,108 | 70% | 379 / 10,902 | 97% |
-| GPT-6.1-Terra | 327 / 1,108 | 70% | 379 / 10,902 | 97% |
-| GPT-6-Luna | 327 / 1,108 | 70% | 379 / 10,902 | 97% |
-| Gemini 4 Neon | 410 / 1,505 | 73% | 472 / 14,851 | 97% |
-| Gemini 4 Hydrogen | 411 / 1,505 | 73% | 472 / 14,851 | 97% |
+| Opus 5.5 | 462 / 552 / 1,528 | 70% / 64% | 529 / 831 / 14,930 | 96% / 94% |
+| Sonnet 5.5 | 462 / 552 / 1,528 | 70% / 64% | 529 / 831 / 14,930 | 96% / 94% |
+| Haiku 5.5 | 462 / 552 / 1,528 | 70% / 64% | 529 / 831 / 14,930 | 96% / 94% |
+| GPT-6.2-Sol | 327 / — / 1,108 | 70% / — | 379 / — / 10,902 | 97% / — |
+| GPT-6.1-Terra | 327 / — / 1,108 | 70% / — | 379 / — / 10,902 | 97% / — |
+| GPT-6-Luna | 327 / — / 1,108 | 70% / — | 379 / — / 10,902 | 97% / — |
+| Gemini 4 Neon | 410 / — / 1,505 | 73% / — | 472 / — / 14,851 | 97% / — |
+| Gemini 4 Hydrogen | 411 / — / 1,505 | 73% / — | 472 / — / 14,851 | 97% / — |
 
 | Model | Accuracy, short | Accuracy, long | Recall, short | Recall, long | Precision, short | Precision, long |
 |---|---:|---:|---:|---:|---:|---:|
-| Opus 5.5 | 92.0 / 90.0 | 82.7 / 95.3 | 89.0 / 86.2 | 76.6 / 94.6 | 94.2 / 86.2 | 87.6 / 93.8 |
-| Sonnet 5.5 | 93.3 / 93.3 | 84.7 / 95.3 | 90.8 / 90.8 | 79.3 / 93.7 | 96.1 / 90.8 | 90.7 / 96.3 |
-| Haiku 5.5 | 92.7 / 91.3 | 83.3 / 90.7 | 89.9 / 88.1 | 77.5 / 88.3 | 96.1 / 88.9 | 90.5 / 90.7 |
-| GPT-6.2-Sol | 94.0 / 93.3 | 84.7 / 94.0 | 91.7 / 90.8 | 79.3 / 92.8 | 97.1 / 90.8 | 90.7 / 94.5 |
-| GPT-6.1-Terra | 92.0 / 88.7 | 82.7 / 92.0 | 89.0 / 84.4 | 76.6 / 89.2 | 94.2 / 84.4 | 88.5 / 91.7 |
-| GPT-6-Luna | 86.7 / 84.7 | 79.3 / 86.7 | 81.7 / 78.9 | 72.1 / 82.0 | 89.0 / 83.5 | 84.2 / 90.1 |
-| Gemini 4 Neon | 94.7 / 94.7 | 85.3 / 96.7 | 92.7 / 92.7 | 80.2 / 95.5 | 98.1 / 92.7 | 89.9 / 95.5 |
-| Gemini 4 Hydrogen | 93.3 / 88.7 | 84.0 / 91.3 | 90.8 / 84.4 | 78.4 / 88.3 | 96.1 / 84.4 | 88.8 / 89.9 |
+| Opus 5.5 | 92.0 / 91.3 / 90.0 | 82.7 / 88.0 / 95.3 | 89.0 / 88.1 / 86.2 | 76.6 / 84.7 / 94.6 | 94.2 / 92.3 / 86.2 | 87.6 / 93.1 / 93.8 |
+| Sonnet 5.5 | 93.3 / 92.7 / 93.3 | 84.7 / 90.0 / 95.3 | 90.8 / 89.9 / 90.8 | 79.3 / 86.5 / 93.7 | 96.1 / 93.3 / 90.8 | 90.7 / 93.2 / 96.3 |
+| Haiku 5.5 | 92.7 / 92.7 / 91.3 | 83.3 / 90.0 / 90.7 | 89.9 / 89.9 / 88.1 | 77.5 / 86.5 / 88.3 | 96.1 / 96.1 / 88.9 | 90.5 / 96.0 / 90.7 |
+| GPT-6.2-Sol | 94.0 / — / 93.3 | 84.7 / — / 94.0 | 91.7 / — / 90.8 | 79.3 / — / 92.8 | 97.1 / — / 90.8 | 90.7 / — / 94.5 |
+| GPT-6.1-Terra | 92.0 / — / 88.7 | 82.7 / — / 92.0 | 89.0 / — / 84.4 | 76.6 / — / 89.2 | 94.2 / — / 84.4 | 88.5 / — / 91.7 |
+| GPT-6-Luna | 86.7 / — / 84.7 | 79.3 / — / 86.7 | 81.7 / — / 78.9 | 72.1 / — / 82.0 | 89.0 / — / 83.5 | 84.2 / — / 90.1 |
+| Gemini 4 Neon | 94.7 / — / 94.7 | 85.3 / — / 96.7 | 92.7 / — / 92.7 | 80.2 / — / 95.5 | 98.1 / — / 92.7 | 89.9 / — / 95.5 |
+| Gemini 4 Hydrogen | 93.3 / — / 88.7 | 84.0 / — / 91.3 | 90.8 / — / 84.4 | 78.4 / — / 88.3 | 96.1 / — / 84.4 | 88.8 / — / 89.9 |
 
 </details>
 
@@ -162,6 +168,14 @@ reviewed each padded history and answered with the beliefs and session hits of
   hits that held the answer out of 0.62.44's 12 + 6 slots. Its gain of 7–9
   points here is therefore exploratory. On 1,187 questions not used to design
   it, Sonnet 5.5 rose from 87.7% to 89.4% (p = 0.013).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/padded-tokens-dark.svg">
+  <img src="assets/benchmark/padded-tokens.svg" width="900" alt="Bar chart of evidence tokens per question at 10,000, 100,000, 200,000 and 400,000 tokens of history. LORE 0.62.45 uses 745 to 1,247 tokens, LORE 0.62.44 489 to 641; the full history uses the whole history, up to 398,606 tokens, so LORE saves 92% to 99.7%.">
+</picture>
+
+- **Tokens as the history grows.** LORE 0.62.45's evidence levels off at about
+  1,200 tokens: 92% fewer than the full history at 10,000 tokens, 99.7% fewer
+  at 400,000.
 - **Tests fixed before the run**, with 0.62.44 up to 200,000 tokens: pooled
   over the three models, the full history's fall holds (−10.3 points, 95%
   interval −14.5 to −6.1). That LORE stays within 8 points, and that its gap to
