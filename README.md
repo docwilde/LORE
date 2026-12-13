@@ -71,6 +71,73 @@ explains the write gates, hooks, and belief model.
 Use `/lore:filemap` to inspect file maps; `LORE_FILEMAP_CAP` and
 `LORE_MACHINE_CAP` bound file maps and machine memory.
 
+## Benchmark
+
+Eight models answered 300 synthetic questions about facts that changed over
+earlier coding sessions, once with LORE 0.62.44 session search and once with
+the full history pasted in. Questions come from the
+[LEDGER](https://arxiv.org/abs/2611.20927) generator; some have no answer, and
+"don't know" is then right. [Method, limits and data](docs/benchmark.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/tokens-dark.svg">
+  <img src="assets/benchmark/tokens.svg" width="900" alt="Bar chart of memory tokens per question for eight models. LORE adds 330 to 530 tokens; the full history adds 1,100 to 1,500 on short histories and 10,900 to 14,900 on long ones.">
+</picture>
+
+- **Tokens.** LORE adds 330–530 input tokens per question. It uses 70–73% fewer
+  tokens than the full history on short histories and 96–97% fewer on long ones.
+- **Same evidence for every model.** Models that share a tokenizer show the same
+  counts. Counts are the CLI's reported input minus its input with no memory.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/quality-dark.svg">
+  <img src="assets/benchmark/quality.svg" width="960" alt="Bar charts of accuracy, recall and precision for eight models, LORE against the full history, on short and long histories. LORE matches or beats the full history on short histories and trails it by 7 to 13 accuracy points on long ones.">
+</picture>
+
+- **Short histories.** LORE scores at least as high as the full history on
+  accuracy for every model, and higher on precision (89–98% against 84–93%).
+- **Long histories.** The full history wins by 7–13 accuracy points. LORE's
+  search misses more facts (recall 72–80% against 82–96%).
+- **Small models gain as much as large ones.** Haiku 5.5 with LORE scores 88.0%
+  over all 300 questions, Opus 5.5 87.3%. With no memory every model says
+  "don't know" and scores 27%.
+
+Accuracy counts right answers, including a right "don't know", over all
+questions. Recall counts right values over the questions that have one.
+Precision counts right values over the answers that state a value.
+
+<details>
+<summary>Numbers behind the charts (LORE / full history)</summary>
+
+| Model | Tokens, short | Saved | Tokens, long | Saved |
+|---|---:|---:|---:|---:|
+| Opus 5.5 | 462 / 1,528 | 70% | 529 / 14,930 | 96% |
+| Sonnet 5.5 | 462 / 1,528 | 70% | 529 / 14,930 | 96% |
+| Haiku 5.5 | 462 / 1,528 | 70% | 529 / 14,930 | 96% |
+| GPT-6.2-Sol | 327 / 1,108 | 70% | 379 / 10,902 | 97% |
+| GPT-6.1-Terra | 327 / 1,108 | 70% | 379 / 10,902 | 97% |
+| GPT-6-Luna | 327 / 1,108 | 70% | 379 / 10,902 | 97% |
+| Gemini 4 Neon | 410 / 1,505 | 73% | 472 / 14,851 | 97% |
+| Gemini 4 Hydrogen | 411 / 1,505 | 73% | 472 / 14,851 | 97% |
+
+| Model | Accuracy, short | Accuracy, long | Recall, short | Recall, long | Precision, short | Precision, long |
+|---|---:|---:|---:|---:|---:|---:|
+| Opus 5.5 | 92.0 / 90.0 | 82.7 / 95.3 | 89.0 / 86.2 | 76.6 / 94.6 | 94.2 / 86.2 | 87.6 / 93.8 |
+| Sonnet 5.5 | 93.3 / 93.3 | 84.7 / 95.3 | 90.8 / 90.8 | 79.3 / 93.7 | 96.1 / 90.8 | 90.7 / 96.3 |
+| Haiku 5.5 | 92.7 / 91.3 | 83.3 / 90.7 | 89.9 / 88.1 | 77.5 / 88.3 | 96.1 / 88.9 | 90.5 / 90.7 |
+| GPT-6.2-Sol | 94.0 / 93.3 | 84.7 / 94.0 | 91.7 / 90.8 | 79.3 / 92.8 | 97.1 / 90.8 | 90.7 / 94.5 |
+| GPT-6.1-Terra | 92.0 / 88.7 | 82.7 / 92.0 | 89.0 / 84.4 | 76.6 / 89.2 | 94.2 / 84.4 | 88.5 / 91.7 |
+| GPT-6-Luna | 86.7 / 84.7 | 79.3 / 86.7 | 81.7 / 78.9 | 72.1 / 82.0 | 89.0 / 83.5 | 84.2 / 90.1 |
+| Gemini 4 Neon | 94.7 / 94.7 | 85.3 / 96.7 | 92.7 / 92.7 | 80.2 / 95.5 | 98.1 / 92.7 | 89.9 / 95.5 |
+| Gemini 4 Hydrogen | 93.3 / 88.7 | 84.0 / 91.3 | 90.8 / 84.4 | 78.4 / 88.3 | 96.1 / 84.4 | 88.8 / 89.9 |
+
+</details>
+
+The data is synthetic and the histories stay under 15,000 tokens, too short to
+show long-context degradation. LORE's rule to leave file reads out of search
+was chosen on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7%
+with LORE.
+
 ## Install
 
 ### Claude Code
