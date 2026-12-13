@@ -1,7 +1,10 @@
 {
- "description": "LORE 0.62.44 against the full history on histories padded to 10,000, 100,000 and 200,000 o200k tokens (docs/benchmark.md#long-histories). Counts only: no prompts, questions or filler.",
+ "description": "LORE 0.62.44 and 0.62.45 against the full history on histories padded to 10,000-400,000 o200k tokens, synthetic questions from the LEDGER generator (arXiv 2611.20927)",
  "date": "2026-12-13",
- "lore": "0.62.44 (tag v0.62.44, 6eb03a4)",
+ "lore": {
+  "lore": "0.62.44 (tag v0.62.44, 6eb03a4)",
+  "lore_0_62_45": "0.62.45 (tag v0.62.45): 24 messages and 12 calls per `lore ask`, a repeated line once"
+ },
  "clis": {
   "claude": "Claude Code 2.1.346",
   "codex": "Codex 0.177.4"
@@ -9,52 +12,72 @@
  "sizes_o200k": {
   "R1": 10000,
   "R3": 100000,
-  "R4": 200000
+  "R4": 200000,
+  "R5": 400000
  },
  "sample": "5 questions per user history (105) drawn once, stratified by question type; questions asked after a deletion left out",
  "accuracy_unit": "percent of questions",
  "evidence_tokens_unit": "o200k tokens in the prompt, mean over questions",
- "differences": "percentage points; each of the 21 user histories weighted equally; t-intervals over the 21 history means (df 20)",
+ "differences": "percentage points; each of the 21 user histories weighted equally; t-intervals over the 21 history means",
  "questions": 96,
  "clusters": 21,
  "infra_failures": 0,
+ "descriptive": "R5 (400,000 tokens) and LORE 0.62.45 were added after the tests were fixed. LORE 0.62.45 was designed from the misses on these questions, so its results here are exploratory; `confirmation` holds the test on new questions.",
  "models": {
   "sonnet-5.5": {
    "name": "Sonnet 5.5",
    "rungs": [
     "R1",
     "R3",
-    "R4"
+    "R4",
+    "R5"
    ],
    "accuracy": {
     "R1": {
      "none": 21.9,
      "lore": 87.5,
-     "full": 95.8
+     "full": 95.8,
+     "lore_0_62_45": 89.6
     },
     "R3": {
      "none": 21.9,
      "lore": 82.3,
-     "full": 96.9
+     "full": 96.9,
+     "lore_0_62_45": 89.6
     },
     "R4": {
      "none": 21.9,
      "lore": 83.3,
-     "full": 96.9
+     "full": 96.9,
+     "lore_0_62_45": 91.7
+    },
+    "R5": {
+     "none": 21.9,
+     "lore": 80.2,
+     "full": 92.7,
+     "lore_0_62_45": 90.6
     }
    },
    "evidence_tokens": {
     "R1": {
      "lore": 489,
-     "full": 9651
+     "full": 9651,
+     "lore_0_62_45": 745
     },
     "R3": {
      "lore": 611,
-     "full": 99229
+     "full": 99229,
+     "lore_0_62_45": 1200
     },
     "R4": {
      "lore": 641,
-     "full": 199372
+     "full": 199372,
+     "lore_0_62_45": 1247
+    },
+    "R5": {
+     "lore": 641,
+     "full": 398606,
+     "lore_0_62_45": 1220
     }
    },
    "diffs": {
@@ -73,6 +96,11 @@
      "lo": -21.2,
      "hi": -5.0
     },
+    "lore_minus_full_R5": {
+     "mean": -12.6,
+     "lo": -21.6,
+     "hi": -3.6
+    },
     "full_R4_minus_R1": {
      "mean": 1.0,
      "lo": -1.0,
@@ -87,6 +115,70 @@
      "mean": -4.8,
      "lo": -10.8,
      "hi": 1.3
+    },
+    "full_R5_minus_R1": {
+     "mean": -2.6,
+     "lo": -7.3,
+     "hi": 2.0
+    },
+    "lore_R5_minus_R1": {
+     "mean": -6.9,
+     "lo": -11.5,
+     "hi": -2.3
+    },
+    "gap_R5_minus_R1": {
+     "mean": -4.3,
+     "lo": -10.1,
+     "hi": 1.5
+    },
+    "lore_0_62_45_minus_lore_R1": {
+     "mean": 2.4,
+     "lo": -4.3,
+     "hi": 9.1
+    },
+    "lore_0_62_45_minus_full_R1": {
+     "mean": -6.0,
+     "lo": -13.0,
+     "hi": 1.0
+    },
+    "lore_0_62_45_minus_lore_R3": {
+     "mean": 7.4,
+     "lo": 1.0,
+     "hi": 13.8
+    },
+    "lore_0_62_45_minus_full_R3": {
+     "mean": -6.9,
+     "lo": -13.4,
+     "hi": -0.4
+    },
+    "lore_0_62_45_minus_lore_R4": {
+     "mean": 8.1,
+     "lo": 1.1,
+     "hi": 15.1
+    },
+    "lore_0_62_45_minus_full_R4": {
+     "mean": -5.0,
+     "lo": -10.5,
+     "hi": 0.5
+    },
+    "lore_0_62_45_minus_lore_R5": {
+     "mean": 10.2,
+     "lo": 4.4,
+     "hi": 16.1
+    },
+    "lore_0_62_45_minus_full_R5": {
+     "mean": -2.4,
+     "lo": -8.4,
+     "hi": 3.7
+    },
+    "lore_0_62_45_minus_lore_mean": {
+     "rungs": [
+      "R1",
+      "R3",
+      "R4",
+      "R5"
+     ],
+     "mean": 7.0
     }
    }
   },
@@ -95,37 +187,55 @@
    "rungs": [
     "R1",
     "R3",
-    "R4"
+    "R4",
+    "R5"
    ],
    "accuracy": {
     "R1": {
      "none": 21.9,
      "lore": 85.4,
-     "full": 91.7
+     "full": 91.7,
+     "lore_0_62_45": 91.7
     },
     "R3": {
      "none": 21.9,
      "lore": 81.2,
-     "full": 84.4
+     "full": 84.4,
+     "lore_0_62_45": 90.6
     },
     "R4": {
      "none": 21.9,
      "lore": 79.2,
-     "full": 68.8
+     "full": 68.8,
+     "lore_0_62_45": 87.5
+    },
+    "R5": {
+     "none": 21.9,
+     "lore": 79.2,
+     "full": 51.0,
+     "lore_0_62_45": 90.6
     }
    },
    "evidence_tokens": {
     "R1": {
      "lore": 489,
-     "full": 9651
+     "full": 9651,
+     "lore_0_62_45": 745
     },
     "R3": {
      "lore": 611,
-     "full": 99229
+     "full": 99229,
+     "lore_0_62_45": 1200
     },
     "R4": {
      "lore": 641,
-     "full": 199372
+     "full": 199372,
+     "lore_0_62_45": 1247
+    },
+    "R5": {
+     "lore": 641,
+     "full": 398606,
+     "lore_0_62_45": 1220
     }
    },
    "diffs": {
@@ -144,6 +254,11 @@
      "lo": -3.6,
      "hi": 24.5
     },
+    "lore_minus_full_R5": {
+     "mean": 28.6,
+     "lo": 11.9,
+     "hi": 45.3
+    },
     "full_R4_minus_R1": {
      "mean": -23.1,
      "lo": -31.6,
@@ -158,6 +273,70 @@
      "mean": 17.1,
      "lo": 5.2,
      "hi": 29.1
+    },
+    "full_R5_minus_R1": {
+     "mean": -41.7,
+     "lo": -55.1,
+     "hi": -28.2
+    },
+    "lore_R5_minus_R1": {
+     "mean": -6.4,
+     "lo": -13.1,
+     "hi": 0.2
+    },
+    "gap_R5_minus_R1": {
+     "mean": 35.2,
+     "lo": 19.0,
+     "hi": 51.5
+    },
+    "lore_0_62_45_minus_lore_R1": {
+     "mean": 6.2,
+     "lo": 0.0,
+     "hi": 12.3
+    },
+    "lore_0_62_45_minus_full_R1": {
+     "mean": -0.5,
+     "lo": -7.3,
+     "hi": 6.3
+    },
+    "lore_0_62_45_minus_lore_R3": {
+     "mean": 9.3,
+     "lo": 2.8,
+     "hi": 15.8
+    },
+    "lore_0_62_45_minus_full_R3": {
+     "mean": 6.0,
+     "lo": -1.9,
+     "hi": 13.8
+    },
+    "lore_0_62_45_minus_lore_R4": {
+     "mean": 8.1,
+     "lo": 0.3,
+     "hi": 15.9
+    },
+    "lore_0_62_45_minus_full_R4": {
+     "mean": 18.6,
+     "lo": 7.7,
+     "hi": 29.4
+    },
+    "lore_0_62_45_minus_lore_R5": {
+     "mean": 11.4,
+     "lo": 3.6,
+     "hi": 19.2
+    },
+    "lore_0_62_45_minus_full_R5": {
+     "mean": 40.0,
+     "lo": 27.4,
+     "hi": 52.6
+    },
+    "lore_0_62_45_minus_lore_mean": {
+     "rungs": [
+      "R1",
+      "R3",
+      "R4",
+      "R5"
+     ],
+     "mean": 8.9
     }
    }
   },
@@ -325,6 +504,157 @@
     "interval": "95%",
     "p_holm": 0.23,
     "holds": false
+   }
+  }
+ },
+ "confirmation": {
+  "what": "run 2's 11 confirmation workloads (1,187 questions, histories up to 15,000 tokens), not used to design 0.62.45; Sonnet 5.5; two-sided sign tests on discordant pairs",
+  "questions": 1187,
+  "invalid": 0,
+  "lore_0_62_45_vs_lore": {
+   "all": {
+    "n": 1187,
+    "lore_0_62_45": 89.4,
+    "lore": 87.7,
+    "gained": 40,
+    "lost": 20,
+    "p": 0.01348929373119186
+   },
+   "small": {
+    "n": 858,
+    "lore_0_62_45": 91.0,
+    "lore": 90.3,
+    "gained": 20,
+    "lost": 14,
+    "p": 0.39152830513194203
+   },
+   "long": {
+    "n": 329,
+    "lore_0_62_45": 85.1,
+    "lore": 80.9,
+    "gained": 20,
+    "lost": 6,
+    "p": 0.009355306625366211
+   },
+   "value from user": {
+    "n": 608,
+    "lore_0_62_45": 97.9,
+    "lore": 93.8,
+    "gained": 30,
+    "lost": 5,
+    "p": 2.2361520677804947e-05
+   },
+   "value from command": {
+    "n": 82,
+    "lore_0_62_45": 75.6,
+    "lore": 79.3,
+    "gained": 2,
+    "lost": 5,
+    "p": 0.453125
+   },
+   "value from output": {
+    "n": 158,
+    "lore_0_62_45": 45.6,
+    "lore": 46.2,
+    "gained": 5,
+    "lost": 6,
+    "p": 1.0
+   },
+   "no value": {
+    "n": 339,
+    "lore_0_62_45": 97.9,
+    "lore": 98.2,
+    "gained": 3,
+    "lost": 4,
+    "p": 1.0
+   },
+   "wrong_answers": {
+    "lore_0_62_45": 57,
+    "lore": 50,
+    "only_lore_0_62_45": 24,
+    "only_lore": 17,
+    "p": 0.34888887944907765
+   }
+  }
+ },
+ "not_shipped": {
+  "file_reads": "0.62.45's search with short file reads indexed; not offered",
+  "run3_accuracy": {
+   "sonnet-5.5": {
+    "R1": 85.4,
+    "R3": 87.5,
+    "R4": 89.6
+   },
+   "haiku-5.5": {
+    "R1": 84.4,
+    "R3": 87.5,
+    "R4": 84.4,
+    "R5": 87.5
+   }
+  },
+  "confirmation_vs_lore_0_62_45": {
+   "all": {
+    "n": 1187,
+    "file_reads": 88.7,
+    "lore_0_62_45": 89.4,
+    "gained": 39,
+    "lost": 47,
+    "p": 0.45054757600159
+   },
+   "small": {
+    "n": 858,
+    "file_reads": 89.6,
+    "lore_0_62_45": 91.0,
+    "gained": 25,
+    "lost": 37,
+    "p": 0.16188140552559765
+   },
+   "long": {
+    "n": 329,
+    "file_reads": 86.3,
+    "lore_0_62_45": 85.1,
+    "gained": 14,
+    "lost": 10,
+    "p": 0.5412561893463135
+   },
+   "value from user": {
+    "n": 608,
+    "file_reads": 92.9,
+    "lore_0_62_45": 97.9,
+    "gained": 0,
+    "lost": 30,
+    "p": 1.862645149230957e-09
+   },
+   "value from command": {
+    "n": 82,
+    "file_reads": 70.7,
+    "lore_0_62_45": 75.6,
+    "gained": 1,
+    "lost": 5,
+    "p": 0.21875
+   },
+   "value from output": {
+    "n": 158,
+    "file_reads": 62.0,
+    "lore_0_62_45": 45.6,
+    "gained": 37,
+    "lost": 11,
+    "p": 0.00022224496262168714
+   },
+   "no value": {
+    "n": 339,
+    "file_reads": 97.9,
+    "lore_0_62_45": 97.9,
+    "gained": 1,
+    "lost": 1,
+    "p": 1.0
+   },
+   "wrong_answers": {
+    "file_reads": 103,
+    "lore_0_62_45": 57,
+    "only_file_reads": 51,
+    "only_lore_0_62_45": 5,
+    "p": 1.170292474039769e-10
    }
   }
  },

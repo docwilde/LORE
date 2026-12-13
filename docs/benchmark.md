@@ -88,15 +88,19 @@ few points between two bars is within the noise of that sample.
   histories to 200,000 tokens.
 - LORE 0.62.44 leaves file reads out of session search. That rule was chosen
   on questions that include these 300. On 1,187 new questions Sonnet 5.5
-  scored 87.7% with LORE, against 76.7% with LORE 0.62.42.
+  scored 87.7% with LORE, against 76.7% with LORE 0.62.42, and 89.4% with
+  LORE 0.62.45.
 - Answers use low reasoning effort. Higher effort was not measured.
 
 ## Long histories
 
 A second run asked whether the full history loses accuracy as it grows to
 200,000 tokens while LORE holds, so that LORE overtakes it. Its hypotheses,
-tests and sample were written down before any answer was produced. The numbers
-are in [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
+tests and sample were written down before any answer was produced. Two
+additions came after the tests and are descriptive: a 400,000-token size for
+Sonnet 5.5 and Haiku 5.5, and [LORE 0.62.45](#lore-06245), whose change was
+designed from this run's misses. The numbers are in
+[`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
 ### Questions and padding
 
@@ -104,7 +108,7 @@ are in [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.js
   histories, none used in the run above. Only questions at the last
   checkpoint are asked, so every question sees the whole history.
 - **Padding.** Filler events are added to each history until it holds 10,000,
-  100,000 or 200,000 tokens (o200k). Facts, changes and questions stay the
+  100,000, 200,000 or 400,000 tokens (o200k). Facts, changes and questions stay the
   same, and the generator's consistency checks pass at every size. A smaller
   size's filler is a subset of a larger size's.
 - **Filler.** Python standard-library files shown as file reads (61% of filler
@@ -123,6 +127,7 @@ are in [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.js
 |---|---|
 | No memory | none |
 | LORE 0.62.44 | matching beliefs and session hits from `lore ask`, at most 2,000 tokens |
+| LORE 0.62.45 | the same, with up to 24 message and 12 call hits and a repeated line once; Sonnet 5.5 and Haiku 5.5 only |
 | Full history | the whole padded history, oldest first |
 
 LORE indexed and reviewed each padded history once per size, with Haiku 5.5
@@ -135,7 +140,8 @@ Sonnet 5.5 and Haiku 5.5 answered through Claude Code 2.1.346, GPT-6-Luna
 through Codex 0.177.4, at low reasoning effort with no tools. Each model gave
 1,263 answers, none invalid and none lost to an infrastructure failure. Each
 answer's reported input was checked against the prompt's size; none fell
-short, so no prompt was cut or compacted.
+short, so no prompt was cut or compacted. The 400,000-token answers passed the
+same check.
 
 ### Tests
 
@@ -185,8 +191,8 @@ An analysis after the run traced every answer Sonnet 5.5 gave with LORE.
   answered right in 63 of 64, 58 of 60 and 59 of 61 questions at the three
   sizes. Without it, every answer was wrong. Haiku and GPT-6-Luna failed every
   question Sonnet failed with LORE at 100,000 tokens.
-- **Filler crowds the hit list.** `lore ask` returns at most 12 message hits
-  and 6 tool hits. Filler's share of those hits grows from 23% at 10,000 tokens
+- **Filler crowds the hit list.** `lore ask` in 0.62.44 returns at most 12
+  message hits and 6 tool hits. Filler's share of those hits grows from 23% at 10,000 tokens
   to 59% at 200,000. Each of the 6 questions lost at 100,000 tokens and 5 at
   200,000 lost the hit that carried its value, mostly to repeated generic lines
   that share one word with the question ("what did that change?").
@@ -196,6 +202,50 @@ An analysis after the run traced every answer Sonnet 5.5 gave with LORE.
   returns them.
 - **The budget never binds.** LORE's evidence never exceeded 880 tokens.
 
+### LORE 0.62.45
+
+The analysis above led to one change in `lore ask`: it takes up to 24 message
+hits and 12 call hits, and a snippet repeated across sessions fills one slot.
+Belief matches stay at 12. Because the change came from these questions, its
+results here are exploratory; run 2's confirmation questions test it.
+
+Run 3, accuracy points against LORE 0.62.44 on the 96 questions, 95% intervals:
+
+| Model | 10,000 | 100,000 | 200,000 | 400,000 |
+|---|---|---|---|---|
+| Sonnet 5.5 | +2.4 (−4.3 to 9.1) | +7.4 (1.0 to 13.8) | +8.1 (1.1 to 15.1) | +10.2 (4.4 to 16.1) |
+| Haiku 5.5 | +6.2 (0.0 to 12.3) | +9.3 (2.8 to 15.8) | +8.1 (0.3 to 15.9) | +11.4 (3.6 to 19.2) |
+
+Against the full history at 400,000 tokens, LORE 0.62.45 is 2.4 points behind
+for Sonnet 5.5 (−8.4 to 3.7) and 40.0 points ahead for Haiku 5.5 (27.4 to
+52.6), with 1,220 tokens of evidence against 398,606.
+
+Confirmation: Sonnet 5.5 on the 1,187 questions of run 2's confirmation
+workloads, histories up to 15,000 tokens, paired with its 0.62.44 answers. The
+rule was fixed before these answers were read: no loss on all questions or on
+values the user stated, and no rise in wrong answers, each at p < 0.05.
+
+| Questions | LORE 0.62.45 | LORE 0.62.44 | Gained / lost | p |
+|---|---:|---:|---|---:|
+| All (1,187) | 89.4% | 87.7% | 40 / 20 | 0.013 |
+| Value stated by the user (608) | 97.9% | 93.8% | 30 / 5 | 0.00002 |
+| Value from a command (82) | 75.6% | 79.3% | 2 / 5 | 0.45 |
+| Value only in tool output (158) | 45.6% | 46.2% | 5 / 6 | 1 |
+| Long histories (329) | 85.1% | 80.9% | 20 / 6 | 0.009 |
+| Wrong answers | 57 | 50 | 24 / 17 | 0.35 |
+
+Evidence grows from about 340 to 460 tokens on these histories, and from 640
+to 1,250 on the padded ones.
+
+Tried and not shipped:
+
+- **File contents.** With 0.62.45's search and short file reads indexed, the
+  right value reached the evidence for 3 more of 75 questions, but Haiku 5.5
+  scored 3–7 points lower at every size. On the confirmation questions wrong
+  answers rose from 57 to 103 and 30 user-stated values were lost (p < 0.001).
+  File reads stay out of search.
+- **Related beliefs** from the belief graph: see the limits below.
+
 ### Limits of this run
 
 - The question comes before the history. With the full history the model
@@ -204,9 +254,10 @@ An analysis after the run traced every answer Sonnet 5.5 gave with LORE.
   was chosen, to keep the prompt of the run above.
 - The filler is library code and templated output, less related to the facts
   than a real project's files.
-- LORE answered without approved memory and without its belief graph's
-  related beliefs, which `lore ask` returns but the benchmark's evidence
-  format leaves out.
+- LORE answered without approved memory. Its belief graph's related beliefs,
+  which the benchmark's evidence format leaves out, were measured separately
+  for Haiku 5.5 and GPT-6-Luna: no accuracy changed by more than 2.1 points,
+  and no related belief held a missing value.
 - Sizes are o200k tokens. Claude models read about 1.5 times as many: Sonnet
   5.5's 200,000-token prompts are about 305,000 of its own tokens.
 - Three models. GPT-6.2-Sol answers up to 100,000 tokens and is still running.
