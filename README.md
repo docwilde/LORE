@@ -133,10 +133,58 @@ Precision counts right values over the answers that state a value.
 
 </details>
 
-The data is synthetic and the histories stay under 15,000 tokens, too short to
-show long-context degradation. LORE's rule to leave file reads out of search
-was chosen on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7%
-with LORE.
+The data is synthetic. LORE's rule to leave file reads out of search was chosen
+on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7% with LORE.
+
+### Long histories
+
+Three models answered the same 96 questions with each history padded to
+10,000, 100,000 and 200,000 tokens. The padding is neutral filler: Python
+standard-library files, command output and edits that state no fact. Facts,
+changes and questions stay the same at every size. LORE built its memory from
+each padded history; the full-history condition pasted all of it.
+[Method, tests and limits](docs/benchmark.md#long-histories)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/long-dark.svg">
+  <img src="assets/benchmark/long.svg" width="960" alt="Line charts of accuracy against history size for Sonnet 5.5, Haiku 5.5 and GPT-6-Luna. With the full history, Haiku falls from 92% to 69% and Luna from 80% to 72% between 10,000 and 200,000 tokens; Sonnet stays at 96 to 97%. With LORE all three stay between 76% and 88%.">
+</picture>
+
+- **The full history degrades, but not for every model.** From 10,000 to
+  200,000 tokens, Haiku 5.5 fell from 91.7% to 68.8% and GPT-6-Luna from 80.2%
+  to 71.9%. Sonnet 5.5 stayed at 96–97%.
+- **LORE loses 4–6 points**, within noise for each model. Its evidence grows
+  from about 490 to 640 tokens while the history grows to 199,000.
+- **On Haiku 5.5, LORE overtakes the full history:** 79.2% against 68.8% at
+  200,000 tokens. GPT-6-Luna leans the same way, within noise. Sonnet 5.5 with
+  the full history stays 8–15 points ahead at every size.
+- **Tests fixed before the run.** Pooled over the three models, the full
+  history's fall holds (−10.5 points, 95% interval −15.2 to −5.8). That LORE
+  stays within 8 points, and that its gap to the full history closes, are not
+  confirmed after correction for three tests.
+
+<details>
+<summary>Numbers behind the chart (accuracy, %)</summary>
+
+| Model | Evidence | 10,000 tokens | 100,000 tokens | 200,000 tokens |
+|---|---|---:|---:|---:|
+| Sonnet 5.5 | LORE | 87.5 | 82.3 | 83.3 |
+| Sonnet 5.5 | Full history | 95.8 | 96.9 | 96.9 |
+| Haiku 5.5 | LORE | 85.4 | 81.2 | 79.2 |
+| Haiku 5.5 | Full history | 91.7 | 84.4 | 68.8 |
+| GPT-6-Luna | LORE | 82.3 | 76.0 | 78.1 |
+| GPT-6-Luna | Full history | 80.2 | 81.2 | 71.9 |
+| All three | No memory | 21.9 | 21.9 | 21.9 |
+| | LORE evidence, tokens | 489 | 611 | 641 |
+| | Full history, tokens | 9,651 | 99,229 | 199,372 |
+
+</details>
+
+The question comes before the history in the prompt, as in the run above, so
+with the full history the model reads up to 200,000 tokens between the question
+and its answer; that favours LORE more as the history grows. Sizes are o200k
+tokens; Claude models read about 1.5 times as many. GPT-6.2-Sol and the Gemini
+models are not in the chart yet.
 
 ## Install
 
