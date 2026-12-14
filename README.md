@@ -74,36 +74,46 @@ Use `/lore:filemap` to inspect file maps; `LORE_FILEMAP_CAP` and
 
 ## Benchmark
 
-Eight models answered 300 synthetic questions about facts that changed over
+Ten models answered 300 synthetic questions about facts that changed over
 earlier coding sessions, once with LORE 0.62.44 session search and once with
-the full history pasted in. Opus, Sonnet and Haiku 5.5 also answered with LORE
-0.62.45, Mem0 and Mem0g; LORE 0.62.45 follows for the other models when their
-usage windows reset. Questions come from the [LEDGER](https://arxiv.org/abs/2611.20927)
+the full history pasted in. Opus, Sonnet and Haiku 5.5 and two DeepSeek models
+also answered with LORE 0.62.45, Mem0 and Mem0g; the DeepSeek models were added
+after the first publication. LORE 0.62.45 follows for the other models when
+their usage windows reset. Questions come from the [LEDGER](https://arxiv.org/abs/2611.20927)
 generator; some have no answer, and "don't know" is then right.
 [Method, limits and data](docs/benchmark.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/tokens-dark.svg">
-  <img src="assets/benchmark/tokens.svg" width="900" alt="Bar chart of memory tokens per question for eight models. LORE 0.62.44 adds 330 to 530 tokens and LORE 0.62.45 550 to 830 for the Claude models; Mem0 adds 220 to 260 and Mem0g 310 to 430; the full history adds 1,100 to 1,500 on short histories and 10,900 to 14,900 on long ones.">
+  <img src="assets/benchmark/tokens.svg" width="900" alt="Bar chart of memory tokens per question for ten models. LORE 0.62.44 adds 330 to 530 tokens and LORE 0.62.45 400 to 830 for the Claude and DeepSeek models; Mem0 adds 170 to 260 and Mem0g 220 to 430; the full history adds 1,100 to 1,500 on short histories and 10,900 to 14,900 on long ones.">
 </picture>
 
 - **Tokens.** LORE 0.62.44 adds 330–530 input tokens per question, 70–73%
   fewer than the full history on short histories and 96–97% fewer on long
-  ones. LORE 0.62.45 adds 552 and 831 for the Claude models: 64% and 94% fewer.
+  ones. LORE 0.62.45 adds 552 and 831 for the Claude models and 398 and 607 for
+  the DeepSeek models: 64–65% and 94–95% fewer.
 - **Same evidence for every model.** Models that share a tokenizer show the same
   counts. Counts are the CLI's reported input minus its input with no memory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/quality-dark.svg">
-  <img src="assets/benchmark/quality.svg" width="960" alt="Dot charts of accuracy, recall and precision for eight models on an axis from 50%, short and long histories: LORE 0.62.44, and for the Claude models LORE 0.62.45, Mem0 and Mem0g, against the full history. On long histories LORE 0.62.44 trails the full history by 7 to 13 accuracy points and LORE 0.62.45 by 1 to 7; Mem0 and Mem0g score 64 to 67%.">
+  <img src="assets/benchmark/quality.svg" width="960" alt="Dot charts of accuracy, recall and precision for ten models on an axis from 50%, short and long histories: LORE 0.62.44, and for the Claude and DeepSeek models LORE 0.62.45, Mem0 and Mem0g, against the full history. On long histories LORE 0.62.44 trails the full history by 7 to 13 accuracy points and LORE 0.62.45 by 1 to 7; Mem0 and Mem0g score 64 to 67%. A third group shows six models on histories padded to 200,000 tokens: the full history falls to 69% for Haiku and 72% for GPT-6-Luna, and LORE 0.62.45, whose change came from these questions, scores 87.5 to 91.7%.">
 </picture>
 
 - **Short histories.** LORE 0.62.44 scores at least as high as the full history
   on accuracy for every model, and higher on precision (89–98% against
-  84–93%). LORE 0.62.45 stays within a point of 0.62.44 on accuracy.
+  83–93%). LORE 0.62.45 stays within a point of 0.62.44 on accuracy.
 - **Long histories.** The full history wins by 7–13 accuracy points against
-  LORE 0.62.44. LORE 0.62.45 narrows it for the Claude models: Haiku 90.0%
-  against 90.7%, Sonnet 90.0% against 95.3%, Opus 88.0% against 95.3%.
+  LORE 0.62.44. LORE 0.62.45 narrows it: Haiku 90.0% against 90.7%, Sonnet
+  90.0% against 95.3%, Opus 88.0% against 95.3%, DeepSeek V4.1 Flash 89.3%
+  against 90.0% and V4 Pro 87.3% against 90.7%.
+- **At 200,000 tokens**, on the 96 padded questions of the run
+  [below](#long-histories), LORE 0.62.45 scores 87.5–91.7% on the five models
+  it was measured on. The full history scores 99.0% for Opus, 7.9 points
+  ahead (95% interval 0.7 to 15.0), and 68.8% for Haiku 5.5, 18.6 behind (7.7
+  to 29.4); the other gaps are within noise. Haiku's precision with the full
+  history drops to 74.6%, against 94.0% with LORE. These questions shaped
+  0.62.45.
 - **Small models gain as much as large ones.** Over all 300 questions, Haiku 5.5
   with LORE 0.62.45 scores 91.3%, as high as with the full history (91.0%) on
   8% of its tokens. With no memory every model says "don't know" and scores 27%.
@@ -126,6 +136,8 @@ questions played no part in designing 0.62.45.
 | GPT-6-Luna | 327 / — / 1,108 | 70% / — | 379 / — / 10,902 | 97% / — |
 | Gemini 4 Neon | 410 / — / 1,505 | 73% / — | 472 / — / 14,851 | 97% / — |
 | Gemini 4 Hydrogen | 411 / — / 1,505 | 73% / — | 472 / — / 14,851 | 97% / — |
+| DeepSeek V4 Pro | 334 / 398 / 1,131 | 71% / 65% | 386 / 607 / 11,128 | 97% / 95% |
+| DeepSeek V4.1 Flash | 334 / 398 / 1,131 | 71% / 65% | 386 / 607 / 11,128 | 97% / 95% |
 
 | Model | Accuracy, short | Accuracy, long | Recall, short | Recall, long | Precision, short | Precision, long |
 |---|---:|---:|---:|---:|---:|---:|
@@ -137,6 +149,17 @@ questions played no part in designing 0.62.45.
 | GPT-6-Luna | 86.7 / — / 84.7 | 79.3 / — / 86.7 | 81.7 / — / 78.9 | 72.1 / — / 82.0 | 89.0 / — / 83.5 | 84.2 / — / 90.1 |
 | Gemini 4 Neon | 94.7 / — / 94.7 | 85.3 / — / 96.7 | 92.7 / — / 92.7 | 80.2 / — / 95.5 | 98.1 / — / 92.7 | 89.9 / — / 95.5 |
 | Gemini 4 Hydrogen | 93.3 / — / 88.7 | 84.0 / — / 91.3 | 90.8 / — / 84.4 | 78.4 / — / 88.3 | 96.1 / — / 84.4 | 88.8 / — / 89.9 |
+| DeepSeek V4 Pro | 92.0 / 92.0 / 87.3 | 83.3 / 87.3 / 90.7 | 89.0 / 89.0 / 82.6 | 77.5 / 83.8 / 87.4 | 94.2 / 93.3 / 82.6 | 87.8 / 92.1 / 89.8 |
+| DeepSeek V4.1 Flash | 92.7 / 93.3 / 87.3 | 83.3 / 89.3 / 90.0 | 90.8 / 90.8 / 82.6 | 77.5 / 85.6 / 88.3 | 94.3 / 94.3 / 82.6 | 88.7 / 95.0 / 89.1 |
+
+| Model, 200,000 tokens | Accuracy | Recall | Precision |
+|---|---:|---:|---:|
+| Opus 5.5 | 83.3 / 90.6 / 99.0 | 78.7 / 88.0 / 100.0 | 90.8 / 95.7 / 98.7 |
+| Sonnet 5.5 | 83.3 / 91.7 / 96.9 | 78.7 / 89.3 / 97.3 | 90.8 / 94.4 / 97.3 |
+| Haiku 5.5 | 79.2 / 87.5 / 68.8 | 73.3 / 84.0 / 62.7 | 88.7 / 94.0 / 74.6 |
+| GPT-6-Luna | 78.1 / — / 71.9 | 72.0 / — / 66.7 | 83.1 / — / 80.6 |
+| DeepSeek V4 Pro | 83.3 / 91.7 / 87.5 | 78.7 / 89.3 / 84.0 | 89.4 / 94.4 / 86.3 |
+| DeepSeek V4.1 Flash | 83.3 / 89.6 / 86.5 | 78.7 / 86.7 / 84.0 | 89.4 / 91.5 / 85.1 |
 
 </details>
 
@@ -149,7 +172,8 @@ on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7% with LORE
 [Mem0](https://github.com/mem0ai/mem0) 1.0.11 and Mem0g, its graph variant,
 stored the same histories: gpt-4.1-mini extracted the facts, and Neo4j held
 Mem0g's graph. Opus, Sonnet and Haiku 5.5 answered from Mem0's 10 memories
-closest to the question, plus Mem0g's 5 top relations, with the same prompt.
+closest to the question, plus Mem0g's 5 top relations, with the same prompt;
+DeepSeek V4 Pro and V4.1 Flash answered the same evidence later.
 Each ran once as shipped and once with a coding extraction prompt, as LEDGER
 did for Mem0. The coding prompt was added after the shipped results were
 seen; the charts show it.
@@ -157,18 +181,19 @@ seen; the charts show it.
 
 - **LORE 0.62.45 scores 24–27 points higher.** Over all 300 questions LORE
   scored 89.7–91.3%, Mem0 65.3–66.0% and Mem0g 64.0–66.0% with the coding
-  prompt, and 61.3–63.0% as shipped. LORE was right where Mem0 was wrong on
-  87–90 questions, the reverse on 11–15 (sign test, p < 10⁻¹²).
+  prompt, and 61.0–63.0% as shipped. LORE was right where Mem0 was wrong on
+  85–90 questions, the reverse on 10–15 (sign test, p < 10⁻¹²).
 - **Mem0 loses earlier values.** It rewrites a memory in place when a fact
   changes, so it answered 3–7 of the 54 questions about a value before its
-  change; LORE answered 45–46. Its other misses split about evenly between
+  change; LORE answered 45–47. Its other misses split about evenly between
   a wrong value and a false "don't know", where the value is not among the
   memories it returns.
-- **The graph adds nothing measurable.** Mem0g and Mem0 differ by at most 7
+- **The graph adds nothing measurable.** Mem0g and Mem0 differ by at most 10
   questions either way (p > 0.28). Mem0g makes 6.6–6.9 model calls per stored
   session against Mem0's 2.0–2.2, and one more per question.
-- **Mem0 sends fewer tokens and pays to store.** Mem0 adds 222–263 memory
-  tokens per question and Mem0g 309–431, against LORE 0.62.45's 552–831.
+- **Mem0 sends fewer tokens and pays to store.** For the Claude models Mem0
+  adds 222–263 memory tokens per question and Mem0g 309–431, against LORE
+  0.62.45's 552–831; DeepSeek's tokenizer counts 168–197, 220–293 and 398–607.
   Storing 1,000 sessions costs Mem0 $1.75 and Mem0g $3.25 at gpt-4.1-mini
   prices; LORE's session index makes no model call.
 
@@ -195,10 +220,23 @@ seen; the charts show it.
 | Haiku 5.5 | Precision, all 300 | 96.0 | 80.6 | 78.1 | 79.7 | 78.6 | 89.8 |
 | Haiku 5.5 | Earlier values, of 54 | 46 | 4 | 5 | 3 | 3 | 49 |
 | Haiku 5.5 | False "don't know" | 18 | 91 | 83 | 74 | 77 | 5 |
-| All three | Memory tokens, short / long | 552 / 831 | 204 / 276 | 291 / 433 | 222 / 263 | 309 / 431 | 1,528 / 14,930 |
-| All three | Model calls per stored session | 0 | 2.02 | 6.62 | 2.17 | 6.85 | — |
-| All three | Extra model calls per question | 0 | 0 | 1 | 0 | 1 | 0 |
-| All three | Storing cost per 1,000 sessions | $0 | $1.60 | $3.09 | $1.75 | $3.25 | — |
+| DeepSeek V4 Pro | Accuracy, all 300 | 89.7 | 61.0 | 62.0 | 66.0 | 64.3 | 89.0 |
+| DeepSeek V4 Pro | Accuracy, long histories | 87.3 | 60.7 | 62.0 | 66.7 | 64.0 | 90.7 |
+| DeepSeek V4 Pro | Recall, all 300 | 86.4 | 46.8 | 48.2 | 53.6 | 52.7 | 85.0 |
+| DeepSeek V4 Pro | Precision, all 300 | 92.7 | 81.1 | 72.6 | 80.3 | 74.4 | 86.2 |
+| DeepSeek V4 Pro | Earlier values, of 54 | 46 | 4 | 5 | 4 | 5 | 48 |
+| DeepSeek V4 Pro | False "don't know" | 16 | 93 | 74 | 73 | 67 | 3 |
+| DeepSeek V4.1 Flash | Accuracy, all 300 | 91.3 | 61.3 | 61.7 | 65.7 | 65.7 | 88.7 |
+| DeepSeek V4.1 Flash | Accuracy, long histories | 89.3 | 60.7 | 61.3 | 65.3 | 65.3 | 90.0 |
+| DeepSeek V4.1 Flash | Recall, all 300 | 88.2 | 47.3 | 48.2 | 53.6 | 54.1 | 85.5 |
+| DeepSeek V4.1 Flash | Precision, all 300 | 94.6 | 79.4 | 72.1 | 79.2 | 77.3 | 85.8 |
+| DeepSeek V4.1 Flash | Earlier values, of 54 | 47 | 5 | 5 | 4 | 5 | 48 |
+| DeepSeek V4.1 Flash | False "don't know" | 15 | 89 | 74 | 72 | 68 | 3 |
+| Claude models | Memory tokens, short / long | 552 / 831 | 204 / 276 | 291 / 433 | 222 / 263 | 309 / 431 | 1,528 / 14,930 |
+| DeepSeek models | Memory tokens, short / long | 398 / 607 | 153 / 205 | 205 / 296 | 168 / 197 | 220 / 293 | 1,131 / 11,128 |
+| Every model | Model calls per stored session | 0 | 2.02 | 6.62 | 2.17 | 6.85 | — |
+| Every model | Extra model calls per question | 0 | 0 | 1 | 0 | 1 | 0 |
+| Every model | Storing cost per 1,000 sessions | $0 | $1.60 | $3.09 | $1.75 | $3.25 | — |
 
 </details>
 

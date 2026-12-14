@@ -31,8 +31,8 @@ Each model answered every question three times, with the same answer prompt:
 |---|---|
 | No memory | none |
 | LORE 0.62.44 | hits from LORE session search: messages, commands and short tool outputs |
-| LORE 0.62.45 | the same from 0.62.45: up to 24 messages and 12 calls, a repeated line once; Opus, Sonnet and Haiku 5.5 so far |
-| Mem0, Mem0g | Mem0 1.0.11's memories closest to the question; Opus, Sonnet and Haiku 5.5, see [Mem0 and Mem0g](#mem0-and-mem0g) |
+| LORE 0.62.45 | the same from 0.62.45: up to 24 messages and 12 calls, a repeated line once; the Claude and DeepSeek models so far |
+| Mem0, Mem0g | Mem0 1.0.11's memories closest to the question; the Claude and DeepSeek models, see [Mem0 and Mem0g](#mem0-and-mem0g) |
 | Full history | every earlier session of the workload |
 
 LORE indexed the same transcripts with `lore index`, and its hits were
@@ -43,7 +43,10 @@ evidence.
 
 Opus 5.5, Sonnet 5.5 and Haiku 5.5 through Claude Code. GPT-6.2-Sol,
 GPT-6.1-Terra and GPT-6-Luna through Codex. Gemini 4 Neon and Gemini 4
-Hydrogen through Antigravity. All ran at low reasoning effort with no tools.
+Hydrogen through Antigravity. DeepSeek V4 Pro and V4.1 Flash through the
+DeepSeek API (`deepseek-v4-pro`, `deepseek-flash`), added on 14 December 2026
+after the first publication, on the same recorded evidence. All ran at low
+reasoning effort with no tools.
 
 GPT-6.1-Terra and GPT-6-Luna stand in for GPT-6.2-Terra and GPT-6.2-Luna,
 which a ChatGPT account cannot use.
@@ -55,15 +58,16 @@ which a ChatGPT account cannot use.
 | Accuracy | right outcomes over all questions; a right outcome is the right value, or "don't know" when no value is known |
 | Recall | right values over the questions that have a value |
 | Precision | right values over the answers that state a value; every answer except "don't know" counts |
-| Memory tokens | input tokens the CLI reported for the answer, minus the same model's input with no memory |
+| Memory tokens | input tokens the CLI or API reported for the answer, minus the same model's input with no memory |
 
 The benchmark's scorer judges each answer. A value counts as right only if it
 is the current value and no outdated, contradicted or deleted value
 appears beside it.
 
-Each CLI adds its own fixed prompt: about 830 tokens for Claude Code, 5,300
-for Codex and 4,600–5,100 for Antigravity. Subtracting each model's no-memory
-input removes that prompt from the token counts.
+With no memory the input is about 830 tokens through Claude Code, 5,300
+through Codex, 4,600–5,100 through Antigravity and 190–220 through the
+DeepSeek API, which adds no prompt of its own. Subtracting each model's
+no-memory input removes the fixed part from the token counts.
 
 ## Results
 
@@ -72,18 +76,19 @@ Per model, LORE against the full history:
 - **Memory tokens.** LORE adds 330–530 tokens per question. It saves 70–73% on
   short histories and 96–97% on long ones.
 - **Short histories.** LORE's accuracy is equal or higher for every model, by
-  0 to 4.7 points. Its precision is higher for every model.
-- **Long histories.** The full history is 7.3–12.7 accuracy points ahead.
+  0 to 5.3 points. Its precision is higher for every model.
+- **Long histories.** The full history is 6.7–12.7 accuracy points ahead.
   LORE's recall is 72–80%, against 82–96%.
 - **Wrong values.** On short histories every model stated fewer wrong values
-  with LORE. On long histories six of eight stated more.
+  with LORE. On long histories seven of ten stated more.
 - **All 300 questions.** LORE scores 83.0–90.0% and the full history
   85.7–95.7%. With no memory every model scores 27%.
-- **LORE 0.62.45**, Opus, Sonnet and Haiku 5.5. On long histories its accuracy
-  is 88.0–90.0%, against 82.7–84.7% with 0.62.44 and 90.7–95.3% with the full
-  history. On short histories it is within a point of 0.62.44. It adds 552
-  tokens per question on short histories and 831 on long ones. These questions
-  played no part in its design.
+- **LORE 0.62.45**, the Claude and DeepSeek models. On long histories its
+  accuracy is 87.3–90.0%, against 82.7–84.7% with 0.62.44 and 90.0–95.3% with
+  the full history. On short histories it is within a point of 0.62.44. It
+  adds 552 tokens per question on short histories and 831 on long ones, 398
+  and 607 by DeepSeek's tokenizer. These questions played no part in its
+  design.
 
 Each comparison rests on 150 questions per history length. A difference of a
 few points between two bars is within the noise of that sample.
@@ -102,7 +107,8 @@ few points between two bars is within the noise of that sample.
 
 ## Mem0 and Mem0g
 
-Opus, Sonnet and Haiku 5.5 also answered the 300 questions from
+Opus, Sonnet and Haiku 5.5, and after the first publication DeepSeek V4 Pro
+and V4.1 Flash, also answered the 300 questions from
 [Mem0](https://github.com/mem0ai/mem0) and Mem0g, its graph variant, the
 systems of the Mem0 paper ([arXiv 2504.19413](https://arxiv.org/abs/2504.19413)).
 The protocol was written down before any Mem0 run; the coding prompt below was
@@ -119,8 +125,8 @@ added after. The numbers are in
 | Writes | one call per session, in order, with the session's date | the same |
 | Evidence | the 10 memories closest to the question, each with its date | the same, then its 5 top relations |
 
-Evidence was capped at 2,000 tokens, as for LORE; Mem0's averaged 204–433
-memory tokens per question.
+Evidence was capped at 2,000 tokens, as for LORE; Mem0's averaged 153–433
+memory tokens per question, by each model's tokenizer.
 Each system ran twice:
 
 - **As shipped:** Mem0's own extraction prompt, which lists personal facts such
@@ -132,7 +138,7 @@ Each system ran twice:
   value.
 
 The answer prompt, models, CLI and effort are those of the other conditions;
-none of the 3,600 answers was invalid. One deviation: Mem0 1.0.11 sends
+none of the 6,000 answers was invalid. One deviation: Mem0 1.0.11 sends
 relation names containing `.`, `:` or `,` to Neo4j unescaped, and the write
 fails. The adapter replaces those characters with `_`.
 
@@ -148,12 +154,14 @@ the reverse.
 | Opus 5.5 | 96 / 12 | 90 / 10 | 87 / 15 | 85 / 14 | 14 / 23 |
 | Sonnet 5.5 | 99 / 10 | 96 / 10 | 87 / 11 | 88 / 11 | 12 / 21 |
 | Haiku 5.5 | 97 / 7 | 94 / 7 | 90 / 12 | 94 / 12 | 20 / 19 |
+| DeepSeek V4 Pro | 99 / 13 | 94 / 11 | 85 / 14 | 89 / 13 | 23 / 21 |
+| DeepSeek V4.1 Flash | 98 / 8 | 96 / 7 | 87 / 10 | 87 / 10 | 26 / 18 |
 
 Against every Mem0 configuration p < 10⁻¹² (two-sided sign test); against the
-full history p ≥ 0.16. Between the Mem0 configurations nothing is significant:
-the graph changes at most 7 answers either way (p > 0.28), and the coding
-prompt gains about 4 points on Mem0 (p = 0.08–0.10) and 2–3 on Mem0g
-(p ≥ 0.23).
+full history p ≥ 0.16. Between the Mem0 configurations no difference survives
+a correction for the 20 tests: the graph changes at most 10 answers either way
+(p > 0.28), and the coding prompt gains 4–5 points on Mem0 (p = 0.04–0.10,
+uncorrected) and 2–4 on Mem0g (p ≥ 0.11).
 
 Right answers by question type, Sonnet 5.5:
 
@@ -337,7 +345,14 @@ for Sonnet 5.5 (−8.4 to 3.7), 40.0 points ahead for Haiku 5.5 (27.4 to 52.6),
 and 0.7 and 4.3 points ahead for DeepSeek V4 Pro (−7.1 to 8.5) and V4.1 Flash
 (−4.4 to 13.0), with 1,220 tokens of evidence against 398,606. Opus 5.5 trails
 the full history by 9.3 points at 100,000 tokens (−15.1 to −3.5) and 7.9 at
-200,000 (−15.0 to −0.7).
+200,000 (−15.0 to −0.7). With Haiku 5.5, LORE 0.62.45 leads it by 18.6 points
+at 200,000 (7.7 to 29.4), where 0.62.44's lead is within noise.
+
+At 200,000 tokens LORE 0.62.45's precision is 91.5–95.7% for the five models,
+against 74.6% with the full history for Haiku 5.5 and 85.1–98.7% for the
+others; precision differences were not tested. Accuracy, recall and precision
+per size and condition are in the `quality` field of
+[`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
 Confirmation: Sonnet 5.5 on the 1,187 questions of run 2's confirmation
 workloads, histories up to 15,000 tokens, paired with its 0.62.44 answers. The
