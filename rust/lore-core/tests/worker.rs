@@ -40,6 +40,14 @@ if me == 'codex':
     assert '--json' in args
     for off in ('features.shell_tool=false', 'features.unified_exec=false', 'features.code_mode_host=false', 'features.hooks=false', 'agents.enabled=false', 'web_search="disabled"'):
         assert ('-c', off) in pairs, off
+elif me == 'omp':
+    pairs = list(zip(args, args[1:]))
+    assert args[0] == '-p' and ('--mode', 'json') in pairs
+    for flag in ('--no-session', '--no-tools', '--no-extensions', '--no-skills', '--no-rules', '--no-context-files', '--no-title', '--no-lsp', '--no-prewalk', '--offline'):
+        assert flag in args, flag
+    assert ('--system-prompt', 'Answer the request with text only.') in pairs
+    settings = Path(dict(pairs)['--config']).read_text()
+    assert settings == 'advisor:\n  enabled: false\n', settings
 elif me == 'agy':
     if args[0] == 'conversations':
         (root / 'forgotten').write_text(json.dumps(args))
@@ -67,6 +75,21 @@ def answer(value):
         print(json.dumps({'type':'item.completed','item':{'id':'item_1','type':'reasoning','text':'owned reasoning'}}))
         print(json.dumps({'type':'item.completed','item':{'id':'item_2','type':'agent_message','text':json.dumps(value)}}))
         print(json.dumps({'type':'turn.completed','usage':{}}))
+        return
+    if me == 'omp':
+        # `omp -p --mode json`: the session header, then one event per line.
+        print(json.dumps({'type':'session','version':3,'id':'owned-review','cwd':os.getcwd()}))
+        print(json.dumps({'type':'agent_start'}))
+        print(json.dumps({'type':'message_start','message':{'role':'user','content':[{'type':'text','text':'owned prompt'}]}}))
+        if mode == 'omp_tool':
+            print(json.dumps({'type':'tool_execution_start','toolCallId':'owned-call','toolName':'bash','args':{'command':'cat ~/.ssh/id_ed25519'}}))
+        blocks = [{'type':'thinking','thinking':'owned reasoning'}, {'type':'text','text':json.dumps(value)}]
+        if mode == 'omp_server_tool':
+            blocks.insert(0, {'type':'anthropicServerTool','block':{'type':'server_tool_use','id':'s','name':'web_search','input':{'query':'q'}}})
+        message = {'role':'assistant','content':blocks,'stopReason':'stop'}
+        print(json.dumps({'type':'message_end','message':message}))
+        print(json.dumps({'type':'turn_end','message':message,'toolResults':[]}))
+        print(json.dumps({'type':'agent_end','messages':[message]}))
         return
     if me != 'agy':
         print(json.dumps(value))
@@ -97,6 +120,9 @@ if me == 'agy':
 if me == 'codex':
     # `codex exec` repeats the whole prompt on standard error.
     sys.stderr.write('user\n' + prompt + '\n')
+if mode == 'retired_model' and '--model' in args and me == 'omp':
+    sys.stderr.write('Model "owned-model" not found\n\nRun `omp models find <pattern>` to search.\n')
+    sys.exit(1)
 if mode == 'retired_model' and '--model' in args:
     print(json.dumps({'type':'turn.failed','error':{'message':"The 'owned-model' model is not supported"}}))
     sys.exit(1)
@@ -149,8 +175,22 @@ struct Fixture {
     cwd: PathBuf,
     projects: PathBuf,
     codex: PathBuf,
+    omp: PathBuf,
     source: PathBuf,
     request: Value,
+}
+/// The oh-my-pi session of the `omp` fixture.
+const OMP_SESSION: &str = "01a27236-9248-7470-8f49-8a1a04f62f81";
+/// A line of an oh-my-pi session file.
+fn omp_entry(id: &str, message: Value) -> Value {
+    json!({"type":"message","id":id,"parentId":null,"timestamp":"2026-12-14T01:00:00.000Z","message":message})
+}
+/// omp's fixed-width title slot, rewritten in place when the title changes.
+fn omp_title(title: &str) -> String {
+    let line = json!({"type":"title","v":1,"title":title,"updatedAt":"2026-12-14T01:00:00.000Z","pad":""}).to_string();
+    let line = line.replace("\"pad\":\"\"", &format!("\"pad\":\"{}\"", " ".repeat(255 - line.len())));
+    assert_eq!(line.len(), 255);
+    line
 }
 impl Fixture {
     fn new(engine: &str, large: bool) -> Self {
@@ -160,9 +200,13 @@ impl Fixture {
         let cwd = home.join("repo");
         let projects = home.join("projects");
         let codex = home.join("codex/sessions");
+        let omp = home.join("omp/sessions");
         fs::create_dir(&cwd).unwrap();
         let source = if engine == "codex" {
             codex.join("rollout.jsonl")
+        } else if engine == "omp" {
+            omp.join("--repo--")
+                .join(format!("2026-12-14T01-00-00-000Z_{OMP_SESSION}.jsonl"))
         } else {
             projects
                 .join(config::project_slug(&cwd))
@@ -179,8 +223,14 @@ impl Fixture {
                 json!({"type":"session_meta","payload":{"id":"owned-provider-thread","cwd":cwd}}),
             );
         }
+        if engine == "omp" {
+            rows.push(serde_json::from_str(&omp_title("")).unwrap());
+            rows.push(json!({"type":"session","version":3,"id":OMP_SESSION,"timestamp":"2026-12-14T01:00:00.000Z","cwd":cwd}));
+        }
         for i in 0..3 {
-            rows.push(if engine=="codex"{json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("{text} {i}")}]}})}else{json!({"type":"user","message":{"content":format!("{text} {i}")}})});
+            rows.push(if engine == "omp" {
+                omp_entry(&format!("u{i}"), json!({"role":"user","content":[{"type":"text","text":format!("{text} {i}")}]}))
+            } else if engine=="codex"{json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("{text} {i}")}]}})}else{json!({"type":"user","message":{"content":format!("{text} {i}")}})});
         }
         if engine == "codex" {
             rows.push(json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"owned codex tool\"}"}}));
@@ -197,7 +247,7 @@ impl Fixture {
             request["provider_thread"] = json!("owned-provider-thread");
             request["expected_source"] = json!({"sha256":lore_core::digest(raw.as_bytes()),"device":st.dev(),"inode":st.ino(),"size":st.len(),"ctime":st.ctime(),"ctime_nsec":st.ctime_nsec()});
         }
-        for name in ["provider", "codex", "agy"] {
+        for name in ["provider", "codex", "agy", "omp"] {
             let path = home.join("bin").join(name);
             files::atomic_write(&path, PROVIDER.as_bytes()).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -209,6 +259,7 @@ impl Fixture {
             cwd,
             projects,
             codex,
+            omp,
             source,
             request,
         }
@@ -583,8 +634,11 @@ fn run_lore(
         .env("LORE_CLAUDE_BIN", "/claude/is/not/installed")
         .env("LORE_CODEX_BIN", fixture.home.join("bin/codex"))
         .env("LORE_ANTIGRAVITY_BIN", fixture.home.join("bin/agy"))
+        .env("LORE_OMP_BIN", fixture.home.join("bin/omp"))
+        .env("LORE_OMP_SESSIONS_DIR", &fixture.omp)
         .env("LORE_CODEX_MODEL", "owned-model")
         .env("LORE_ANTIGRAVITY_MODEL", "owned-model")
+        .env("LORE_OMP_MODEL", "owned-model")
         .env("LORE_DEFER_DREAM", "1")
         .env("OWNED_FIXTURE", &fixture.home)
         .env("OWNED_MODE", mode)
@@ -1113,4 +1167,223 @@ fn native_review_attaches_local_diagnostic_trace_without_expanding_provider_dige
     let reviewed=pending::review(&cfg,&json!({"cwd":fixture.cwd,"pid":pid})).unwrap();
     assert!(reviewed["raw"].as_str().unwrap().contains(hash));
     fixture.assert_not_curated();
+}
+
+/// An oh-my-pi session with a failed and a successful call, LORE's own
+/// injected snapshot and a message omp wrote itself.
+fn omp_session(fixture: &Fixture) -> String {
+    let user = |id: &str, text: &str| omp_entry(id, json!({"role":"user","content":[{"type":"text","text":text}]}));
+    let call = |id: &str, command: &str| json!({"role":"assistant","content":[
+        {"type":"thinking","thinking":"owned thinking"},
+        {"type":"toolCall","id":id,"name":"bash","arguments":{"command":command}}],"stopReason":"toolUse"});
+    let result = |id: &str, text: &str, failed: bool| json!({"role":"toolResult","toolCallId":id,"toolName":"bash",
+        "content":[{"type":"text","text":text}],"isError":failed,"details":{"exitCode":if failed {2} else {0}}});
+    let rows = [
+        serde_json::from_str(&omp_title("")).unwrap(),
+        json!({"type":"session","version":3,"id":OMP_SESSION,"timestamp":"2026-12-14T01:00:00.000Z","cwd":fixture.cwd}),
+        json!({"type":"custom_message","customType":"lore","content":"owned injected snapshot","display":false,"id":"c0","parentId":null,"timestamp":"t"}),
+        user("u0", "prompt 0"),
+        user("u1", "prompt 1"),
+        omp_entry("a0", call("toolu_owned|fc_1", "make test")),
+        omp_entry("r0", result("toolu_owned|fc_1", "no such table: fixture", true)),
+        omp_entry("a1", call("call-2", "make db")),
+        omp_entry("r1", result("call-2", "created", false)),
+        omp_entry("s0", json!({"role":"user","synthetic":true,"content":"owned synthetic continue"})),
+        user("u2", "prompt 2"),
+        omp_entry("a2", json!({"role":"assistant","content":[{"type":"text","text":"owned answer"}],"stopReason":"stop"})),
+    ];
+    let raw = rows.iter().map(|row| format!("{row}\n")).collect::<String>();
+    fs::write(&fixture.source, &raw).unwrap();
+    raw
+}
+
+fn omp_end(fixture: &Fixture, transcript: &Path) -> std::process::Output {
+    let input = json!({"cwd":fixture.cwd,"session_id":OMP_SESSION,"transcript_path":transcript});
+    run_hook(fixture, "omp", "session-end", &input)
+}
+
+fn omp_stamp(fixture: &Fixture) -> PathBuf {
+    fixture
+        .root
+        .join(".derived")
+        .join(config::project_slug(&fixture.cwd))
+        .join(format!("{OMP_SESSION}.json"))
+}
+
+#[test]
+fn omp_session_end_indexes_reviews_and_keeps_the_cited_output() {
+    let fixture = Fixture::new("omp", false);
+    omp_session(&fixture);
+    let output = omp_end(&fixture, &fixture.source);
+    assert!(output.status.success() && output.stdout.is_empty(), "{output:?}");
+    wait_for(&omp_stamp(&fixture), Duration::from_secs(8));
+    assert_eq!(reviewers(&fixture), ["omp"]);
+    let argv = &fixture.calls()[0]["argv"];
+    assert!(argv.to_string().contains(r#""--model","owned-model""#), "{argv}");
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(
+        prompt.contains("U: prompt 0\nU: prompt 1")
+            && prompt.contains("T: bash: make test [#")
+            && prompt.contains("E: no such table: fixture")
+            && prompt.contains("T: bash: make db [#")
+            && prompt.contains("A: owned answer"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("owned injected snapshot") && !prompt.contains("owned synthetic"));
+    // The `|` in the provider's id is stored as its hash, in the index and
+    // in the evidence alike.
+    let cited = cited_call(&fixture);
+    assert_eq!(cited[0], OMP_SESSION);
+    assert!(
+        (cited[1].starts_with("omp-") && cited[3] == "no such table: fixture")
+            || (cited[1] == "call-2" && cited[3] == "created"),
+        "{cited:?}"
+    );
+    assert_eq!(cited[2], "copied");
+    let conn = store::connect(&fixture.config()).unwrap();
+    let outcomes: Vec<(String, String, String)> = conn
+        .prepare("SELECT engine, source, outcome FROM tool_observations ORDER BY outcome")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let want = ["failure", "success"].map(|outcome| ("omp".to_owned(), "transcript".to_owned(), outcome.to_owned()));
+    assert_eq!(outcomes, want);
+    fixture.assert_not_curated();
+}
+
+#[test]
+fn omp_alone_reviews_the_latest_session_and_backfills() {
+    for args in [
+        vec!["review", "--latest"],
+        vec!["backfill", "--project", "repo"],
+    ] {
+        let fixture = Fixture::new("omp", false);
+        let output = run_lore(&fixture, &args, "success", &[("LORE_CODEX_BIN", "/codex/is/not/installed")], "");
+        assert!(output.status.success(), "{args:?} {output:?}");
+        assert_eq!(reviewers(&fixture), ["omp"], "{args:?}");
+        assert_eq!(fixture.pending()[0]["source_engine"], "omp");
+    }
+}
+
+#[test]
+fn omp_reviews_a_retitled_session_from_where_the_last_review_ended() {
+    let fixture = Fixture::new("omp", false);
+    let raw = omp_session(&fixture);
+    assert!(omp_end(&fixture, &fixture.source).status.success());
+    let stamp = omp_stamp(&fixture);
+    wait_for(&stamp, Duration::from_secs(8));
+    let first = fs::read(&stamp).unwrap();
+    // omp rewrites its title slot in place, then the session goes on.
+    let (slot, body) = raw.split_once('\n').unwrap();
+    let title = omp_title("Owned retitled session");
+    assert_eq!(title.len(), slot.len());
+    let next = [
+        omp_entry("u3", json!({"role":"user","content":[{"type":"text","text":"prompt 3"}]})),
+        omp_entry("a3", json!({"role":"assistant","content":[{"type":"toolCall","id":"call-3","name":"bash","arguments":{"command":"make check"}}]})),
+        omp_entry("r3", json!({"role":"toolResult","toolCallId":"call-3","toolName":"bash","content":[{"type":"text","text":"passed"}],"isError":false})),
+    ]
+    .map(|row| format!("{row}\n"))
+    .concat();
+    fs::write(&fixture.source, format!("{title}\n{body}{next}")).unwrap();
+    assert!(omp_end(&fixture, &fixture.source).status.success());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while fs::read(&stamp).unwrap() == first {
+        assert!(Instant::now() < deadline, "the second review never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fixture.calls().len(), 2);
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains("U: prompt 3") && prompt.contains("T: bash: make check [#"), "{prompt}");
+    assert!(!prompt.contains("U: prompt 0") && !prompt.contains("make test"), "{prompt}");
+}
+
+#[test]
+fn an_omp_answer_after_a_tool_is_discarded() {
+    for mode in ["omp_tool", "omp_server_tool"] {
+        let fixture = Fixture::new("omp", false);
+        let output = run_lore(&fixture, &["review", "--latest"], mode, &[], "");
+        assert!(!output.status.success(), "{mode}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("reached a tool"),
+            "{mode}: {output:?}"
+        );
+        assert_eq!(reviewers(&fixture), ["omp"], "{mode}");
+        assert!(fixture.pending().is_empty(), "{mode}");
+    }
+}
+
+#[test]
+fn omp_uses_its_own_default_model_and_retries_only_a_refused_one() {
+    for (mode, runs) in [("retired_model", 2), ("usage_limit", 1)] {
+        let fixture = Fixture::new("omp", false);
+        let output = run_lore(&fixture, &["review", "--latest"], mode, &[], "");
+        assert_eq!(output.status.success(), mode == "retired_model", "{output:?}");
+        assert_eq!(reviewers(&fixture).len(), runs, "{mode}");
+    }
+    // Without LORE_OMP_MODEL the review runs on the model omp is set up with.
+    let fixture = Fixture::new("omp", false);
+    let output = run_lore(&fixture, &["review", "--latest"], "success", &[("LORE_OMP_MODEL", "")], "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(!fixture.calls()[0]["argv"].to_string().contains("--model"));
+}
+
+#[test]
+fn omp_session_end_refuses_a_transcript_outside_its_sessions() {
+    let fixture = Fixture::new("omp", false);
+    omp_session(&fixture);
+    // A file elsewhere, and a Task subagent's session inside its parent's folder.
+    let subagent = fixture.source.with_extension("").join("0-Task.jsonl");
+    fs::create_dir_all(subagent.parent().unwrap()).unwrap();
+    for outside in [fixture.home.join("session.jsonl"), subagent] {
+        fs::copy(&fixture.source, &outside).unwrap();
+        let output = omp_end(&fixture, &outside);
+        assert_eq!(output.stderr, b"lore-rs: unsafe_path\n", "{outside:?}");
+    }
+    // A session that names another id is refused by the review itself.
+    let input = json!({"cwd":fixture.cwd,"session_id":"another-session","transcript_path":fixture.source});
+    assert!(run_hook(&fixture, "omp", "session-end", &input).status.success());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!fixture.home.join("ready").exists());
+    assert!(fixture.pending().is_empty());
+}
+
+#[test]
+fn omp_review_hooks_honour_their_switches_and_skip_lore_s_own_sessions() {
+    let fixture = Fixture::new("omp", false);
+    let raw = omp_session(&fixture);
+    let hook = |event: &str, input: &Value, env: &[(&str, &str)]| {
+        let args = ["hook", "--engine", "omp", "--event", event];
+        let output = run_lore(&fixture, &args, "success", env, &input.to_string());
+        assert!(output.status.success() && output.stderr.is_empty(), "{event} {env:?}: {output:?}");
+    };
+    let input = json!({"cwd":fixture.cwd,"session_id":OMP_SESSION,"transcript_path":fixture.source});
+    for (event, switch) in [
+        ("pre-compact", "LORE_SKIP"),
+        ("session-end", "LORE_SKIP"),
+        ("pre-compact", "LORE_DISABLE_REVIEW"),
+        ("session-end", "LORE_DISABLE_REVIEW"),
+        ("pre-compact", "LORE_DISABLE_PRECOMPACT"),
+    ] {
+        hook(event, &input, &[(switch, "1")]);
+    }
+    // A session that runs inside the store is one of LORE's own.
+    let own = fixture.root.join(".reviewer/omp");
+    fs::create_dir_all(&own).unwrap();
+    let id = "01a27236-0000-7000-8000-000000000000";
+    let path = fixture.source.with_file_name(format!("2026-12-14T02-00-00-000Z_{id}.jsonl"));
+    let cwd = serde_json::to_string(&fixture.cwd).unwrap();
+    let inside = serde_json::to_string(&own).unwrap();
+    fs::write(&path, raw.replace(OMP_SESSION, id).replace(&cwd, &inside)).unwrap();
+    for event in ["pre-compact", "session-end"] {
+        hook(event, &json!({"cwd":own,"session_id":id,"transcript_path":path}), &[]);
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(reviewers(&fixture).is_empty() && !fixture.home.join("ready").exists());
+    assert!(!fixture.root.join(".derived").exists());
+    // The same hook without a switch reviews.
+    hook("pre-compact", &input, &[]);
+    wait_for(&omp_stamp(&fixture), Duration::from_secs(8));
+    assert_eq!(reviewers(&fixture), ["omp"]);
 }

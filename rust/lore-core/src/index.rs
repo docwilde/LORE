@@ -825,13 +825,59 @@ fn replace_session(
     )?;
     emit(cfg, conn, sid, project, rows)
 }
+/// Index one oh-my-pi session file in place of what was indexed for it.
+/// Returns its session id and working directory when it holds a session.
+fn index_omp(
+    cfg: &Config,
+    conn: &Connection,
+    path: &Path,
+    file: &File,
+    current: &str,
+) -> Result<Option<(String, String, crate::tool_actions::Extracted)>> {
+    let (meta, rows, actions) = crate::omp::parse_fd(file, true)?;
+    let (Some(id), Some(cwd)) = (
+        meta.session_id.as_deref().filter(|s| config::valid_id(s)),
+        meta.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute()),
+    ) else {
+        conn.execute(
+            "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
+            params![path.to_string_lossy(), current],
+        )?;
+        return Ok(None);
+    };
+    let project = config::project_slug(Path::new(cwd));
+    if meta.internal {
+        conn.execute("DELETE FROM msg WHERE session_id=?", [id])?;
+        crate::tool_actions::delete_session(conn, id)?;
+        conn.execute("DELETE FROM sessions WHERE session_id=?", [id])?;
+        conn.execute(
+            "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
+            params![path.to_string_lossy(), current],
+        )?;
+        return Ok(None);
+    }
+    replace_session(cfg, conn, path, current, (id, &project), &meta, &rows, &actions)?;
+    Ok(Some((id.to_owned(), cwd.to_owned(), actions)))
+}
 /// Index the one session that just ended, so a review of it can resolve the
-/// calls it cites. Codex sessions also get the outcomes their hook cannot see.
+/// calls it cites. Codex and oh-my-pi sessions also get the outcomes their
+/// hooks did not report.
 pub(crate) fn ended(cfg: &Config, path: &Path) -> Result<()> {
     if cfg.disabled("LORE_DISABLE_INDEX") {
         return Ok(());
     }
     let file = open_regular(path)?;
+    if crate::omp::transcript(cfg, path) {
+        let current = stamp(&descriptor(&file)?);
+        let mut conn = store::connect(cfg)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = index_omp(cfg, &tx, path, &file, &current)?;
+        tx.commit()?;
+        if let Some((id, cwd, actions)) = found {
+            crate::tool_evidence::record_outcomes(cfg, "omp", Path::new(&cwd), &id, &actions.outcomes())?;
+        }
+        return Ok(());
+    }
     if !path.starts_with(&cfg.codex_sessions) {
         let conn = store::connect(cfg)?;
         index_live_fd(cfg, &conn, &file, path)?;
@@ -1073,6 +1119,27 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
         };
         replace_session(cfg, &tx, &path, &current, (&sid, &project), &meta, &rows, &actions)?;
         indexed += 1;
+    }
+    // oh-my-pi sessions are named by their own id. A file this process may
+    // not open safely, such as a hard link, is left out alone.
+    for path in crate::omp::session_files(cfg)? {
+        let file = match open_regular(&path) {
+            Ok(file) => file,
+            Err(Error::UnsafePath) => continue,
+            Err(error) => return Err(error),
+        };
+        let pathkey = path.to_string_lossy().into_owned();
+        let current = stamp(&descriptor(&file)?);
+        if !force && cached.get(&pathkey).and_then(Option::as_ref) == Some(&current) {
+            skipped += 1;
+            continue;
+        }
+        match index_omp(cfg, &tx, &path, &file, &current) {
+            Ok(Some(_)) => indexed += 1,
+            Ok(None) => skipped += 1,
+            Err(Error::TooLarge) => refused += 1,
+            Err(error) => return Err(error),
+        }
     }
     tx.commit()?;
     Ok(json!({"indexed":indexed,"skipped":skipped,"refused":refused}))

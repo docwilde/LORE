@@ -58,7 +58,12 @@ pub(crate) fn record(cfg: &config::Config, req: &Value, source: &str) -> Result<
     let cwd = gate::cwd(req)?;
     let engine = req["engine"]
         .as_str()
-        .filter(|s| matches!(*s, "claude" | "codex" | "antigravity" | "deepseek" | "glm"))
+        .filter(|s| {
+            matches!(
+                *s,
+                "claude" | "codex" | "antigravity" | "omp" | "deepseek" | "glm"
+            )
+        })
         .ok_or(Error::InvalidRequest)?;
     let session = req["session_id"]
         .as_str()
@@ -178,7 +183,8 @@ fn codex_outcome(input: &Value) -> Option<&'static str> {
 pub(crate) fn hook(cfg: &config::Config, engine: &str, event: &str, input: &Value) -> Result<()> {
     if !matches!(
         (engine, event),
-        ("claude", "PostToolUse" | "PostToolUseFailure") | ("codex" | "antigravity", "PostToolUse")
+        ("claude", "PostToolUse" | "PostToolUseFailure")
+            | ("codex" | "antigravity" | "omp", "PostToolUse")
     ) {
         return Err(Error::InvalidRequest);
     }
@@ -215,12 +221,27 @@ pub(crate) fn hook(cfg: &config::Config, engine: &str, event: &str, input: &Valu
                 return Ok(());
             };
             outcome
+        } else if engine == "omp" {
+            // LORE's omp extension sends the `isError` of omp's `tool_result`.
+            match input.get("is_error") {
+                Some(Value::Bool(true)) => "failure",
+                Some(Value::Bool(false)) => "success",
+                _ => return Err(Error::InvalidRequest),
+            }
         } else if event == "PostToolUseFailure" {
             "failure"
         } else {
             "success"
         };
-        let id = token(&input["tool_use_id"], 192)?.to_owned();
+        // omp's ids are stored as the index stores them.
+        let id = if engine == "omp" {
+            input["tool_use_id"]
+                .as_str()
+                .and_then(crate::tool_actions::omp_call_id)
+                .ok_or(Error::InvalidRequest)?
+        } else {
+            token(&input["tool_use_id"], 192)?.to_owned()
+        };
         (
             &input["cwd"],
             &input["session_id"],
@@ -379,6 +400,7 @@ mod tests {
             skills: root.join("skills"),
             projects: root.join("projects"),
             codex_sessions: root.join("codex"),
+            omp_sessions: root.join("omp"),
             user_cap: 9000,
             project_cap: 8800,
             machine_cap: 3000,

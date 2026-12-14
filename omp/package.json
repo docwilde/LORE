@@ -1,0 +1,16 @@
+{
+  "name": "lore-omp",
+  "version": "0.62.45",
+  "private": true,
+  "description": "LORE memory, session reviews and tool evidence for oh-my-pi",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "omp": {
+    "extensions": ["./lore.ts"]
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.6.0",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  }
+}

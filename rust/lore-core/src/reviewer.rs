@@ -1,8 +1,8 @@
 //! The CLI that answers a review prompt, run as a plain text call.
 //!
-//! A session is reviewed by the harness that wrote it, so a Codex or
-//! Antigravity subscription is enough on its own and a session's digest stays
-//! with the provider that already has the session. A prompt quotes transcripts,
+//! A session is reviewed by the harness that wrote it, so a Codex,
+//! Antigravity or oh-my-pi setup is enough on its own and a session's digest
+//! stays with the provider that already has the session. A prompt quotes transcripts,
 //! which are untrusted, so every reviewer runs without tools.
 use crate::{config::Config, worker, Error, Result};
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ pub(crate) enum Reviewer {
     Claude,
     Codex,
     Antigravity,
+    Omp,
 }
 /// Deriving reads one session. Reconciling compares beliefs across sessions
 /// and gets the stronger setting.
@@ -85,9 +86,21 @@ const DENY_TOOLS: &str = r#"{"lore-deny":{"PreToolUse":[{"matcher":".*","hooks":
 "#;
 /// `stream-json` repeats the prompt and reports every step.
 const ANTIGRAVITY_OUTPUT_CAP: usize = 16 * 1024 * 1024;
+/// omp's `--mode json` repeats the prompt three times and the answer in every
+/// streamed delta.
+const OMP_OUTPUT_CAP: usize = 16 * 1024 * 1024;
+/// The model oh-my-pi is set up to use. omp's role aliases are no default:
+/// an unset role falls back to a built-in provider the user may not have.
+const OMP_DEFAULT_MODEL: &str = "default";
+/// A run's own settings on top of the user's: no advisor, whose calls the
+/// review did not ask for.
+const OMP_SETTINGS: &str = "advisor:\n  enabled: false\n";
+/// Content an omp review answer may hold. A `toolCall`, a server-side tool
+/// block or anything a later omp adds refuses the answer.
+const OMP_TEXT_BLOCKS: &[&str] = &["text", "thinking", "redactedThinking", "fallback"];
 
 impl Reviewer {
-    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Antigravity];
+    pub(crate) const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Antigravity, Self::Omp];
 
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|r| r.name() == name)
@@ -97,6 +110,7 @@ impl Reviewer {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Omp => "omp",
         }
     }
     fn program(self, cfg: &Config) -> String {
@@ -104,6 +118,7 @@ impl Reviewer {
             Self::Claude => ("LORE_CLAUDE_BIN", "claude"),
             Self::Codex => ("LORE_CODEX_BIN", "codex"),
             Self::Antigravity => ("LORE_ANTIGRAVITY_BIN", "agy"),
+            Self::Omp => ("LORE_OMP_BIN", "omp"),
         };
         cfg.var(key)
             .ok()
@@ -141,6 +156,8 @@ impl Reviewer {
                 Some(Self::Claude)
             } else if set("CODEX_THREAD_ID") || set("CODEX_SESSION_ID") {
                 Some(Self::Codex)
+            } else if set("PI_SESSION_ID") {
+                Some(Self::Omp)
             } else {
                 None
             }
@@ -176,6 +193,7 @@ impl Reviewer {
             (Self::Antigravity, Role::Dreamer) => {
                 (set("LORE_ANTIGRAVITY_MODEL"), "gemini-4-hydrogen-medium")
             }
+            (Self::Omp, _) => (set("LORE_OMP_MODEL"), OMP_DEFAULT_MODEL),
         };
         configured.unwrap_or_else(|| fallback.into())
     }
@@ -202,6 +220,7 @@ impl Reviewer {
             Self::Claude => claude(cfg, &program, &model, prompt, deadline),
             Self::Codex => codex(cfg, &program, &model, role, prompt, deadline),
             Self::Antigravity => antigravity(cfg, &program, &model, prompt, deadline),
+            Self::Omp => omp(cfg, &program, &model, prompt, deadline),
         }
     }
 }
@@ -511,6 +530,113 @@ fn forget_conversation(program: &str, dir: &Path, id: &str) {
     }
 }
 
+/// oh-my-pi in print mode with no tools at all: `--no-tools` also keeps
+/// extensions, MCP servers, custom tools and memory from loading. The prompt
+/// goes in on standard input, which never selects a slash command; the
+/// session is not saved, and no rules, context files, skills, title or
+/// prewalk call join the run.
+fn omp(cfg: &Config, program: &str, model: &str, prompt: &str, deadline: Instant) -> Result<String> {
+    let dir = workspace(cfg, Reviewer::Omp)?;
+    let settings = dir.join("lore-reviewer.yml");
+    crate::files::atomic_write(&settings, OMP_SETTINGS.as_bytes())?;
+    let run = |model: Option<&str>| {
+        let mut command = Command::new(program);
+        command.args([
+            "-p",
+            "--mode",
+            "json",
+            "--no-session",
+            "--no-tools",
+            "--no-extensions",
+            "--no-skills",
+            "--no-rules",
+            "--no-context-files",
+            "--no-title",
+            "--no-lsp",
+            "--no-prewalk",
+            "--offline",
+            "--system-prompt",
+            "Answer the request with text only.",
+        ]);
+        command.arg("--config").arg(&settings);
+        if let Some(model) = model.filter(|model| *model != OMP_DEFAULT_MODEL) {
+            command.args(["--model", model]);
+        }
+        command.current_dir(&dir);
+        worker::call(command, prompt.as_bytes(), OMP_OUTPUT_CAP, deadline)
+    };
+    let mut response = run(Some(model))?;
+    // omp reports an unknown model on standard error before any model call.
+    if !response.success && model != OMP_DEFAULT_MODEL && model_refused(&response.err) {
+        response = run(None)?;
+    }
+    if !response.success {
+        return Err(Error::Unavailable);
+    }
+    match omp_answer(&response.out) {
+        Err(error) => {
+            eprintln!("lore-rs: the oh-my-pi reviewer reached a tool; its answer was discarded");
+            Err(error)
+        }
+        Ok(answer) => answer.ok_or(Error::Unavailable),
+    }
+}
+
+/// The answer in an `omp --mode json` stream: the text of the last assistant
+/// message, read to the end. Any tool event, tool result or content block
+/// that is not text refuses the whole answer, as for Codex.
+fn omp_answer(output: &str) -> Result<Option<String>> {
+    let untrusted = |message: &Value| -> bool {
+        match message["role"].as_str() {
+            Some("assistant") => message["content"].as_array().is_none_or(|blocks| {
+                blocks.iter().any(|block| {
+                    !OMP_TEXT_BLOCKS.contains(&block["type"].as_str().unwrap_or(""))
+                })
+            }),
+            Some("user" | "developer") => false,
+            _ => true,
+        }
+    };
+    let mut answer = None;
+    for event in output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let kind = event["type"].as_str().unwrap_or("");
+        if kind.starts_with("tool_")
+            || event["toolResults"]
+                .as_array()
+                .is_some_and(|results| !results.is_empty())
+        {
+            return Err(Error::Untrusted);
+        }
+        let messages = event
+            .get("message")
+            .into_iter()
+            .chain(event["messages"].as_array().into_iter().flatten());
+        for message in messages {
+            if untrusted(message) {
+                return Err(Error::Untrusted);
+            }
+        }
+        if kind == "message_end" && event["message"]["role"] == "assistant" {
+            let text = event["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .collect::<String>();
+            if event["message"]["stopReason"] == "error" || event["message"]["stopReason"] == "aborted" {
+                answer = None;
+            } else if !text.trim().is_empty() {
+                answer = Some(text);
+            }
+        }
+    }
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,6 +658,53 @@ mod tests {
         let cfg = Config::for_root(dir.path().join("lore"));
         let models = [Role::Deriver, Role::Dreamer].map(|role| Reviewer::Codex.model(&cfg, role));
         assert_eq!(models, ["gpt-6-luna", "gpt-6.2-astra"]);
+    }
+
+    #[test]
+    fn omp_reviews_with_the_model_it_is_set_up_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(dir.path().join("lore"));
+        let reviewer = Reviewer::for_engine(&cfg, Some("omp")).unwrap();
+        assert_eq!(reviewer, Reviewer::Omp);
+        assert_eq!(Reviewer::parse("omp"), Some(Reviewer::Omp));
+        let models = [Role::Deriver, Role::Dreamer].map(|role| Reviewer::Omp.model(&cfg, role));
+        assert_eq!(models, [OMP_DEFAULT_MODEL; 2]);
+    }
+
+    /// Event shapes from `omp -p --mode json` 19.6.0.
+    #[test]
+    fn an_omp_answer_counts_only_when_no_tool_ran() {
+        let assistant = |content: Value, stop: &str| json!({"role":"assistant","content":content,"stopReason":stop});
+        let answer = assistant(json!([{"type":"thinking","thinking":"t"},{"type":"text","text":"{\"memory\":[]}"}]), "stop");
+        let stream = |events: &[Value]| events.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n");
+        let start = [
+            json!({"type":"session","version":3,"id":"s","cwd":"/w"}),
+            json!({"type":"agent_start"}),
+            json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"p"}]}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta"}}),
+        ];
+        let ok = [&start[..], &[
+            json!({"type":"message_end","message":answer}),
+            json!({"type":"turn_end","message":answer,"toolResults":[]}),
+            json!({"type":"agent_end","messages":[{"role":"user","content":"p"},answer]}),
+        ]]
+        .concat();
+        assert_eq!(omp_answer(&stream(&ok)).unwrap().as_deref(), Some("{\"memory\":[]}"));
+
+        let call = assistant(json!([{"type":"toolCall","id":"c","name":"bash","arguments":{}}]), "toolUse");
+        let refused = [
+            json!({"type":"tool_execution_start","toolCallId":"c","toolName":"bash","args":{}}),
+            json!({"type":"message_end","message":call}),
+            json!({"type":"turn_end","message":answer,"toolResults":[{"role":"toolResult"}]}),
+            json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"c","content":[]}}),
+            json!({"type":"agent_end","messages":[{"role":"bashExecution","command":"ls"}]}),
+        ];
+        for event in refused {
+            let events = [&ok[..], &[event.clone()]].concat();
+            assert!(matches!(omp_answer(&stream(&events)), Err(Error::Untrusted)), "{event}");
+        }
+        let failed = [&start[..], &[json!({"type":"message_end","message":assistant(json!([]), "error")})]].concat();
+        assert_eq!(omp_answer(&stream(&failed)).unwrap(), None);
     }
 
     #[test]

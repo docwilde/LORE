@@ -141,7 +141,7 @@ fn freshness_rule(policy: RefreshPolicy, engine: &str) -> String {
         return "- In Codex, this snapshot is injected at startup, resume, clear, and compaction. Writes land in the files immediately; read them during this session with lore-rs memory show.".into();
     }
     if engine == "omp" {
-        return "- In oh-my-pi, this snapshot is injected with the first prompt and again after clear and compaction. Writes land in the files immediately; read them during this session with lore-rs memory show.".into();
+        return "- In oh-my-pi, this snapshot is injected with the first prompt and again after a clear, a compaction, or a move to another session. Writes land in the files immediately; read them during this session with lore-rs memory show.".into();
     }
     if policy.on_change {
         "- This snapshot re-injects on your NEXT prompt whenever its content changed (change-detected each prompt; LORE_REFRESH_ON_CHANGE=0 opts out); the refresh supersedes every earlier copy in the conversation.".into()

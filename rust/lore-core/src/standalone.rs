@@ -47,8 +47,8 @@ Use --json '{...}' for structured arguments; --cwd defaults to this directory.
 Approve/reject PID --expected '{"sha256":...,"inode":...}' uses the exact reviewed proposal.
 Without --expected, approval requires an interactive terminal review.
 Sync pulls configured sources; bootstrap requires one source (or --peer).
-Review uses the CLI of the harness that wrote the session: claude, codex or agy.
-Set LORE_REVIEWER=claude|codex|antigravity to use one CLI for everything.
+Review uses the CLI of the harness that wrote the session: claude, codex, agy or omp.
+Set LORE_REVIEWER=claude|codex|antigravity|omp to use one CLI for everything.
 "#;
 pub fn authority() -> Authority {
     let marker = std::env::var("AI_AGENT").unwrap_or_default();
@@ -59,11 +59,15 @@ pub fn authority() -> Authority {
     let codex = ["CODEX_THREAD_ID", "CODEX_SESSION_ID"]
         .iter()
         .any(|key| std::env::var(key).is_ok_and(|s| !s.is_empty()));
+    // oh-my-pi names its session to every command its bash tool runs.
+    let omp = std::env::var("PI_SESSION_ID").is_ok_and(|s| !s.is_empty());
     let engine = crate::config::var("LORE_ENGINE").unwrap_or_else(|_| {
         if claude {
             "claude"
         } else if codex {
             "codex"
+        } else if omp {
+            "omp"
         } else {
             "unknown"
         }
@@ -81,6 +85,7 @@ pub fn authority() -> Authority {
     if marker.ends_with("_agent")
         || claude
         || codex
+        || omp
         || crate::config::var("LORE_WRITE_GATE")
             .is_ok_and(|s| matches!(s.as_str(), "off" | "0" | "false"))
     {
@@ -950,7 +955,7 @@ fn configuration(cfg: &Config, sub: &str, req: &Value, p: &[String]) -> Result<V
         let mut runtime = crate::config::runtime(cfg);
         runtime["caps"] = json!({"user":cfg.user_cap,"project":cfg.project_cap,"machine":cfg.machine_cap,"filemap":cfg.filemap_cap});
         runtime["models"] = json!({"deriver":settings.get("LORE_DERIVER_MODEL").unwrap_or_else(|_|"haiku".into()),"dreamer":settings.get("LORE_DREAMER_MODEL").unwrap_or_else(|_|"sonnet".into()),"dialectic":settings.get("LORE_DIALECTIC_MODEL").ok()});
-        for reviewer in [Reviewer::Codex, Reviewer::Antigravity] {
+        for reviewer in [Reviewer::Codex, Reviewer::Antigravity, Reviewer::Omp] {
             runtime["models"][reviewer.name()] = json!({"deriver":reviewer.model(cfg, Role::Deriver),"dreamer":reviewer.model(cfg, Role::Dreamer)});
         }
         runtime["sync"] = json!({"enabled":cfg.sync.enabled,"classes":cfg.sync.classes,"key_configured":cfg.sync.key.is_some(),"hub_configured":settings.get("LORE_SYNC_URL").is_ok_and(|v|!v.is_empty()),"peer_configured":settings.get("LORE_SYNC_PEER").is_ok_and(|v|!v.is_empty())});
@@ -1400,17 +1405,25 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
                 output(frame)
             }
         }
-        "pre-compact" | "session-end" if engine != "omp" => {
+        "pre-compact" | "session-end" => {
             let sid = session.ok_or(Error::InvalidRequest)?;
-            let transcript = input["transcript_path"]
+            let named = input["transcript_path"]
                 .as_str()
                 .or_else(|| input["transcript"].as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
+                .map(PathBuf::from);
+            let transcript = if engine == "omp" {
+                // A session inside LORE's own folder is one of its reviewers.
+                if crate::standalone_hooks::inside_root(cfg, Path::new(cwd)) {
+                    return Ok(());
+                }
+                named.ok_or(Error::InvalidRequest)?
+            } else {
+                named.unwrap_or_else(|| {
                     cfg.projects
                         .join(config::project_slug(Path::new(cwd)))
                         .join(format!("{sid}.jsonl"))
-                });
+                })
+            };
             req["transcript"] = json!(transcript);
             if let Some(proof) = input.get("expected_source") {
                 if !proof.is_object() {

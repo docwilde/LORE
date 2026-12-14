@@ -115,6 +115,8 @@ pub struct Config {
     pub skills: PathBuf,
     pub projects: PathBuf,
     pub codex_sessions: PathBuf,
+    /// oh-my-pi's session folder: `<cwd bucket>/<time>_<id>.jsonl` below it.
+    pub omp_sessions: PathBuf,
     pub user_cap: usize,
     pub project_cap: usize,
     pub machine_cap: usize,
@@ -206,11 +208,16 @@ impl Config {
         let codex_sessions = env::var_os("LORE_CODEX_SESSIONS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| codex_home.join("sessions"));
+        let omp_sessions = env::var_os("LORE_OMP_SESSIONS_DIR")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| omp_sessions(&home));
         Ok(Self {
             root,
             skills,
             projects,
             codex_sessions,
+            omp_sessions,
             user_cap: cap(&saved, "LORE_USER_CAP", 9000)?,
             project_cap: cap(&saved, "LORE_MEMORY_CAP", 8800)?,
             machine_cap: cap(&saved, "LORE_MACHINE_CAP", 4400)?,
@@ -237,6 +244,7 @@ impl Config {
             skills: root.join("skills"),
             projects: root.join("session-projects"),
             codex_sessions: root.join("codex-sessions"),
+            omp_sessions: root.join("omp-sessions"),
             root,
             user_cap: 9000,
             project_cap: 8800,
@@ -245,6 +253,48 @@ impl Config {
             timeout: Duration::from_secs(3),
             sync: SyncConfig::from_settings(&ResolvedSettings::default()),
         }
+    }
+}
+/// Where oh-my-pi keeps its sessions, resolved as omp 19 resolves it: a
+/// profile (`OMP_PROFILE`, else `PI_PROFILE`) has its own agent folder,
+/// `PI_CODING_AGENT_DIR` replaces the default one, and on Linux and macOS a
+/// `$XDG_DATA_HOME/omp` folder, once it exists, holds the data.
+fn omp_sessions(home: &Path) -> PathBuf {
+    let var = |name: &str| env::var_os(name).filter(|s| !s.is_empty());
+    let config = home.join(var("PI_CONFIG_DIR").unwrap_or_else(|| ".omp".into()));
+    let xdg = var("XDG_DATA_HOME")
+        .filter(|_| cfg!(any(target_os = "linux", target_os = "macos")))
+        .map(|dir| PathBuf::from(dir).join("omp"));
+    let profile = env::var("OMP_PROFILE")
+        .or_else(|_| env::var("PI_PROFILE"))
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        });
+    if let Some(profile) = profile {
+        if let Some(dir) = xdg
+            .map(|root| root.join("profiles").join(&profile))
+            .filter(|dir| dir.is_dir())
+        {
+            return dir.join("sessions");
+        }
+        return config.join("profiles").join(profile).join("agent/sessions");
+    }
+    let default_agent = config.join("agent");
+    if let Some(agent) = var("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| *dir != default_agent)
+    {
+        return agent.join("sessions");
+    }
+    match xdg.filter(|dir| dir.is_dir()) {
+        Some(dir) => dir.join("sessions"),
+        None => default_agent.join("sessions"),
     }
 }
 fn cap(saved: &ResolvedSettings, name: &str, default: usize) -> Result<usize> {
