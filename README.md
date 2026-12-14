@@ -3,7 +3,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/status-beta-f59f00" alt="beta: the store migrates itself; command surfaces can still change">
   <a href="https://github.com/docwilde/LORE/releases"><img src="https://img.shields.io/github/v/release/docwilde/LORE?label=release&color=ff7f50" alt="latest release"></a>
-  <img src="https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-shared%20memory-d97757" alt="shared memory for Claude Code, Codex, and Google Antigravity">
+  <img src="https://img.shields.io/badge/Claude%20Code%20%7C%20Codex%20%7C%20Antigravity%20%7C%20oh--my--pi-shared%20memory-d97757" alt="shared memory for Claude Code, Codex, Google Antigravity, and oh-my-pi">
   <img src="https://img.shields.io/badge/curated%20proposals-reviewed-2f9e44" alt="curated memory proposals require review">
   <img src="https://img.shields.io/badge/search-SQLite%20FTS5-044a64" alt="SQLite FTS5 search">
   <img src="https://img.shields.io/badge/search-no%20embeddings%20or%20API%20calls-555" alt="search uses no embeddings or API calls">
@@ -12,12 +12,12 @@
 
 # LORE — Lots Of Reconciled Engrams
 
-**Shared local memory for Claude Code, Codex, and Gemini via Google Antigravity.**
+**Shared local memory for Claude Code, Codex, oh-my-pi, and Gemini via Google Antigravity.**
 LORE carries curated facts across sessions, keeps citations on derived beliefs,
 and makes earlier conversations searchable. Each agent loads memory through
 native hooks when configured.
 
-[Claude Code setup](#claude-code) · [Codex setup](#codex) · [Google Antigravity setup](#google-antigravity)
+[Claude Code setup](#claude-code) · [Codex setup](#codex) · [Google Antigravity setup](#google-antigravity) · [oh-my-pi setup](#oh-my-pi)
 
 > [!WARNING]
 > **Beta.** Commands, caps, and configuration may change between releases.
@@ -37,15 +37,15 @@ LORE 0.62.45 returns twice as many session hits from `lore ask`, and a line
 repeated across sessions takes one slot.
 [Release notes](https://github.com/docwilde/LORE/releases/tag/v0.62.45)
 
-- **Shared memory.** Claude Code, Codex, and Google Antigravity read capped
-  user and project facts from the same local store. Host facts stay local.
+- **Shared memory.** Claude Code, Codex, Google Antigravity, and oh-my-pi read
+  capped user and project facts from the same local store. Host facts stay local.
 - **Beliefs with evidence.** Query conclusions, citations, and their graph on
   demand, or enable experimental, bounded graph context. Hooks record each
   tool call's reported outcome by default; link it to a belief or a learned
   recipe as evidence. [Tool evidence](docs/tool-evidence.md)
 - **Session search.** SQLite FTS5 searches indexed Claude Code, Codex,
-  Antigravity, and DOXA transcripts locally: messages, commands and short
-  tool outputs.
+  Antigravity, oh-my-pi, and DOXA transcripts locally: messages, commands and
+  short tool outputs.
 - **Team sharing.** Publish selected session summaries, project beliefs, and
   exact skill revisions to a team account. [Team sharing guide](docs/team-sharing.md)
 - **File maps.** A short `path — purpose` guide to important project files.
@@ -64,8 +64,8 @@ repeated across sessions takes one slot.
   [skill usage counters](docs/skill-usage-sync.md); off by default.
 - **Project sharing pilot.** Publish reviewed beliefs, skill revisions, and
   session summaries to a project-bound team account. [Team sharing](docs/team-sharing.md)
-- **Native startup hooks.** Claude Code, Codex, and Google Antigravity load
-  workspace memory when a session starts.
+- **Native startup hooks.** Claude Code, Codex, Google Antigravity, and
+  oh-my-pi load workspace memory when a session starts.
 
 Engine-origin labels add context, not authority. The [manual](docs/manual.md)
 explains the write gates, hooks, and belief model.
@@ -385,7 +385,7 @@ The hooks use the installed `lore-rs` and never build it, so keep
 
 #### Recall past sessions
 
-Run `lore index` to index local Codex, Claude Code, and DOXA transcripts. Use
+Run `lore index` to index local Codex, Claude Code, oh-my-pi, and DOXA transcripts. Use
 `lore search "terms" --all` to find a match and `lore session <id>` to read it.
 Indexing and search stay local and use SQLite FTS5.
 
@@ -446,13 +446,55 @@ startup memory, `LORE_DISABLE_INDEX=1` to turn off transcript indexing, or
 
 ### oh-my-pi
 
-[`omp/lore.ts`](omp/lore.ts) injects the shared user and project snapshot with the first prompt and after clear and compaction. It reads context only: no transcript indexing, review or tool evidence. `LORE_RS` overrides the carrier path.
+With Rust and oh-my-pi (`omp`) installed, build LORE and link the plugin in
+[`omp/`](omp). Keep the native `lore-rs` carrier on `PATH`, or set `LORE_RS`
+to its path. The carrier installs to `~/.local/bin` by default.
 
 ```sh
+git clone https://github.com/docwilde/LORE.git
+cd LORE
 ./task install
-mkdir -p ~/.omp/agent/extensions
-ln -s "$(pwd)/omp/lore.ts" ~/.omp/agent/extensions/lore.ts
+omp plugin install "$PWD/omp"
 ```
+
+`omp plugin install` links the folder, so the plugin follows the checkout. New
+sessions load the extension [`omp/lore.ts`](omp/lore.ts) and the `lore` skill.
+Run `omp plugin list` to check the link. LORE is tested against oh-my-pi 19.6.0.
+
+The extension handles these oh-my-pi events. Reviews, the session index and
+tool evidence cover the main agent's session and leave Task subagents out.
+
+| Event | What it does |
+| --- | --- |
+| `before_agent_start` | loads the shared user and project memory with the first prompt, and again after a clear, a compaction or a move to another session; adds graph context to each prompt when `LORE_GRAPH_CONTEXT=1` |
+| `session_before_compact` | reviews the session before compaction |
+| `session_shutdown`, `session_switch`, `session_branch` | reviews the session that ended or was left behind |
+| `tool_result` | records the call's reported outcome; `LORE_TOOL_EVIDENCE=0` turns this off |
+
+A review runs in the background through `omp` itself, with oh-my-pi's
+default model and without tools. The default model can belong to another
+provider than the session's. `LORE_OMP_MODEL` names another model,
+`LORE_OMP_BIN` another `omp` executable, and `LORE_DISABLE_REVIEW=1` turns
+reviews off. [Who reviews](docs/manual.md#who-reviews)
+
+#### Recall past sessions
+
+`lore index` reads oh-my-pi sessions from `~/.omp/agent/sessions`, and
+follows `OMP_PROFILE`, `PI_CODING_AGENT_DIR` and `XDG_DATA_HOME` as oh-my-pi
+does. Set `LORE_OMP_SESSIONS_DIR` to read another folder. Use
+`lore search "terms" --all` to find a match and `lore session <id>` to read
+it; oh-my-pi sessions keep their own ids.
+
+Commands the agent runs in oh-my-pi carry `PI_SESSION_ID`, so LORE treats
+their writes as interactive: `lore memory add` applies directly. A review
+stages its proposals for `lore pending`.
+
+#### The `lore` skill
+
+The plugin's [skill](omp/skills/lore/SKILL.md) tells the agent how to read
+the snapshot, add memory, check staged proposals, search past sessions, and
+ask LORE a question from its beliefs. It runs the carrier through
+`LORE_RS`, the checkout's `bin/lore`, or `lore-rs` on `PATH`, in that order.
 
 ### Windows
 
@@ -472,8 +514,10 @@ This WSL 2 setup has not been verified in LORE CI; see the
 
 Claude Code refreshes curated memory on prompt submission when its content
 changes by default (`LORE_REFRESH_ON_CHANGE=0` opts out). Codex and Antigravity
-load startup snapshots. Read back current memory with `lore memory show` or
-the MCP tool `lore_memory_list` where the server is configured.
+load startup snapshots. oh-my-pi loads the snapshot with the first prompt, and
+again after a clear, a compaction or a move to another session. Read back
+current memory with `lore memory show` or the MCP tool `lore_memory_list`
+where the server is configured.
 
 Replacements and removals require a unique `--match`. Empty or whitespace-only
 replacement text is refused; use `memory remove` to delete an entry:
@@ -491,7 +535,8 @@ settings with `lore config set LORE_GRAPH_CONTEXT 1`. Its defaults are a
 1,200-character budget (`LORE_GRAPH_CONTEXT_CAP`) and one relation hop
 (`LORE_GRAPH_CONTEXT_HOPS`). The Claude Code prompt hook injects the bounded
 block. In Codex, the plugin's `UserPromptSubmit` hook retrieves graph
-context on prompts. Startup memory stays available if graph retrieval fails.
+context on prompts, and in oh-my-pi the extension does the same before each
+prompt. Startup memory stays available if graph retrieval fails.
 With graph context enabled, `lore graph context --prompt "topic terms"` reads
 the block explicitly. `lore graph stats`, `lore graph neighbours <id>`, and the
 MCP tool `lore_belief_neighbours` support on-demand inspection and traversal.
@@ -509,8 +554,8 @@ lore config unset LORE_SHORT_ANSWERS        # off
 
 It changes only what the model says to you. Code, commit messages, documents,
 security warnings and questions before an irreversible step stay as they are.
-Claude Code switches it on from the next prompt, Codex and Antigravity from the
-next session. To switch it off in an open session, restart that session. In one run of 8 questions with Claude Sonnet 5.5, the replies
+Claude Code switches it on from the next prompt, Codex, Antigravity and
+oh-my-pi from the next session. To switch it off in an open session, restart that session. In one run of 8 questions with Claude Sonnet 5.5, the replies
 had 30% fewer tokens with `1` and 38% fewer with `caveman`. Coding sessions
 save less, because most of their output is tool calls and code.
 
@@ -588,6 +633,7 @@ an older hub copy cannot be replaced.
 
 - **Search stays local.** Indexing needs no embeddings or API calls.
 - **Claude review uses the session's Anthropic endpoint.** LORE scrubs likely secrets before sending a digest.
+- **oh-my-pi review uses oh-my-pi's default model.** That model can belong to another provider than the session's; `LORE_OMP_MODEL` picks one.
 - **Derived beliefs are written without approval.** The [read gate](docs/manual.md#the-belief-gate-sits-on-read-not-on-write) limits when they can influence an agent.
 - **The write gate is advisory.** Interactive CLI calls can write curated memory directly; hook/model callers stage proposals. `LORE_WRITE_GATE=off` bypasses CLI staging and is not a security boundary.
 - **Sync is opt-in.** Configured transports can carry memory, beliefs, proposals, skills, and selected scrubbed session text; treat the destination as private storage.
@@ -617,7 +663,7 @@ and interoperability test oracle.
 Curated memory follows the [Hermes Agent](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory)
 pattern: hard caps, a reviewer that proposes but never applies, and stable
 context with change-detected refresh in Claude Code and startup snapshots in
-Codex and Antigravity. The belief layer uses [Honcho](https://github.com/plastic-labs/honcho)'s
+Codex, Antigravity and oh-my-pi. The belief layer uses [Honcho](https://github.com/plastic-labs/honcho)'s
 deriver/dreamer/dialectic split, stored locally in SQLite.
 
 The name means the accumulated knowledge of a craft — and, coincidentally, Data's brother in TNG. The logo's amber is a positronic wink at that.

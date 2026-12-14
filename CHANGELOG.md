@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+**oh-my-pi**
+
+- Install with `omp plugin install "$PWD/omp"`: the new `omp/package.json` loads the extension and a
+  `lore` skill for recall and memory writes. Checked against oh-my-pi 19.6.0.
+- `lore index` and `lore search` read oh-my-pi sessions from `~/.omp/agent/sessions` or
+  `LORE_OMP_SESSIONS_DIR`, scrubbed as other engines. Task subagents and copied parent entries stay out.
+- Reviews run through `omp -p --mode json` without tools before compaction, at session end and on a
+  switch or branch. `LORE_OMP_BIN` and `LORE_OMP_MODEL` set the CLI and model; `lore doctor` lists it.
+
+**Tool evidence and writes**
+
+- The extension records each `tool_result` outcome under the call id the index uses.
+  `LORE_TOOL_EVIDENCE=0` turns this off. Calls made inside another tool are not recorded.
+- Commands in oh-my-pi carry `PI_SESSION_ID`, so their writes apply as interactive with source engine
+  `omp`, as in Codex. Reviews stage proposals.
+
+**Upgrade**
+
+- Run `./task install` and `omp plugin install "$PWD/omp"`, then delete the old
+  `~/.omp/agent/extensions/lore.ts` link. Run `lore index` once for existing oh-my-pi sessions.
+
+**Not covered**
+
+- A `/fork` copy has no boundary to its parent, so its copied history is indexed and reviewed again.
+- Renaming a session while its review runs discards that review; the next session end repeats it.
+- An oh-my-pi review goes to oh-my-pi's default model, which can be another provider than the
+  session's. Set `LORE_OMP_MODEL` to choose.
+
 ## 0.62.45 — 2026-12-13
 
 **Session search**
