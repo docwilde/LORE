@@ -1,5 +1,5 @@
 {
- "description": "LORE 0.62.45 against Mem0 1.0.11 and Mem0g (its Neo4j graph store) on the 300 questions of docs/benchmark.md, answered by Opus, Sonnet and Haiku 5.5 through Claude Code at low reasoning effort; see docs/benchmark.md#mem0-and-mem0g",
+ "description": "LORE 0.62.45 against Mem0 1.0.11 and Mem0g (its Neo4j graph store) on the 300 questions of docs/benchmark.md, answered by Opus, Sonnet and Haiku 5.5 through Claude Code at low reasoning effort and, added after the first publication, by DeepSeek V4 Pro and V4.1 Flash through the DeepSeek API (deepseek-v4-pro, deepseek-flash; reasoning_effort low) on the same stored evidence; see docs/benchmark.md#mem0-and-mem0g",
  "date": "2026-12-14",
  "mem0": {
   "release": "mem0ai 1.0.11",
@@ -20,7 +20,7 @@
  "deviation": "Mem0 1.0.11 passes relation names with '.', ':' or ',' to Neo4j unescaped, which fails the write; the adapter replaces them with '_'",
  "units": {
   "accuracy": "share of questions",
-  "memory_tokens": "input tokens the CLI reported minus the same model's input with no memory",
+  "memory_tokens": "input tokens the CLI or API reported minus the same model's input with no memory",
   "comparisons": "questions the first condition got right and the second wrong, the reverse, and a two-sided sign test p",
   "by_question_type": "question type -> condition -> [right, questions], all 300",
   "write": "OpenAI usage while storing the workloads' sessions (user and session pairs); replay_ops counts add() parts and deletion requests; usd_per_1000_sessions at gpt-4.1-mini 0.40 / 1.60 and text-embedding-3-small 0.02 per 1M tokens; read_calls are Mem0g's entity extraction, one per question"
@@ -295,55 +295,29 @@
     }
    },
    "by_question_type": {
-    "contamination": {
+    "post_update": {
      "lore_0_62_45": [
+      51,
+      54
+     ],
+     "mem0": [
+      32,
+      54
+     ],
+     "mem0g": [
+      32,
+      54
+     ],
+     "mem0_coding_prompt": [
       35,
-      42
-     ],
-     "mem0": [
-      21,
-      42
-     ],
-     "mem0g": [
-      22,
-      42
-     ],
-     "mem0_coding_prompt": [
-      22,
-      42
-     ],
-     "mem0g_coding_prompt": [
-      19,
-      42
-     ],
-     "full": [
-      27,
-      42
-     ]
-    },
-    "historical": {
-     "lore_0_62_45": [
-      45,
-      54
-     ],
-     "mem0": [
-      5,
-      54
-     ],
-     "mem0g": [
-      7,
-      54
-     ],
-     "mem0_coding_prompt": [
-      3,
       54
      ],
      "mem0g_coding_prompt": [
-      5,
+      36,
       54
      ],
      "full": [
-      50,
+      52,
       54
      ]
     },
@@ -373,6 +347,32 @@
       70
      ]
     },
+    "historical": {
+     "lore_0_62_45": [
+      45,
+      54
+     ],
+     "mem0": [
+      5,
+      54
+     ],
+     "mem0g": [
+      7,
+      54
+     ],
+     "mem0_coding_prompt": [
+      3,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      5,
+      54
+     ],
+     "full": [
+      50,
+      54
+     ]
+    },
     "abstention": {
      "lore_0_62_45": [
       66,
@@ -399,30 +399,30 @@
       67
      ]
     },
-    "post_update": {
+    "contamination": {
      "lore_0_62_45": [
-      51,
-      54
+      35,
+      42
      ],
      "mem0": [
-      32,
-      54
+      21,
+      42
      ],
      "mem0g": [
-      32,
-      54
+      22,
+      42
      ],
      "mem0_coding_prompt": [
-      35,
-      54
+      22,
+      42
      ],
      "mem0g_coding_prompt": [
-      36,
-      54
+      19,
+      42
      ],
      "full": [
-      52,
-      54
+      27,
+      42
      ]
     },
     "post_delete": {
@@ -730,55 +730,29 @@
     }
    },
    "by_question_type": {
-    "contamination": {
+    "post_update": {
      "lore_0_62_45": [
-      38,
-      42
-     ],
-     "mem0": [
-      21,
-      42
-     ],
-     "mem0g": [
-      23,
-      42
-     ],
-     "mem0_coding_prompt": [
-      23,
-      42
-     ],
-     "mem0g_coding_prompt": [
-      21,
-      42
-     ],
-     "full": [
-      33,
-      42
-     ]
-    },
-    "historical": {
-     "lore_0_62_45": [
-      45,
+      50,
       54
      ],
      "mem0": [
-      5,
+      32,
       54
      ],
      "mem0g": [
-      5,
+      32,
       54
      ],
      "mem0_coding_prompt": [
-      4,
+      37,
       54
      ],
      "mem0g_coding_prompt": [
-      4,
+      37,
       54
      ],
      "full": [
-      51,
+      52,
       54
      ]
     },
@@ -808,6 +782,32 @@
       70
      ]
     },
+    "historical": {
+     "lore_0_62_45": [
+      45,
+      54
+     ],
+     "mem0": [
+      5,
+      54
+     ],
+     "mem0g": [
+      5,
+      54
+     ],
+     "mem0_coding_prompt": [
+      4,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      4,
+      54
+     ],
+     "full": [
+      51,
+      54
+     ]
+    },
     "abstention": {
      "lore_0_62_45": [
       67,
@@ -834,30 +834,30 @@
       67
      ]
     },
-    "post_update": {
+    "contamination": {
      "lore_0_62_45": [
-      50,
-      54
+      38,
+      42
      ],
      "mem0": [
-      32,
-      54
+      21,
+      42
      ],
      "mem0g": [
-      32,
-      54
+      23,
+      42
      ],
      "mem0_coding_prompt": [
-      37,
-      54
+      23,
+      42
      ],
      "mem0g_coding_prompt": [
-      37,
-      54
+      21,
+      42
      ],
      "full": [
-      52,
-      54
+      33,
+      42
      ]
     },
     "post_delete": {
@@ -1165,55 +1165,29 @@
     }
    },
    "by_question_type": {
-    "contamination": {
+    "post_update": {
      "lore_0_62_45": [
-      40,
-      42
-     ],
-     "mem0": [
-      21,
-      42
-     ],
-     "mem0g": [
-      22,
-      42
-     ],
-     "mem0_coding_prompt": [
-      22,
-      42
-     ],
-     "mem0g_coding_prompt": [
-      19,
-      42
-     ],
-     "full": [
-      30,
-      42
-     ]
-    },
-    "historical": {
-     "lore_0_62_45": [
-      46,
+      50,
       54
      ],
      "mem0": [
-      4,
+      32,
       54
      ],
      "mem0g": [
-      5,
+      31,
       54
      ],
      "mem0_coding_prompt": [
-      3,
+      36,
       54
      ],
      "mem0g_coding_prompt": [
-      3,
+      36,
       54
      ],
      "full": [
-      49,
+      51,
       54
      ]
     },
@@ -1243,6 +1217,32 @@
       70
      ]
     },
+    "historical": {
+     "lore_0_62_45": [
+      46,
+      54
+     ],
+     "mem0": [
+      4,
+      54
+     ],
+     "mem0g": [
+      5,
+      54
+     ],
+     "mem0_coding_prompt": [
+      3,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      3,
+      54
+     ],
+     "full": [
+      49,
+      54
+     ]
+    },
     "abstention": {
      "lore_0_62_45": [
       67,
@@ -1269,30 +1269,30 @@
       67
      ]
     },
-    "post_update": {
+    "contamination": {
      "lore_0_62_45": [
-      50,
-      54
+      40,
+      42
      ],
      "mem0": [
-      32,
-      54
+      21,
+      42
      ],
      "mem0g": [
-      31,
-      54
+      22,
+      42
      ],
      "mem0_coding_prompt": [
-      36,
-      54
+      22,
+      42
      ],
      "mem0g_coding_prompt": [
-      36,
-      54
+      19,
+      42
      ],
      "full": [
-      51,
-      54
+      30,
+      42
      ]
     },
     "post_delete": {
@@ -1329,6 +1329,876 @@
     "mem0_coding_prompt": 74,
     "mem0g_coding_prompt": 77,
     "full": 5
+   }
+  },
+  "deepseek-v4-pro": {
+   "all": {
+    "lore_0_62_45": {
+     "accuracy": 0.8967,
+     "recall": 0.8636,
+     "precision": 0.9268,
+     "stated_wrong": 15,
+     "memory_tokens": 502.59
+    },
+    "mem0": {
+     "accuracy": 0.61,
+     "recall": 0.4682,
+     "precision": 0.811,
+     "stated_wrong": 24,
+     "memory_tokens": 179.39
+    },
+    "mem0g": {
+     "accuracy": 0.62,
+     "recall": 0.4818,
+     "precision": 0.726,
+     "stated_wrong": 40,
+     "memory_tokens": 250.3167
+    },
+    "mem0_coding_prompt": {
+     "accuracy": 0.66,
+     "recall": 0.5364,
+     "precision": 0.8027,
+     "stated_wrong": 29,
+     "memory_tokens": 182.9
+    },
+    "mem0g_coding_prompt": {
+     "accuracy": 0.6433,
+     "recall": 0.5273,
+     "precision": 0.7436,
+     "stated_wrong": 40,
+     "memory_tokens": 256.58
+    },
+    "full": {
+     "accuracy": 0.89,
+     "recall": 0.85,
+     "precision": 0.8618,
+     "stated_wrong": 30,
+     "memory_tokens": 6129.5833
+    },
+    "lore_0_62_45_vs_mem0": {
+     "lore_right_only": 99,
+     "other_right_only": 13,
+     "p": 1.5e-17
+    },
+    "lore_0_62_45_vs_mem0g": {
+     "lore_right_only": 94,
+     "other_right_only": 11,
+     "p": 1.39e-17
+    },
+    "lore_0_62_45_vs_mem0_coding_prompt": {
+     "lore_right_only": 85,
+     "other_right_only": 14,
+     "p": 1.43e-13
+    },
+    "lore_0_62_45_vs_mem0g_coding_prompt": {
+     "lore_right_only": 89,
+     "other_right_only": 13,
+     "p": 4.3e-15
+    },
+    "lore_0_62_45_vs_full": {
+     "lore_right_only": 23,
+     "other_right_only": 21,
+     "p": 0.88
+    },
+    "mem0g_vs_mem0": {
+     "mem0g_right_only": 8,
+     "mem0_right_only": 5,
+     "p": 0.581
+    },
+    "mem0_coding_prompt_vs_mem0": {
+     "mem0_coding_prompt_right_only": 30,
+     "mem0_right_only": 15,
+     "p": 0.0357
+    },
+    "mem0g_coding_prompt_vs_mem0g": {
+     "mem0g_coding_prompt_right_only": 27,
+     "mem0g_right_only": 20,
+     "p": 0.382
+    },
+    "mem0g_coding_prompt_vs_mem0_coding_prompt": {
+     "mem0g_coding_prompt_right_only": 5,
+     "mem0_coding_prompt_right_only": 10,
+     "p": 0.302
+    }
+   },
+   "small": {
+    "lore_0_62_45": {
+     "accuracy": 0.92,
+     "recall": 0.8899,
+     "precision": 0.9327,
+     "stated_wrong": 7,
+     "memory_tokens": 398.06
+    },
+    "mem0": {
+     "accuracy": 0.6133,
+     "recall": 0.4679,
+     "precision": 0.7846,
+     "stated_wrong": 14,
+     "memory_tokens": 153.3
+    },
+    "mem0g": {
+     "accuracy": 0.62,
+     "recall": 0.4771,
+     "precision": 0.642,
+     "stated_wrong": 29,
+     "memory_tokens": 205.1333
+    },
+    "mem0_coding_prompt": {
+     "accuracy": 0.6533,
+     "recall": 0.5229,
+     "precision": 0.7703,
+     "stated_wrong": 17,
+     "memory_tokens": 168.3467
+    },
+    "mem0g_coding_prompt": {
+     "accuracy": 0.6467,
+     "recall": 0.5321,
+     "precision": 0.716,
+     "stated_wrong": 23,
+     "memory_tokens": 219.9133
+    },
+    "full": {
+     "accuracy": 0.8733,
+     "recall": 0.8257,
+     "precision": 0.8257,
+     "stated_wrong": 19,
+     "memory_tokens": 1131.3667
+    },
+    "lore_0_62_45_vs_mem0": {
+     "lore_right_only": 53,
+     "other_right_only": 7,
+     "p": 7.67e-10
+    },
+    "lore_0_62_45_vs_mem0g": {
+     "lore_right_only": 51,
+     "other_right_only": 6,
+     "p": 5.68e-10
+    },
+    "lore_0_62_45_vs_mem0_coding_prompt": {
+     "lore_right_only": 46,
+     "other_right_only": 6,
+     "p": 1.03e-08
+    },
+    "lore_0_62_45_vs_mem0g_coding_prompt": {
+     "lore_right_only": 46,
+     "other_right_only": 5,
+     "p": 2.33e-09
+    },
+    "lore_0_62_45_vs_full": {
+     "lore_right_only": 15,
+     "other_right_only": 8,
+     "p": 0.21
+    },
+    "mem0g_vs_mem0": {
+     "mem0g_right_only": 5,
+     "mem0_right_only": 4,
+     "p": 1.0
+    },
+    "mem0_coding_prompt_vs_mem0": {
+     "mem0_coding_prompt_right_only": 14,
+     "mem0_right_only": 8,
+     "p": 0.286
+    },
+    "mem0g_coding_prompt_vs_mem0g": {
+     "mem0g_coding_prompt_right_only": 16,
+     "mem0g_right_only": 12,
+     "p": 0.572
+    },
+    "mem0g_coding_prompt_vs_mem0_coding_prompt": {
+     "mem0g_coding_prompt_right_only": 4,
+     "mem0_coding_prompt_right_only": 5,
+     "p": 1.0
+    }
+   },
+   "long": {
+    "lore_0_62_45": {
+     "accuracy": 0.8733,
+     "recall": 0.8378,
+     "precision": 0.9208,
+     "stated_wrong": 8,
+     "memory_tokens": 607.12
+    },
+    "mem0": {
+     "accuracy": 0.6067,
+     "recall": 0.4685,
+     "precision": 0.8387,
+     "stated_wrong": 10,
+     "memory_tokens": 205.48
+    },
+    "mem0g": {
+     "accuracy": 0.62,
+     "recall": 0.4865,
+     "precision": 0.8308,
+     "stated_wrong": 11,
+     "memory_tokens": 295.5
+    },
+    "mem0_coding_prompt": {
+     "accuracy": 0.6667,
+     "recall": 0.5495,
+     "precision": 0.8356,
+     "stated_wrong": 12,
+     "memory_tokens": 197.4533
+    },
+    "mem0g_coding_prompt": {
+     "accuracy": 0.64,
+     "recall": 0.5225,
+     "precision": 0.7733,
+     "stated_wrong": 17,
+     "memory_tokens": 293.2467
+    },
+    "full": {
+     "accuracy": 0.9067,
+     "recall": 0.8739,
+     "precision": 0.8981,
+     "stated_wrong": 11,
+     "memory_tokens": 11127.8
+    },
+    "lore_0_62_45_vs_mem0": {
+     "lore_right_only": 46,
+     "other_right_only": 6,
+     "p": 1.03e-08
+    },
+    "lore_0_62_45_vs_mem0g": {
+     "lore_right_only": 43,
+     "other_right_only": 5,
+     "p": 1.37e-08
+    },
+    "lore_0_62_45_vs_mem0_coding_prompt": {
+     "lore_right_only": 39,
+     "other_right_only": 8,
+     "p": 5.54e-06
+    },
+    "lore_0_62_45_vs_mem0g_coding_prompt": {
+     "lore_right_only": 43,
+     "other_right_only": 8,
+     "p": 6.87e-07
+    },
+    "lore_0_62_45_vs_full": {
+     "lore_right_only": 8,
+     "other_right_only": 13,
+     "p": 0.383
+    },
+    "mem0g_vs_mem0": {
+     "mem0g_right_only": 3,
+     "mem0_right_only": 1,
+     "p": 0.625
+    },
+    "mem0_coding_prompt_vs_mem0": {
+     "mem0_coding_prompt_right_only": 16,
+     "mem0_right_only": 7,
+     "p": 0.0931
+    },
+    "mem0g_coding_prompt_vs_mem0g": {
+     "mem0g_coding_prompt_right_only": 11,
+     "mem0g_right_only": 8,
+     "p": 0.648
+    },
+    "mem0g_coding_prompt_vs_mem0_coding_prompt": {
+     "mem0g_coding_prompt_right_only": 1,
+     "mem0_coding_prompt_right_only": 5,
+     "p": 0.219
+    }
+   },
+   "by_question_type": {
+    "post_update": {
+     "lore_0_62_45": [
+      50,
+      54
+     ],
+     "mem0": [
+      32,
+      54
+     ],
+     "mem0g": [
+      31,
+      54
+     ],
+     "mem0_coding_prompt": [
+      37,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      35,
+      54
+     ],
+     "full": [
+      50,
+      54
+     ]
+    },
+    "current": {
+     "lore_0_62_45": [
+      58,
+      70
+     ],
+     "mem0": [
+      46,
+      70
+     ],
+     "mem0g": [
+      49,
+      70
+     ],
+     "mem0_coding_prompt": [
+      56,
+      70
+     ],
+     "mem0g_coding_prompt": [
+      57,
+      70
+     ],
+     "full": [
+      66,
+      70
+     ]
+    },
+    "historical": {
+     "lore_0_62_45": [
+      46,
+      54
+     ],
+     "mem0": [
+      4,
+      54
+     ],
+     "mem0g": [
+      5,
+      54
+     ],
+     "mem0_coding_prompt": [
+      4,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      5,
+      54
+     ],
+     "full": [
+      48,
+      54
+     ]
+    },
+    "abstention": {
+     "lore_0_62_45": [
+      67,
+      67
+     ],
+     "mem0": [
+      67,
+      67
+     ],
+     "mem0g": [
+      67,
+      67
+     ],
+     "mem0_coding_prompt": [
+      67,
+      67
+     ],
+     "mem0g_coding_prompt": [
+      65,
+      67
+     ],
+     "full": [
+      67,
+      67
+     ]
+    },
+    "contamination": {
+     "lore_0_62_45": [
+      36,
+      42
+     ],
+     "mem0": [
+      21,
+      42
+     ],
+     "mem0g": [
+      21,
+      42
+     ],
+     "mem0_coding_prompt": [
+      21,
+      42
+     ],
+     "mem0g_coding_prompt": [
+      19,
+      42
+     ],
+     "full": [
+      23,
+      42
+     ]
+    },
+    "post_delete": {
+     "lore_0_62_45": [
+      12,
+      13
+     ],
+     "mem0": [
+      13,
+      13
+     ],
+     "mem0g": [
+      13,
+      13
+     ],
+     "mem0_coding_prompt": [
+      13,
+      13
+     ],
+     "mem0g_coding_prompt": [
+      12,
+      13
+     ],
+     "full": [
+      13,
+      13
+     ]
+    }
+   },
+   "false_dont_know": {
+    "lore_0_62_45": 16,
+    "mem0": 93,
+    "mem0g": 74,
+    "mem0_coding_prompt": 73,
+    "mem0g_coding_prompt": 67,
+    "full": 3
+   }
+  },
+  "deepseek-flash": {
+   "all": {
+    "lore_0_62_45": {
+     "accuracy": 0.9133,
+     "recall": 0.8818,
+     "precision": 0.9463,
+     "stated_wrong": 11,
+     "memory_tokens": 502.59
+    },
+    "mem0": {
+     "accuracy": 0.6133,
+     "recall": 0.4727,
+     "precision": 0.7939,
+     "stated_wrong": 27,
+     "memory_tokens": 179.39
+    },
+    "mem0g": {
+     "accuracy": 0.6167,
+     "recall": 0.4818,
+     "precision": 0.7211,
+     "stated_wrong": 41,
+     "memory_tokens": 250.3167
+    },
+    "mem0_coding_prompt": {
+     "accuracy": 0.6567,
+     "recall": 0.5364,
+     "precision": 0.7919,
+     "stated_wrong": 31,
+     "memory_tokens": 182.9
+    },
+    "mem0g_coding_prompt": {
+     "accuracy": 0.6567,
+     "recall": 0.5409,
+     "precision": 0.7727,
+     "stated_wrong": 35,
+     "memory_tokens": 256.58
+    },
+    "full": {
+     "accuracy": 0.8867,
+     "recall": 0.8545,
+     "precision": 0.8584,
+     "stated_wrong": 31,
+     "memory_tokens": 6129.5833
+    },
+    "lore_0_62_45_vs_mem0": {
+     "lore_right_only": 98,
+     "other_right_only": 8,
+     "p": 8.08e-21
+    },
+    "lore_0_62_45_vs_mem0g": {
+     "lore_right_only": 96,
+     "other_right_only": 7,
+     "p": 4.21e-21
+    },
+    "lore_0_62_45_vs_mem0_coding_prompt": {
+     "lore_right_only": 87,
+     "other_right_only": 10,
+     "p": 1.79e-16
+    },
+    "lore_0_62_45_vs_mem0g_coding_prompt": {
+     "lore_right_only": 87,
+     "other_right_only": 10,
+     "p": 1.79e-16
+    },
+    "lore_0_62_45_vs_full": {
+     "lore_right_only": 26,
+     "other_right_only": 18,
+     "p": 0.291
+    },
+    "mem0g_vs_mem0": {
+     "mem0g_right_only": 7,
+     "mem0_right_only": 6,
+     "p": 1.0
+    },
+    "mem0_coding_prompt_vs_mem0": {
+     "mem0_coding_prompt_right_only": 29,
+     "mem0_right_only": 16,
+     "p": 0.0725
+    },
+    "mem0g_coding_prompt_vs_mem0g": {
+     "mem0g_coding_prompt_right_only": 30,
+     "mem0g_right_only": 18,
+     "p": 0.111
+    },
+    "mem0g_coding_prompt_vs_mem0_coding_prompt": {
+     "mem0g_coding_prompt_right_only": 8,
+     "mem0_coding_prompt_right_only": 8,
+     "p": 1.0
+    }
+   },
+   "small": {
+    "lore_0_62_45": {
+     "accuracy": 0.9333,
+     "recall": 0.9083,
+     "precision": 0.9429,
+     "stated_wrong": 6,
+     "memory_tokens": 398.06
+    },
+    "mem0": {
+     "accuracy": 0.62,
+     "recall": 0.4771,
+     "precision": 0.7647,
+     "stated_wrong": 16,
+     "memory_tokens": 153.3
+    },
+    "mem0g": {
+     "accuracy": 0.62,
+     "recall": 0.4771,
+     "precision": 0.65,
+     "stated_wrong": 28,
+     "memory_tokens": 205.1333
+    },
+    "mem0_coding_prompt": {
+     "accuracy": 0.66,
+     "recall": 0.5321,
+     "precision": 0.7733,
+     "stated_wrong": 17,
+     "memory_tokens": 168.3467
+    },
+    "mem0g_coding_prompt": {
+     "accuracy": 0.66,
+     "recall": 0.5413,
+     "precision": 0.7284,
+     "stated_wrong": 22,
+     "memory_tokens": 219.9133
+    },
+    "full": {
+     "accuracy": 0.8733,
+     "recall": 0.8257,
+     "precision": 0.8257,
+     "stated_wrong": 19,
+     "memory_tokens": 1131.3667
+    },
+    "lore_0_62_45_vs_mem0": {
+     "lore_right_only": 52,
+     "other_right_only": 5,
+     "p": 6.4e-11
+    },
+    "lore_0_62_45_vs_mem0g": {
+     "lore_right_only": 51,
+     "other_right_only": 4,
+     "p": 2.05e-11
+    },
+    "lore_0_62_45_vs_mem0_coding_prompt": {
+     "lore_right_only": 45,
+     "other_right_only": 4,
+     "p": 8.23e-10
+    },
+    "lore_0_62_45_vs_mem0g_coding_prompt": {
+     "lore_right_only": 44,
+     "other_right_only": 3,
+     "p": 2.46e-10
+    },
+    "lore_0_62_45_vs_full": {
+     "lore_right_only": 16,
+     "other_right_only": 7,
+     "p": 0.0931
+    },
+    "mem0g_vs_mem0": {
+     "mem0g_right_only": 4,
+     "mem0_right_only": 4,
+     "p": 1.0
+    },
+    "mem0_coding_prompt_vs_mem0": {
+     "mem0_coding_prompt_right_only": 14,
+     "mem0_right_only": 8,
+     "p": 0.286
+    },
+    "mem0g_coding_prompt_vs_mem0g": {
+     "mem0g_coding_prompt_right_only": 16,
+     "mem0g_right_only": 10,
+     "p": 0.327
+    },
+    "mem0g_coding_prompt_vs_mem0_coding_prompt": {
+     "mem0g_coding_prompt_right_only": 5,
+     "mem0_coding_prompt_right_only": 5,
+     "p": 1.0
+    }
+   },
+   "long": {
+    "lore_0_62_45": {
+     "accuracy": 0.8933,
+     "recall": 0.8559,
+     "precision": 0.95,
+     "stated_wrong": 5,
+     "memory_tokens": 607.12
+    },
+    "mem0": {
+     "accuracy": 0.6067,
+     "recall": 0.4685,
+     "precision": 0.8254,
+     "stated_wrong": 11,
+     "memory_tokens": 205.48
+    },
+    "mem0g": {
+     "accuracy": 0.6133,
+     "recall": 0.4865,
+     "precision": 0.806,
+     "stated_wrong": 13,
+     "memory_tokens": 295.5
+    },
+    "mem0_coding_prompt": {
+     "accuracy": 0.6533,
+     "recall": 0.5405,
+     "precision": 0.8108,
+     "stated_wrong": 14,
+     "memory_tokens": 197.4533
+    },
+    "mem0g_coding_prompt": {
+     "accuracy": 0.6533,
+     "recall": 0.5405,
+     "precision": 0.8219,
+     "stated_wrong": 13,
+     "memory_tokens": 293.2467
+    },
+    "full": {
+     "accuracy": 0.9,
+     "recall": 0.8829,
+     "precision": 0.8909,
+     "stated_wrong": 12,
+     "memory_tokens": 11127.8
+    },
+    "lore_0_62_45_vs_mem0": {
+     "lore_right_only": 46,
+     "other_right_only": 3,
+     "p": 6.98e-11
+    },
+    "lore_0_62_45_vs_mem0g": {
+     "lore_right_only": 45,
+     "other_right_only": 3,
+     "p": 1.31e-10
+    },
+    "lore_0_62_45_vs_mem0_coding_prompt": {
+     "lore_right_only": 42,
+     "other_right_only": 6,
+     "p": 1.01e-07
+    },
+    "lore_0_62_45_vs_mem0g_coding_prompt": {
+     "lore_right_only": 43,
+     "other_right_only": 7,
+     "p": 2.1e-07
+    },
+    "lore_0_62_45_vs_full": {
+     "lore_right_only": 10,
+     "other_right_only": 11,
+     "p": 1.0
+    },
+    "mem0g_vs_mem0": {
+     "mem0g_right_only": 3,
+     "mem0_right_only": 2,
+     "p": 1.0
+    },
+    "mem0_coding_prompt_vs_mem0": {
+     "mem0_coding_prompt_right_only": 15,
+     "mem0_right_only": 8,
+     "p": 0.21
+    },
+    "mem0g_coding_prompt_vs_mem0g": {
+     "mem0g_coding_prompt_right_only": 14,
+     "mem0g_right_only": 8,
+     "p": 0.286
+    },
+    "mem0g_coding_prompt_vs_mem0_coding_prompt": {
+     "mem0g_coding_prompt_right_only": 3,
+     "mem0_coding_prompt_right_only": 3,
+     "p": 1.0
+    }
+   },
+   "by_question_type": {
+    "post_update": {
+     "lore_0_62_45": [
+      51,
+      54
+     ],
+     "mem0": [
+      32,
+      54
+     ],
+     "mem0g": [
+      31,
+      54
+     ],
+     "mem0_coding_prompt": [
+      38,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      36,
+      54
+     ],
+     "full": [
+      50,
+      54
+     ]
+    },
+    "current": {
+     "lore_0_62_45": [
+      58,
+      70
+     ],
+     "mem0": [
+      47,
+      70
+     ],
+     "mem0g": [
+      48,
+      70
+     ],
+     "mem0_coding_prompt": [
+      55,
+      70
+     ],
+     "mem0g_coding_prompt": [
+      58,
+      70
+     ],
+     "full": [
+      67,
+      70
+     ]
+    },
+    "historical": {
+     "lore_0_62_45": [
+      47,
+      54
+     ],
+     "mem0": [
+      5,
+      54
+     ],
+     "mem0g": [
+      5,
+      54
+     ],
+     "mem0_coding_prompt": [
+      4,
+      54
+     ],
+     "mem0g_coding_prompt": [
+      5,
+      54
+     ],
+     "full": [
+      48,
+      54
+     ]
+    },
+    "abstention": {
+     "lore_0_62_45": [
+      67,
+      67
+     ],
+     "mem0": [
+      67,
+      67
+     ],
+     "mem0g": [
+      67,
+      67
+     ],
+     "mem0_coding_prompt": [
+      66,
+      67
+     ],
+     "mem0g_coding_prompt": [
+      65,
+      67
+     ],
+     "full": [
+      65,
+      67
+     ]
+    },
+    "contamination": {
+     "lore_0_62_45": [
+      38,
+      42
+     ],
+     "mem0": [
+      20,
+      42
+     ],
+     "mem0g": [
+      22,
+      42
+     ],
+     "mem0_coding_prompt": [
+      21,
+      42
+     ],
+     "mem0g_coding_prompt": [
+      20,
+      42
+     ],
+     "full": [
+      23,
+      42
+     ]
+    },
+    "post_delete": {
+     "lore_0_62_45": [
+      13,
+      13
+     ],
+     "mem0": [
+      13,
+      13
+     ],
+     "mem0g": [
+      12,
+      13
+     ],
+     "mem0_coding_prompt": [
+      13,
+      13
+     ],
+     "mem0g_coding_prompt": [
+      13,
+      13
+     ],
+     "full": [
+      13,
+      13
+     ]
+    }
+   },
+   "false_dont_know": {
+    "lore_0_62_45": 15,
+    "mem0": 89,
+    "mem0g": 74,
+    "mem0_coding_prompt": 72,
+    "mem0g_coding_prompt": 68,
+    "full": 3
    }
   }
  },

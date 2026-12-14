@@ -20,6 +20,7 @@
  "sample": "5 questions per user history (105) drawn once, stratified by question type; questions asked after a deletion left out",
  "accuracy_unit": "percent of questions",
  "evidence_tokens_unit": "o200k tokens in the prompt, mean over questions",
+ "quality": "per size and condition: accuracy, recall (right values / questions with a value) and precision (right values / answers that state a value) as shares, on the same 96 questions; run3/quality.py",
  "differences": "percentage points; each of the 21 user histories weighted equally; t-intervals over the 21 history means",
  "questions": 96,
  "clusters": 21,
@@ -138,6 +139,122 @@
       "R4"
      ],
      "mean": 6.2
+    }
+   },
+   "quality": {
+    "R1": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8542,
+      "recall": 0.8133,
+      "precision": 0.9104,
+      "answerable": 75,
+      "right_values": 61,
+      "stated_wrong": 6
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.8667,
+      "precision": 0.942,
+      "answerable": 75,
+      "right_values": 65,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9375,
+      "recall": 0.92,
+      "precision": 0.92,
+      "answerable": 75,
+      "right_values": 69,
+      "stated_wrong": 6
+     }
+    },
+    "R3": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8229,
+      "recall": 0.7733,
+      "precision": 0.8923,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 7
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.88,
+      "precision": 0.9429,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9896,
+      "recall": 0.9867,
+      "precision": 0.9867,
+      "answerable": 75,
+      "right_values": 74,
+      "stated_wrong": 1
+     }
+    },
+    "R4": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8333,
+      "recall": 0.7867,
+      "precision": 0.9077,
+      "answerable": 75,
+      "right_values": 59,
+      "stated_wrong": 6
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.88,
+      "precision": 0.9565,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 3
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9896,
+      "recall": 1.0,
+      "precision": 0.9868,
+      "answerable": 75,
+      "right_values": 75,
+      "stated_wrong": 1
+     }
     }
    }
   },
@@ -297,6 +414,160 @@
      ],
      "mean": 7.0
     }
+   },
+   "quality": {
+    "R1": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.875,
+      "recall": 0.84,
+      "precision": 0.913,
+      "answerable": 75,
+      "right_values": 63,
+      "stated_wrong": 6
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.8667,
+      "precision": 0.9155,
+      "answerable": 75,
+      "right_values": 65,
+      "stated_wrong": 6
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9583,
+      "recall": 0.96,
+      "precision": 0.96,
+      "answerable": 75,
+      "right_values": 72,
+      "stated_wrong": 3
+     }
+    },
+    "R3": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8229,
+      "recall": 0.7733,
+      "precision": 0.8788,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 8
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.8667,
+      "precision": 0.9286,
+      "answerable": 75,
+      "right_values": 65,
+      "stated_wrong": 5
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9688,
+      "recall": 0.9733,
+      "precision": 0.9733,
+      "answerable": 75,
+      "right_values": 73,
+      "stated_wrong": 2
+     }
+    },
+    "R4": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8333,
+      "recall": 0.7867,
+      "precision": 0.9077,
+      "answerable": 75,
+      "right_values": 59,
+      "stated_wrong": 6
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9167,
+      "recall": 0.8933,
+      "precision": 0.9437,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9688,
+      "recall": 0.9733,
+      "precision": 0.9733,
+      "answerable": 75,
+      "right_values": 73,
+      "stated_wrong": 2
+     }
+    },
+    "R5": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8021,
+      "recall": 0.7467,
+      "precision": 0.8615,
+      "answerable": 75,
+      "right_values": 56,
+      "stated_wrong": 9
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.88,
+      "precision": 0.9296,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 5
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9271,
+      "recall": 0.9067,
+      "precision": 0.9189,
+      "answerable": 75,
+      "right_values": 68,
+      "stated_wrong": 6
+     }
+    }
    }
   },
   "haiku-5.5": {
@@ -455,6 +726,160 @@
      ],
      "mean": 8.9
     }
+   },
+   "quality": {
+    "R1": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8542,
+      "recall": 0.8133,
+      "precision": 0.9242,
+      "answerable": 75,
+      "right_values": 61,
+      "stated_wrong": 5
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9167,
+      "recall": 0.8933,
+      "precision": 0.9571,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 3
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9167,
+      "recall": 0.8933,
+      "precision": 0.9178,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 6
+     }
+    },
+    "R3": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8125,
+      "recall": 0.76,
+      "precision": 0.8636,
+      "answerable": 75,
+      "right_values": 57,
+      "stated_wrong": 9
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.88,
+      "precision": 0.9565,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 3
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.8438,
+      "recall": 0.8,
+      "precision": 0.8824,
+      "answerable": 75,
+      "right_values": 60,
+      "stated_wrong": 8
+     }
+    },
+    "R4": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.7917,
+      "recall": 0.7333,
+      "precision": 0.8871,
+      "answerable": 75,
+      "right_values": 55,
+      "stated_wrong": 7
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.875,
+      "recall": 0.84,
+      "precision": 0.9403,
+      "answerable": 75,
+      "right_values": 63,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.6875,
+      "recall": 0.6267,
+      "precision": 0.746,
+      "answerable": 75,
+      "right_values": 47,
+      "stated_wrong": 16
+     }
+    },
+    "R5": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.7917,
+      "recall": 0.7333,
+      "precision": 0.873,
+      "answerable": 75,
+      "right_values": 55,
+      "stated_wrong": 8
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.88,
+      "precision": 0.9565,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 3
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.5104,
+      "recall": 0.44,
+      "precision": 0.4783,
+      "answerable": 75,
+      "right_values": 33,
+      "stated_wrong": 36
+     }
+    }
    }
   },
   "gpt-6-luna": {
@@ -525,6 +950,95 @@
      "mean": 5.0,
      "lo": -11.6,
      "hi": 21.6
+    }
+   },
+   "quality": {
+    "R1": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8229,
+      "recall": 0.7733,
+      "precision": 0.8923,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 7
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.8021,
+      "recall": 0.7467,
+      "precision": 0.8116,
+      "answerable": 75,
+      "right_values": 56,
+      "stated_wrong": 13
+     }
+    },
+    "R3": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.7604,
+      "recall": 0.6933,
+      "precision": 0.8387,
+      "answerable": 75,
+      "right_values": 52,
+      "stated_wrong": 10
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.8125,
+      "recall": 0.7733,
+      "precision": 0.8657,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 9
+     }
+    },
+    "R4": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.7812,
+      "recall": 0.72,
+      "precision": 0.8308,
+      "answerable": 75,
+      "right_values": 54,
+      "stated_wrong": 11
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.7188,
+      "recall": 0.6667,
+      "precision": 0.8065,
+      "answerable": 75,
+      "right_values": 50,
+      "stated_wrong": 12
+     }
     }
    }
   },
@@ -684,6 +1198,160 @@
      ],
      "mean": 7.0
     }
+   },
+   "quality": {
+    "R1": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.875,
+      "recall": 0.84,
+      "precision": 0.913,
+      "answerable": 75,
+      "right_values": 63,
+      "stated_wrong": 6
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.8933,
+      "precision": 0.9437,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.8854,
+      "recall": 0.8667,
+      "precision": 0.8553,
+      "answerable": 75,
+      "right_values": 65,
+      "stated_wrong": 11
+     }
+    },
+    "R3": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8229,
+      "recall": 0.7733,
+      "precision": 0.8788,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 8
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.88,
+      "precision": 0.9429,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.8933,
+      "precision": 0.8933,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 8
+     }
+    },
+    "R4": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8333,
+      "recall": 0.7867,
+      "precision": 0.8939,
+      "answerable": 75,
+      "right_values": 59,
+      "stated_wrong": 7
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9167,
+      "recall": 0.8933,
+      "precision": 0.9437,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.875,
+      "recall": 0.84,
+      "precision": 0.863,
+      "answerable": 75,
+      "right_values": 63,
+      "stated_wrong": 10
+     }
+    },
+    "R5": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8229,
+      "recall": 0.7733,
+      "precision": 0.8923,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 7
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9167,
+      "recall": 0.8933,
+      "precision": 0.9571,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 3
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.88,
+      "precision": 0.8919,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 8
+     }
+    }
    }
   },
   "deepseek-flash": {
@@ -841,6 +1509,160 @@
       "R5"
      ],
      "mean": 7.0
+    }
+   },
+   "quality": {
+    "R1": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8646,
+      "recall": 0.8267,
+      "precision": 0.8857,
+      "answerable": 75,
+      "right_values": 62,
+      "stated_wrong": 8
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9167,
+      "recall": 0.8933,
+      "precision": 0.9437,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.9062,
+      "recall": 0.88,
+      "precision": 0.88,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 9
+     }
+    },
+    "R3": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8229,
+      "recall": 0.7733,
+      "precision": 0.8788,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 8
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.88,
+      "precision": 0.9296,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 5
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.88,
+      "precision": 0.8684,
+      "answerable": 75,
+      "right_values": 66,
+      "stated_wrong": 10
+     }
+    },
+    "R4": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8333,
+      "recall": 0.7867,
+      "precision": 0.8939,
+      "answerable": 75,
+      "right_values": 59,
+      "stated_wrong": 7
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.8958,
+      "recall": 0.8667,
+      "precision": 0.9155,
+      "answerable": 75,
+      "right_values": 65,
+      "stated_wrong": 6
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.8646,
+      "recall": 0.84,
+      "precision": 0.8514,
+      "answerable": 75,
+      "right_values": 63,
+      "stated_wrong": 11
+     }
+    },
+    "R5": {
+     "none": {
+      "n": 96,
+      "accuracy": 0.2188,
+      "recall": 0.0,
+      "precision": null,
+      "answerable": 75,
+      "right_values": 0,
+      "stated_wrong": 0
+     },
+     "lore": {
+      "n": 96,
+      "accuracy": 0.8229,
+      "recall": 0.7733,
+      "precision": 0.9062,
+      "answerable": 75,
+      "right_values": 58,
+      "stated_wrong": 6
+     },
+     "lore_0_62_45": {
+      "n": 96,
+      "accuracy": 0.9167,
+      "recall": 0.8933,
+      "precision": 0.9437,
+      "answerable": 75,
+      "right_values": 67,
+      "stated_wrong": 4
+     },
+     "full": {
+      "n": 96,
+      "accuracy": 0.8646,
+      "recall": 0.84,
+      "precision": 0.84,
+      "answerable": 75,
+      "right_values": 63,
+      "stated_wrong": 12
+     }
     }
    }
   }
