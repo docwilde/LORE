@@ -357,51 +357,31 @@ directory. Store paths and identity remain process configuration. Saved credenti
 
 ### Codex
 
-With Rust and the Codex CLI installed, build the native carrier and register
-LORE’s MCP server from your terminal.
+With Rust and the Codex CLI installed, build the native carrier and install
+the LORE plugin from your terminal.
 
 ```sh
 git clone https://github.com/docwilde/LORE.git
 cd LORE
 ./task install
-codex mcp add lore --env LORE_ENGINE=codex -- \
-  "$HOME/.local/bin/lore-rs" mcp --engine codex
+codex plugin marketplace add docwilde/LORE
+codex plugin add lore@lore
 ```
 
-Start a fresh Codex session to use LORE’s memory, beliefs, evidence, and session
-search tools. Run `codex mcp list` to check the registration. Set `LORE_ROOT` if
-your shared store lives outside `~/.claude/lore`.
+Open Codex in your project and use `/hooks` to review and trust the LORE
+hooks, then start a fresh session. Review them again after a plugin update
+changes them. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
-#### Load memory at startup
+| Hook | What it does |
+|---|---|
+| `SessionStart` | loads the shared user and project memory on startup, resume, clear, compact and fork |
+| `UserPromptSubmit` | adds graph context to a prompt when `LORE_GRAPH_CONTEXT=1` |
+| `PreCompact`, `SessionEnd` | review the session for lasting facts and beliefs through `codex` itself; `LORE_DISABLE_REVIEW=1` turns this off |
+| `PostToolUse` | records tool outcomes; `LORE_TOOL_EVIDENCE=0` turns this off |
 
-Keep `~/.local/bin` on `PATH`. Add this `SessionStart` entry to `hooks.json`
-in `${CODEX_HOME:-$HOME/.codex}`. Keep any hooks you already have.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume|clear|compact|fork",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "lore-rs hook --engine codex --event session-start",
-            "timeout": 10,
-            "additionalContextLimit": 16000
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Open Codex in your project and use `/hooks` to review and trust the LORE hook.
-Start a fresh session to load the shared user and project snapshot. Review the
-hook again after its command changes. The LORE plugin also registers `PreCompact`
-and `SessionEnd`, which review the session for lasting facts and beliefs. Reviews
-run through `codex` itself; `LORE_DISABLE_REVIEW=1` turns them off. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+The hooks use the installed `lore-rs` and never build it, so keep
+`~/.local/bin` on `PATH`. Set `LORE_ROOT` if your shared store lives outside
+`~/.claude/lore`.
 
 #### Recall past sessions
 
@@ -410,8 +390,7 @@ Run `lore index` to index local Codex, Claude Code, and DOXA transcripts. Use
 Indexing and search stay local and use SQLite FTS5.
 
 Interactive CLI writes can apply directly. Hook and model writers stage
-proposals for review with `lore pending`. The MCP tool `lore_remember` always
-stages a proposal.
+proposals for review with `lore pending`.
 
 #### Install the local skill
 
@@ -422,6 +401,20 @@ Codex instructions for explicit recall and memory writes.
 mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
 ln -s "$(pwd)/codex/skills/lore" "${CODEX_HOME:-$HOME/.codex}/skills/lore"
 ```
+
+#### Optional: MCP tools
+
+The skill reaches LORE through its CLI, and the plugin needs no MCP server. To
+give Codex LORE's memory, belief, evidence and session search as MCP tools as
+well, register the server:
+
+```sh
+codex mcp add lore --env LORE_ENGINE=codex -- \
+  "$HOME/.local/bin/lore-rs" mcp --engine codex
+```
+
+Run `codex mcp list` to check the registration. The MCP tool `lore_remember`
+always stages a proposal.
 
 ### Google Antigravity
 
@@ -497,8 +490,7 @@ Graph context is experimental and off by default. Enable it in the shared
 settings with `lore config set LORE_GRAPH_CONTEXT 1`. Its defaults are a
 1,200-character budget (`LORE_GRAPH_CONTEXT_CAP`) and one relation hop
 (`LORE_GRAPH_CONTEXT_HOPS`). The Claude Code prompt hook injects the bounded
-block. In Codex, use the startup hook above and add a `UserPromptSubmit` hook
-that calls `lore-rs hook --engine codex --event prompt` to retrieve graph
+block. In Codex, the plugin's `UserPromptSubmit` hook retrieves graph
 context on prompts. Startup memory stays available if graph retrieval fails.
 With graph context enabled, `lore graph context --prompt "topic terms"` reads
 the block explicitly. `lore graph stats`, `lore graph neighbours <id>`, and the
