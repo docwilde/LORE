@@ -31,7 +31,7 @@
    "sizes": [
     "R5"
    ],
-   "why": "the prompt, 1.34M characters, is over Codex's 1,048,576-character input limit"
+   "why": "the history, about 416,000 Luna tokens, is over GPT-6-Luna's 272,000-token window; Codex already refuses the 1.34M-character prompt as over its 1,048,576-character input limit"
   },
   "gemini-4-neon": {
    "sizes": [
