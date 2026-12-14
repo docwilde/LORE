@@ -3,7 +3,7 @@
  "conditions": {
   "none": "no memory",
   "lore_noreads": "LORE 0.62.44 session search",
-  "lore_ask24d": "LORE 0.62.45 session search (24 messages and 12 calls, a repeated line once); Claude models only so far",
+  "lore_ask24d": "LORE 0.62.45 session search (24 messages and 12 calls, a repeated line once); Claude and DeepSeek models so far",
   "full": "full history",
   "mem0": "Mem0 1.0.11 as shipped, gpt-4.1-mini extraction, 10 memories; Claude and DeepSeek models",
   "mem0g": "Mem0g: Mem0 1.0.11 with its Neo4j graph, 10 memories and 5 relations; Claude and DeepSeek models",
