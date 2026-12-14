@@ -113,7 +113,8 @@ and V4.1 Flash, also answered the 300 questions from
 systems of the Mem0 paper ([arXiv 2504.19413](https://arxiv.org/abs/2504.19413)).
 The protocol was written down before any Mem0 run; the coding prompt below was
 added after. The numbers are in
-[`benchmark/2026-12-mem0.json`](benchmark/2026-12-mem0.json).
+[`benchmark/2026-12-mem0.json`](benchmark/2026-12-mem0.json). Mem0 on histories
+padded to 400,000 tokens is [further down](#mem0-on-padded-histories).
 
 ### Setup
 
@@ -216,8 +217,10 @@ A second run asked whether the full history loses accuracy as it grows to
 tests and sample were written down before any answer was produced. Two
 additions came after the tests and are descriptive: a 400,000-token size,
 [LORE 0.62.45](#lore-06245), whose change was designed from this run's
-misses, and three more models: Opus 5.5, DeepSeek V4 Pro and DeepSeek V4.1
-Flash. The numbers are in
+misses, three more models (Opus 5.5, DeepSeek V4 Pro and DeepSeek V4.1
+Flash), the Gemini models' answers above 10,000 tokens without the full
+history, and [Mem0](#mem0-on-padded-histories) for the DeepSeek models. The
+numbers are in
 [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
 ### Questions and padding
@@ -245,8 +248,9 @@ Flash. The numbers are in
 |---|---|
 | No memory | none |
 | LORE 0.62.44 | matching beliefs and session hits from `lore ask`, at most 2,000 tokens |
-| LORE 0.62.45 | the same, with up to 24 message and 12 call hits and a repeated line once; not yet GPT-6-Luna |
-| Full history | the whole padded history, oldest first |
+| LORE 0.62.45 | the same, with up to 24 message and 12 call hits and a repeated line once |
+| Mem0 | the 10 memories closest to the question from Mem0 with the coding prompt; DeepSeek models, see [below](#mem0-on-padded-histories) |
+| Full history | the whole padded history, oldest first, where it fits the CLI's input |
 
 LORE indexed and reviewed each padded history once per size, with Haiku 5.5
 reviewing and Sonnet 5.5 consolidating, and every model read the same
@@ -255,14 +259,19 @@ the evidence held no memory entries. The prompt gives the date, the question,
 then the evidence, as in the run above.
 
 Opus, Sonnet and Haiku 5.5 answered through Claude Code 2.1.346, GPT-6-Luna
-through Codex 0.177.4, and DeepSeek V4 Pro (DeepSeek-V4-Pro-0813) and V4.1
-Flash (DeepSeek-V4.1-Flash-1017) through the DeepSeek API, all at low
-reasoning effort with no tools. Opus 5.5 has answered up to 200,000 tokens so
+through Codex 0.177.4, Gemini 4 Neon and Hydrogen through Antigravity (agy
+1.5.30), and DeepSeek V4 Pro (DeepSeek-V4-Pro-0813) and V4.1 Flash
+(DeepSeek-V4.1-Flash-1017) through the DeepSeek API, all at low reasoning
+effort with no tools. Opus 5.5 has answered up to 200,000 tokens so
 far. Sonnet, Haiku and GPT-6-Luna gave 1,263 answers each; no model's answer
 was invalid or lost to an infrastructure failure. Each
 answer's reported input was checked against the prompt's size; none fell
 short, so no prompt was cut or compacted. The 400,000-token answers passed the
-same check.
+same check. Two CLIs cannot take every full history. Codex refuses GPT-6-Luna's
+400,000-token prompt, 1.34 million characters, as over its 1,048,576-character
+limit. Antigravity cuts a message above about 190 KB and answers the rest, so
+the Gemini models' full history was sent at 10,000 tokens only. At those sizes
+the models answered the other conditions; no answer was invalid.
 
 ### Tests
 
@@ -337,6 +346,9 @@ Run 3, accuracy points against LORE 0.62.44 on the 96 questions, 95% intervals:
 | Opus 5.5 | +4.3 (−1.5 to 10.1) | +7.1 (1.6 to 12.7) | +7.1 (0.9 to 13.4) | — |
 | Sonnet 5.5 | +2.4 (−4.3 to 9.1) | +7.4 (1.0 to 13.8) | +8.1 (1.1 to 15.1) | +10.2 (4.4 to 16.1) |
 | Haiku 5.5 | +6.2 (0.0 to 12.3) | +9.3 (2.8 to 15.8) | +8.1 (0.3 to 15.9) | +11.4 (3.6 to 19.2) |
+| GPT-6-Luna | +5.0 (−1.9 to 11.9) | +8.3 (2.6 to 14.1) | +6.0 (−0.8 to 12.7) | +9.5 (2.3 to 16.7) |
+| Gemini 4 Neon | +4.0 (−0.8 to 8.9) | +9.0 (2.7 to 15.4) | +9.0 (2.7 to 15.4) | +10.2 (4.4 to 16.1) |
+| Gemini 4 Hydrogen | +4.0 (−0.8 to 8.9) | +9.3 (3.5 to 15.1) | +9.0 (2.7 to 15.4) | +10.2 (4.4 to 16.1) |
 | DeepSeek V4 Pro | +3.1 (−2.3 to 8.5) | +7.1 (1.6 to 12.7) | +8.1 (1.8 to 14.4) | +9.3 (3.5 to 15.1) |
 | DeepSeek V4.1 Flash | +5.2 (0.0 to 10.5) | +7.1 (1.6 to 12.7) | +6.0 (−1.6 to 13.5) | +9.0 (2.3 to 15.8) |
 
@@ -346,11 +358,16 @@ and 0.7 and 4.3 points ahead for DeepSeek V4 Pro (−7.1 to 8.5) and V4.1 Flash
 (−4.4 to 13.0), with 1,220 tokens of evidence against 398,606. Opus 5.5 trails
 the full history by 9.3 points at 100,000 tokens (−15.1 to −3.5) and 7.9 at
 200,000 (−15.0 to −0.7). With Haiku 5.5, LORE 0.62.45 leads it by 18.6 points
-at 200,000 (7.7 to 29.4), where 0.62.44's lead is within noise.
+at 200,000 (7.7 to 29.4), where 0.62.44's lead is within noise. GPT-6-Luna
+leads its full history by 6.7 (−0.9 to 14.2), 3.1 (−4.6 to 10.8) and 12.6
+points (0.2 to 25.0, borderline and uncorrected) at 10,000, 100,000 and
+200,000 tokens. At 10,000 tokens Gemini 4 Neon trails its full history by 5.5
+points (−10.9 to 0.0) and Hydrogen by 1.7 (−9.4 to 6.1), both within noise.
 
-At 200,000 tokens LORE 0.62.45's precision is 91.5–95.7% for the five models,
-against 74.6% with the full history for Haiku 5.5 and 85.1–98.7% for the
-others; precision differences were not tested. Accuracy, recall and precision
+At 200,000 tokens LORE 0.62.45's precision is 89.6–95.7% for the six models
+with a full history there, against 74.6% with the full history for Haiku 5.5,
+80.6% for GPT-6-Luna and 85.1–98.7% for the other four, and 97.1–98.6% for the
+Gemini models; precision differences were not tested. Accuracy, recall and precision
 per size and condition are in the `quality` field of
 [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
@@ -380,6 +397,58 @@ Tried and not shipped:
   File reads stay out of search.
 - **Related beliefs** from the belief graph: see the limits below.
 
+### Mem0 on padded histories
+
+Added on 14 December 2026, after the tests were fixed, and descriptive. Mem0
+1.0.11 with the coding prompt of the [comparison above](#mem0-and-mem0g)
+stored each padded history once per size: gpt-4.1-mini extracted the facts
+and text-embedding-3-small embedded them. Every session message went in, the
+filler as user messages marked `[document]`, as documents are in that
+comparison. DeepSeek V4 Pro and V4.1 Flash answered from the 10 memories
+closest to the question, so both read the same memories. Mem0g and Mem0's
+shipped prompt were not run on these histories.
+
+| Model | Measure | 10,000 | 100,000 | 200,000 | 400,000 |
+|---|---|---:|---:|---:|---:|
+| DeepSeek V4 Pro | Accuracy | 65.6 | 61.5 | 58.3 | 54.2 |
+| DeepSeek V4 Pro | Recall | 56.0 | 50.7 | 46.7 | 42.7 |
+| DeepSeek V4 Pro | Precision | 85.7 | 80.9 | 77.8 | 71.1 |
+| DeepSeek V4.1 Flash | Accuracy | 63.5 | 63.5 | 58.3 | 53.1 |
+| DeepSeek V4.1 Flash | Recall | 54.7 | 53.3 | 46.7 | 41.3 |
+| DeepSeek V4.1 Flash | Precision | 83.7 | 83.3 | 76.1 | 67.4 |
+| Both | Mem0 evidence, tokens | 177 | 184 | 185 | 187 |
+
+Mem0 against the other conditions, accuracy points with 95% intervals, the 21
+histories weighted equally:
+
+| Model | Against | 10,000 | 100,000 | 200,000 | 400,000 |
+|---|---|---|---|---|---|
+| DeepSeek V4 Pro | LORE 0.62.44 | −21.9 (−31.4 to −12.4) | −21.0 (−31.1 to −10.8) | −25.0 (−37.5 to −12.5) | −28.6 (−41.7 to −15.4) |
+| DeepSeek V4 Pro | LORE 0.62.45 | −25.0 (−32.2 to −17.8) | −28.1 (−35.3 to −20.9) | −33.1 (−41.7 to −24.4) | −37.9 (−47.4 to −28.3) |
+| DeepSeek V4 Pro | Full history | −23.3 (−30.8 to −15.9) | −29.5 (−36.4 to −22.6) | −29.5 (−39.2 to −19.9) | −37.1 (−46.6 to −27.7) |
+| DeepSeek V4 Pro | Mem0 at 10,000 | — | −4.0 (−10.7 to 2.7) | −6.9 (−14.6 to 0.8) | −11.7 (−22.3 to −1.1) |
+| DeepSeek V4.1 Flash | LORE 0.62.44 | −22.9 (−32.9 to −12.8) | −19.0 (−28.8 to −9.3) | −25.0 (−37.5 to −12.5) | −29.5 (−42.1 to −17.0) |
+| DeepSeek V4.1 Flash | LORE 0.62.45 | −28.1 (−35.9 to −20.3) | −26.2 (−34.3 to −18.1) | −31.0 (−39.8 to −22.1) | −38.6 (−46.6 to −30.6) |
+| DeepSeek V4.1 Flash | Full history | −27.6 (−36.1 to −19.2) | −26.7 (−34.5 to −18.8) | −28.6 (−39.4 to −17.7) | −34.3 (−44.8 to −23.8) |
+| DeepSeek V4.1 Flash | Mem0 at 10,000 | — | −0.2 (−8.8 to 8.3) | −5.0 (−11.9 to 1.9) | −10.7 (−21.0 to −0.5) |
+
+- **Every gap to LORE and the full history is outside the noise.** LORE
+  0.62.44, whose search these questions did not shape, leads Mem0 by 19–30
+  points at every size.
+- **Mem0's own drop is small next to those gaps.** Only 400,000 tokens differs
+  from 10,000 outside the noise, uncorrected. By a plain text match, the
+  memories Mem0 returned contained the expected value for 45, 46, 44 and 37 of
+  the 75 questions that have one,
+  and its answers stated a wrong value 7–8 times at 10,000 tokens and 13–15
+  times at 400,000.
+- **Storing grows with the filler.** Mem0 made 712–754 model calls for the
+  336 sessions at every size, but its extraction read 1.0 million input tokens
+  at 10,000 and 9.1 million at 400,000. Storing the 21 histories cost $0.56,
+  $1.39, $2.28 and $4.01 at gpt-4.1-mini prices.
+
+Each size was stored once, and Mem0's extraction is not deterministic, so a
+difference between sizes mixes the size with the run.
+
 ### Limits of this run
 
 - The question comes before the history. With the full history the model
@@ -397,9 +466,12 @@ Tried and not shipped:
   reads about 1.06 times as many.
 - The tests above pool Sonnet 5.5, Haiku 5.5 and GPT-6-Luna, as fixed before
   the run; the models added later are descriptive. GPT-6.2-Sol answers up to
-  100,000 tokens and is still running. Gemini 4 Neon and Hydrogen answer at
-  10,000 tokens only, because Antigravity cuts messages above about 190 KB
-  without an error.
+  100,000 tokens and is still running. Gemini 4 Neon and Hydrogen were planned
+  at 10,000 and 30,000 tokens, outside the pooled tests, because Antigravity
+  cuts messages above about 190 KB without an error; the 30,000-token run is
+  not finished, and their answers above it have no full history. GPT-6-Luna
+  has the full history up to 200,000 tokens, because Codex refuses input above
+  1,048,576 characters.
 - With 96 questions, a single model's difference under about 12 points is
   within noise.
 - The data is synthetic; answers use low reasoning effort; LORE reviewed each
