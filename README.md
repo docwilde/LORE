@@ -114,9 +114,9 @@ generator; some have no answer, and "don't know" is then right.
   models. The full history scores 99.0% for Opus and 68.8% for Haiku 5.5; with
   the 21 histories weighted equally it is 7.9 points ahead for Opus (95%
   interval 0.7 to 15.0), 18.6 behind for Haiku (7.7 to 29.4) and 12.6 behind
-  for GPT-6-Luna (0.2 to 25.0). The other gaps are within noise. Haiku's
-  precision with the full history drops to 74.6%, against 94.0% with LORE.
-  These questions shaped 0.62.45.
+  for GPT-6-Luna (0.2 to 25.0, borderline). The other gaps are within noise.
+  Haiku's precision with the full history drops to 74.6%, against 94.0% with
+  LORE. These questions shaped 0.62.45.
 - **Small models gain as much as large ones.** Over all 300 questions, Haiku 5.5
   with LORE 0.62.45 scores 91.3%, as high as with the full history (91.0%) on
   8% of its tokens. With no memory every model says "don't know" and scores 27%.

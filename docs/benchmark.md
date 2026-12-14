@@ -217,9 +217,10 @@ A second run asked whether the full history loses accuracy as it grows to
 tests and sample were written down before any answer was produced. Two
 additions came after the tests and are descriptive: a 400,000-token size,
 [LORE 0.62.45](#lore-06245), whose change was designed from this run's
-misses, five more models (Opus 5.5, Gemini 4 Neon and Hydrogen, DeepSeek V4
-Pro and DeepSeek V4.1 Flash) and [Mem0](#mem0-on-padded-histories) for the
-DeepSeek models. The numbers are in
+misses, three more models (Opus 5.5, DeepSeek V4 Pro and DeepSeek V4.1
+Flash), the Gemini models' answers above 10,000 tokens without the full
+history, and [Mem0](#mem0-on-padded-histories) for the DeepSeek models. The
+numbers are in
 [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
 ### Questions and padding
@@ -359,13 +360,14 @@ the full history by 9.3 points at 100,000 tokens (−15.1 to −3.5) and 7.9 at
 200,000 (−15.0 to −0.7). With Haiku 5.5, LORE 0.62.45 leads it by 18.6 points
 at 200,000 (7.7 to 29.4), where 0.62.44's lead is within noise. GPT-6-Luna
 leads its full history by 6.7 (−0.9 to 14.2), 3.1 (−4.6 to 10.8) and 12.6
-points (0.2 to 25.0) at 10,000, 100,000 and 200,000 tokens. At 10,000 tokens
-Gemini 4 Neon trails its full history by 5.5 points (−10.9 to −0.0) and
-Hydrogen by 1.7 (−9.4 to 6.1).
+points (0.2 to 25.0, borderline and uncorrected) at 10,000, 100,000 and
+200,000 tokens. At 10,000 tokens Gemini 4 Neon trails its full history by 5.5
+points (−10.9 to 0.0) and Hydrogen by 1.7 (−9.4 to 6.1), both within noise.
 
-At 200,000 tokens LORE 0.62.45's precision is 89.6–98.6% for every model,
-against 74.6% with the full history for Haiku 5.5, 80.6% for GPT-6-Luna and
-85.1–98.7% for the others; precision differences were not tested. Accuracy, recall and precision
+At 200,000 tokens LORE 0.62.45's precision is 89.6–95.7% for the six models
+with a full history there, against 74.6% with the full history for Haiku 5.5,
+80.6% for GPT-6-Luna and 85.1–98.7% for the other four, and 97.1–98.6% for the
+Gemini models; precision differences were not tested. Accuracy, recall and precision
 per size and condition are in the `quality` field of
 [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
@@ -434,8 +436,9 @@ histories weighted equally:
   0.62.44, whose search these questions did not shape, leads Mem0 by 19–30
   points at every size.
 - **Mem0's own drop is small next to those gaps.** Only 400,000 tokens differs
-  from 10,000 outside the noise, uncorrected. The memories Mem0 returned held
-  the expected value for 45, 46, 44 and 37 of the 75 questions that have one,
+  from 10,000 outside the noise, uncorrected. By a plain text match, the
+  memories Mem0 returned contained the expected value for 45, 46, 44 and 37 of
+  the 75 questions that have one,
   and its answers stated a wrong value 7–8 times at 10,000 tokens and 13–15
   times at 400,000.
 - **Storing grows with the filler.** Mem0 made 712–754 model calls for the
@@ -463,10 +466,12 @@ difference between sizes mixes the size with the run.
   reads about 1.06 times as many.
 - The tests above pool Sonnet 5.5, Haiku 5.5 and GPT-6-Luna, as fixed before
   the run; the models added later are descriptive. GPT-6.2-Sol answers up to
-  100,000 tokens and is still running. Gemini 4 Neon and Hydrogen have the
-  full history at 10,000 tokens only, because Antigravity cuts messages above
-  about 190 KB without an error, and GPT-6-Luna up to 200,000, because Codex
-  refuses input above 1,048,576 characters.
+  100,000 tokens and is still running. Gemini 4 Neon and Hydrogen were planned
+  at 10,000 and 30,000 tokens, outside the pooled tests, because Antigravity
+  cuts messages above about 190 KB without an error; the 30,000-token run is
+  not finished, and their answers above it have no full history. GPT-6-Luna
+  has the full history up to 200,000 tokens, because Codex refuses input above
+  1,048,576 characters.
 - With 96 questions, a single model's difference under about 12 points is
   within noise.
 - The data is synthetic; answers use low reasoning effort; LORE reviewed each
