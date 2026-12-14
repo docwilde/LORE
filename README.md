@@ -93,7 +93,8 @@ generator; some have no answer, and "don't know" is then right.
   ones. LORE 0.62.45 adds 552 and 831 for the Claude models and 398 and 607 for
   the DeepSeek models: 64–65% and 94–95% fewer.
 - **Same evidence for every model.** Models that share a tokenizer show the same
-  counts. Counts are the CLI's reported input minus its input with no memory.
+  counts. Counts are the input the CLI or API reported minus the input with no
+  memory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/quality-dark.svg">
@@ -109,9 +110,10 @@ generator; some have no answer, and "don't know" is then right.
   against 90.0% and V4 Pro 87.3% against 90.7%.
 - **At 200,000 tokens**, on the 96 padded questions of the run
   [below](#long-histories), LORE 0.62.45 scores 87.5–91.7% on the five models
-  it was measured on. The full history scores 99.0% for Opus, 7.9 points
-  ahead (95% interval 0.7 to 15.0), and 68.8% for Haiku 5.5, 18.6 behind (7.7
-  to 29.4); the other gaps are within noise. Haiku's precision with the full
+  it was measured on. The full history scores 99.0% for Opus and 68.8% for
+  Haiku 5.5; with the 21 histories weighted equally it is 7.9 points ahead for
+  Opus (95% interval 0.7 to 15.0) and 18.6 behind for Haiku (7.7 to 29.4). The
+  other gaps are within noise. Haiku's precision with the full
   history drops to 74.6%, against 94.0% with LORE. These questions shaped
   0.62.45.
 - **Small models gain as much as large ones.** Over all 300 questions, Haiku 5.5
@@ -174,7 +176,7 @@ stored the same histories: gpt-4.1-mini extracted the facts, and Neo4j held
 Mem0g's graph. Opus, Sonnet and Haiku 5.5 answered from Mem0's 10 memories
 closest to the question, plus Mem0g's 5 top relations, with the same prompt;
 DeepSeek V4 Pro and V4.1 Flash answered the same evidence later.
-Each ran once as shipped and once with a coding extraction prompt, as LEDGER
+Mem0 and Mem0g each ran once as shipped and once with a coding extraction prompt, as LEDGER
 did for Mem0. The coding prompt was added after the shipped results were
 seen; the charts show it.
 [Setup and limits](docs/benchmark.md#mem0-and-mem0g)
