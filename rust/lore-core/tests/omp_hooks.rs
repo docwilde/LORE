@@ -235,7 +235,11 @@ fn omp_prompts_carry_opted_in_graph_context() {
 #[test]
 fn doctor_lists_the_omp_reviewer() {
     let (home, cfg) = fixture();
-    for (program, found) in [("/bin/true", true), ("/omp/is/not/installed", false)] {
+    // A stand-in for the CLI: doctor only looks for the file.
+    let installed = home.path().join("omp");
+    std::fs::write(&installed, "#!/bin/sh\n").unwrap();
+    let installed = installed.to_str().unwrap();
+    for (program, found) in [(installed, true), ("/omp/is/not/installed", false)] {
         let output = lore(
             home.path(),
             &cfg,
