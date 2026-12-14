@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.62.46 — 2026-12-14
 
 **oh-my-pi**
 
