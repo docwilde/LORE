@@ -336,7 +336,8 @@ limits](docs/benchmark.md#long-histories)
 | | Full history, tokens | 9,651 | 99,229 | 199,372 | 398,606 |
 
 — not measured. GPT-6-Luna at 400,000 tokens and the Gemini models above 10,000
-have no full history: their prompts are over the CLI's input limit.
+have no full history: the history is over Luna's context window and over
+Antigravity's message limit.
 
 </details>
 
@@ -346,10 +347,10 @@ and its answer; that favours LORE more as the history grows. Sizes are o200k
 tokens; Claude models read about 1.5 times as many, DeepSeek 1.06 times. The
 DeepSeek models answered through the DeepSeek API at low reasoning effort, the
 others through their CLIs. Opus 5.5 at 400,000 tokens and
-GPT-6.2-Sol follow when their usage windows reset. GPT-6-Luna's 400,000-token
-prompt, 1.34 million characters, is over Codex's 1,048,576-character input
-limit, and Antigravity cuts the Gemini models' prompts above about 190 KB, so
-those sizes have no full history.
+GPT-6.2-Sol follow when their usage windows reset. The 400,000-token history,
+about 416,000 of GPT-6-Luna's tokens, is over its 272,000-token context window,
+and Antigravity cuts the Gemini models' prompts above about 190 KB, so those
+sizes have no full history.
 
 ## Install
 

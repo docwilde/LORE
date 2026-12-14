@@ -267,10 +267,11 @@ far. Sonnet, Haiku and GPT-6-Luna gave 1,263 answers each; no model's answer
 was invalid or lost to an infrastructure failure. Each
 answer's reported input was checked against the prompt's size; none fell
 short, so no prompt was cut or compacted. The 400,000-token answers passed the
-same check. Two CLIs cannot take every full history. Codex refuses GPT-6-Luna's
-400,000-token prompt, 1.34 million characters, as over its 1,048,576-character
-limit. Antigravity cuts a message above about 190 KB and answers the rest, so
-the Gemini models' full history was sent at 10,000 tokens only. At those sizes
+same check. Two full histories were not sent. The 400,000-token history is
+about 416,000 of GPT-6-Luna's tokens, over its 272,000-token context window;
+Codex already refuses the 1.34-million-character prompt. Antigravity cuts a
+message above about 190 KB and answers the rest, so the Gemini models' full
+history was sent at 10,000 tokens only. At those sizes
 the models answered the other conditions; no answer was invalid.
 
 ### Tests
@@ -470,8 +471,8 @@ difference between sizes mixes the size with the run.
   at 10,000 and 30,000 tokens, outside the pooled tests, because Antigravity
   cuts messages above about 190 KB without an error; the 30,000-token run is
   not finished, and their answers above it have no full history. GPT-6-Luna
-  has the full history up to 200,000 tokens, because Codex refuses input above
-  1,048,576 characters.
+  has the full history up to 200,000 tokens; at 400,000 it is over Luna's
+  272,000-token context window.
 - With 96 questions, a single model's difference under about 12 points is
   within noise.
 - The data is synthetic; answers use low reasoning effort; LORE reviewed each
