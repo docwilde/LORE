@@ -65,7 +65,7 @@ pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Op
     Ok(None)
 }
 
-fn inside_root(cfg: &Config, path: &Path) -> bool {
+pub(crate) fn inside_root(cfg: &Config, path: &Path) -> bool {
     path.starts_with(&cfg.root)
         || std::fs::canonicalize(path)
             .ok()
@@ -317,6 +317,10 @@ pub(crate) fn review_in_background(cfg: &Config, req: &Value) -> Result<()> {
                 && !path.iter().any(|part| part == "..")
         }
         Some("antigravity") => antigravity_transcripts(sid)?.iter().any(|own| own == path),
+        Some("omp") => {
+            crate::review::Source::of(cfg, path) == crate::review::Source::Omp
+                && !path.iter().any(|part| part == "..")
+        }
         _ => {
             path == project_transcript
                 || crate::review::claude_hook_transcript(cfg, cwd, sid, path)

@@ -64,8 +64,8 @@ HOOK_ENV = {"AI_AGENT": "claude-code_2.1.228_harness", "CLAUDECODE": "1",
 
 @contextlib.contextmanager
 def as_writer(env: dict, drop=("AI_AGENT", "CLAUDECODE", "CLAUDE_PROJECT_DIR",
-                               "CODEX_THREAD_ID", "CODEX_SESSION_ID", "LORE_ENGINE",
-                               "LORE_WRITE_GATE")):
+                               "CODEX_THREAD_ID", "CODEX_SESSION_ID", "PI_SESSION_ID",
+                               "LORE_ENGINE", "LORE_WRITE_GATE")):
     with mock.patch.dict(os.environ, {}, clear=False):
         for k in drop:
             os.environ.pop(k, None)
@@ -130,6 +130,17 @@ class TestWriterDetection(unittest.TestCase):
             with self.subTest(marker=marker), as_writer({marker: "fixture-codex-session"}):
                 self.assertEqual(lore.writer_class(), lore.WRITER_INTERACTIVE)
                 self.assertEqual(lore.current_engine(), "codex")
+
+    def test_omp_session_marker_is_interactive(self):
+        # oh-my-pi's bash tool names its session in PI_SESSION_ID.
+        with as_writer({"PI_SESSION_ID": "01a27236-9248-7470-8f49-8a1a04f62f81"}):
+            self.assertEqual(lore.writer_class(), lore.WRITER_INTERACTIVE)
+            self.assertEqual(lore.current_engine(), "omp")
+        with as_writer(HOOK_ENV | {"PI_SESSION_ID": "fixture-omp-session"}):
+            self.assertEqual(lore.writer_class(), lore.WRITER_HOOK)
+        with as_writer({"PI_SESSION_ID": ""}), mock.patch("lore_core.gate.sys.stdin") as stdin:
+            stdin.isatty.return_value = False
+            self.assertEqual(lore.writer_class(), lore.WRITER_DETACHED)
 
     def test_codex_markers_do_not_override_hook_classification(self):
         for hook in (HOOK_ENV, {"AI_AGENT": "codex_fixture_harness"},

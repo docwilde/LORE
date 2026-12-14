@@ -154,3 +154,39 @@ fn records_structured_completions_once_and_discards_payloads() {
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("untrusted_write"));
 }
+
+#[test]
+fn omp_tool_results_record_their_outcome_under_the_indexed_call_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    // The payload LORE's omp extension sends for one `tool_result` event.
+    let omp = |id: &str, failed: Value| {
+        json!({"hook_event_name":"PostToolUse","cwd":root,
+            "session_id":"01a27236-9248-7470-8f49-8a1a04f62f81",
+            "tool_use_id":id,"tool_name":"bash","is_error":failed})
+    };
+    let first = omp("call_live_1", json!(true));
+    assert!(hook(root, Some("0"), "omp", "PostToolUse", &first).status.success());
+    assert!(!root.join("lore/state.db").exists());
+    for payload in [first, omp("toolu_owned|fc_1", json!(false))] {
+        let result = hook(root, None, "omp", "PostToolUse", &payload);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+    assert!(!hook(root, None, "omp", "PostToolUse", &omp("call-3", json!("no"))).status.success());
+    let listing = cli(root, None).args(["tool-evidence", "list"]).output().unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&listing.stdout).unwrap();
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["engine"].as_str().unwrap(),
+                row["call_id"].as_str().unwrap(),
+                row["outcome"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.contains(&("omp", "call_live_1", "failure")), "{rows:?}");
+    let hashed = rows.iter().find(|row| row.2 == "success").unwrap();
+    assert!(hashed.0 == "omp" && hashed.1.starts_with("omp-") && !hashed.1.contains('|'));
+}

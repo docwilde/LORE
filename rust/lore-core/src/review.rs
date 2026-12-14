@@ -219,6 +219,7 @@ pub(crate) enum Source {
     Project,
     Codex,
     Antigravity,
+    Omp,
 }
 impl Source {
     pub(crate) fn of(cfg: &Config, path: &Path) -> Self {
@@ -235,6 +236,8 @@ impl Source {
             Self::Codex
         } else if crate::tool_actions::antigravity_transcript(path) {
             Self::Antigravity
+        } else if crate::omp::transcript(cfg, path) {
+            Self::Omp
         } else {
             Self::Project
         }
@@ -244,7 +247,16 @@ impl Source {
             Self::Project => parse_review_fd(file, size, false),
             Self::Codex => parse_review_fd(file, size, true),
             Self::Antigravity => parse_antigravity_fd(file, size),
+            Self::Omp => parse_omp_fd(file, size),
         }
+    }
+    /// What the transcript says about its session. An Antigravity transcript
+    /// names none of it.
+    pub(crate) fn meta(self, file: &File) -> Result<index::Metadata> {
+        Ok(match self {
+            Self::Omp => crate::omp::parse_fd(file, false)?.0,
+            _ => index::parse_transcript_fd(file, self == Self::Codex)?.0,
+        })
     }
 }
 
@@ -313,6 +325,64 @@ fn parse_antigravity_fd(file: &File, size: u64) -> Result<Vec<Message>> {
         }
         Ok(())
     })?;
+    Ok(rows)
+}
+
+/// An oh-my-pi session as the reviewer reads it: user and assistant text, each
+/// tool call, and the output of each call that failed. Entries a rewind, edit
+/// or retry copied from its parent were reviewed with the parent.
+fn parse_omp_fd(file: &File, size: u64) -> Result<Vec<Message>> {
+    let mut head = crate::omp::Header::default();
+    let mut rows = Vec::new();
+    let mut found = crate::tool_actions::Extracted::default();
+    let mut failed = BTreeSet::new();
+    let mut known = 0;
+    index::lines(file, size, |number, raw, _| {
+        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            return Ok(());
+        };
+        if head.read(&value) || head.internal {
+            return Ok(());
+        }
+        let ts = crate::scrub::scrub(value["timestamp"].as_str().unwrap_or(""))?;
+        if let Some((role, text)) = crate::omp::message(&value) {
+            rows.push(Message {
+                ts: ts.clone(),
+                role: role.into(),
+                content: crop(&crate::scrub::scrub(&text)?, 4000),
+            });
+        }
+        crate::tool_actions::extract_omp(&mut found, &value, raw, number, 0);
+        // One assistant message can hold several calls.
+        let count = found.call_count();
+        if count > known {
+            let mut new: Vec<_> = found.calls().rev().take(count - known).collect();
+            new.reverse();
+            for (id, tool, action) in new {
+                rows.push(call_row(&ts, tool, action, id)?);
+            }
+            known = count;
+        }
+        if let Some((id, Some(true))) = found.last_result() {
+            if failed.insert(id.to_owned()) {
+                let text = crate::tool_actions::output_text(&value, id).unwrap_or_default();
+                rows.extend(error_row(&ts, &text)?);
+            }
+        }
+        if head.ends_inheritance(&value) {
+            rows.clear();
+            found = crate::tool_actions::Extracted::default();
+            failed.clear();
+            known = 0;
+        }
+        if rows.len() > 20000 {
+            return Err(Error::TooLarge);
+        }
+        Ok(())
+    })?;
+    if head.internal {
+        rows.clear();
+    }
     Ok(rows)
 }
 
@@ -894,15 +964,16 @@ pub fn build_review_job(
     );
     let format = Source::of(cfg, path);
     let codex = format == Source::Codex;
+    let omp = format == Source::Omp;
     let antigravity = format == Source::Antigravity
         && authority.engine() == "antigravity"
         && indexed_antigravity(cfg, sid, &slug, path)?;
     let is_doxa = path == cfg.projects.join(&slug).join(format!("{sid}.jsonl"));
     let is_claude = authority.engine() == "claude" && claude_hook_transcript(cfg, cwd, sid, path);
-    if !is_doxa && !codex && !is_claude && !antigravity {
+    if !is_doxa && !codex && !is_claude && !antigravity && !omp {
         return Err(Error::UnsafePath);
     }
-    if (codex || antigravity)
+    if (codex || antigravity || omp)
         && !path
             .components()
             .all(|component| !matches!(component, std::path::Component::ParentDir))
@@ -960,11 +1031,21 @@ pub fn build_review_job(
         _ => return Err(Error::InvalidRequest),
     }
     let messages = format.parse(&file, source.size)?;
-    let (meta, _) = index::parse_transcript_fd(&file, codex)?;
+    let meta = format.meta(&file)?;
     if meta.internal {
         return Ok(None);
     }
     if is_claude && !is_doxa && meta.cwd.as_deref().map(Path::new) != Some(cwd) {
+        return Err(Error::Untrusted);
+    }
+    // An oh-my-pi session names itself and its folder in its header.
+    if omp
+        && (meta.session_id.as_deref() != Some(sid)
+            || !meta
+                .cwd
+                .as_deref()
+                .is_some_and(|actual| config::project_slug(Path::new(actual)) == slug))
+    {
         return Err(Error::Untrusted);
     }
     if codex
@@ -1114,7 +1195,7 @@ pub fn build_review_job(
     if session_id.len() > 128 {
         return Err(Error::InvalidRequest);
     }
-    let diagnostic_trace = if record_usage && !antigravity && cfg.var("LORE_DIAGNOSTIC_TRACES").is_ok_and(|v| v == "1") {
+    let diagnostic_trace = if record_usage && !antigravity && !omp && cfg.var("LORE_DIAGNOSTIC_TRACES").is_ok_and(|v| v == "1") {
         let trace = crate::diagnostics::capture(cfg, &json!({"transcript":path,"session_id":sid,"engine":if codex {"codex"} else {"claude"}}))?;
         if trace["source_sha256"] != source.hash { return Err(Error::Changed); }
         Some(trace["sha256"].as_str().ok_or(Error::InvalidRequest)?.to_owned())

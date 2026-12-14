@@ -20,7 +20,8 @@ when the relevant repo differs from the shell's cwd.
   saving that fact.
 - Use `search "terms" --all` and `session <id>` to recall indexed sessions.
   Search results are evidence, not curated memory. A session can come from
-  Claude Code, DOXA, or standalone Codex; use the origin label as context.
+  Claude Code, DOXA, standalone Codex or oh-my-pi; use the origin label as
+  context.
 - When the user asks LORE a question that needs an answer from several beliefs,
   run `ask "question"` and give the evidence to one subagent on `gpt-6.2-astra`
   with `low` reasoning effort. Without subagents or that model, answer it

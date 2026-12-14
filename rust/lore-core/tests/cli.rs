@@ -636,6 +636,27 @@ fn codex_session_writes_apply_with_interactive_provenance() {
 }
 
 #[test]
+fn omp_session_writes_apply_with_interactive_provenance() {
+    // oh-my-pi's bash tool names its session in PI_SESSION_ID, as Codex does.
+    let fixture = Fixture::new();
+    let env = [("PI_SESSION_ID", "01a27236-9248-7470-8f49-8a1a04f62f81")];
+    let (success, out, err) = fixture.invoke_env(
+        &["memory", "add", "--scope", "user", "oh-my-pi session fact"],
+        &env,
+    );
+    assert!(success && err.is_empty(), "{out} {err}");
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("USER.md")).unwrap(),
+        "- oh-my-pi session fact\n"
+    );
+    let cfg = config::Config::for_root(fixture.root.clone());
+    let provenance = gate::provenance(&cfg, "memory", "user", "oh-my-pi session fact");
+    assert_eq!(provenance["writer"], "interactive");
+    assert_eq!(provenance["source_engine"], "omp");
+    assert!(lore_core::pending::ids(&cfg).unwrap().is_empty());
+}
+
+#[test]
 fn memory_and_filemap_mutations_refuse_a_missing_or_misplaced_match() {
     // The reported case was `memory replace --scope project "<old>" "<new>"`:
     // both positionals became the text, the match stayed empty and the write

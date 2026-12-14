@@ -85,9 +85,11 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
         return Ok(Some(req));
     }
     let file = files::open_regular(path, 256 * 1024 * 1024)?;
-    let (meta, _) = crate::index::parse_transcript_fd(&file, codex)?;
+    let meta = format.meta(&file)?;
+    // A session file of Codex or oh-my-pi names its session inside.
+    let native = codex || format == Source::Omp;
     if meta.internal {
-        if !codex && req["dry_run"] != true {
+        if !native && req["dry_run"] != true {
             if let Some(id) = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -100,7 +102,7 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
         return Ok(None);
     }
     if req.get("session_id").is_none() {
-        req["session_id"] = json!(if codex {
+        req["session_id"] = json!(if native {
             meta.session_id.ok_or(Error::InvalidRequest)?
         } else {
             path.file_stem()
@@ -181,6 +183,15 @@ pub(crate) fn prefix_hash(file: &std::fs::File, size: u64) -> Result<String> {
         Err(Error::Unsupported)
     }
 }
+/// What a review watermark compares: the reviewed prefix of the transcript.
+/// oh-my-pi rewrites its title slot in place, so its hash leaves the slot out.
+fn watermark_hash(format: Source, file: &std::fs::File, size: u64) -> Result<String> {
+    if format == Source::Omp {
+        crate::omp::body_hash(file, size)
+    } else {
+        prefix_hash(file, size)
+    }
+}
 pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
     if cfg.disabled("LORE_DISABLE_REVIEW") || cfg.var("LORE_SKIP").is_ok_and(|s| !s.is_empty()) {
         return Ok(json!({"skipped":true}));
@@ -235,7 +246,7 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         let lo = if previous_size <= proof["size"].as_u64().unwrap_or(0)
             && previous_count <= count
             && previous["sha256"].as_str().is_some_and(|hash| {
-                prefix_hash(&file, previous_size).is_ok_and(|actual| hash == actual)
+                watermark_hash(format, &file, previous_size).is_ok_and(|actual| hash == actual)
             }) {
             previous_count
         } else {
@@ -263,6 +274,12 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
     {
         let mut watermark = proof;
         watermark["count"] = json!(count);
+        if format == Source::Omp {
+            let size = watermark["size"].as_u64().ok_or(Error::MayHaveApplied)?;
+            watermark["sha256"] = json!(
+                watermark_hash(format, &file, size).map_err(|_| Error::MayHaveApplied)?
+            );
+        }
         files::atomic_write(
             &stamp,
             &serde_json::to_vec(&watermark).map_err(|_| Error::MayHaveApplied)?,
@@ -379,7 +396,8 @@ pub fn live_index(cfg: &Config, path: &str) -> Result<Value> {
     Ok(json!({"messages":messages,"lines_consumed":lines}))
 }
 /// Every reviewable transcript, by project: Claude Code and DOXA transcripts,
-/// Codex rollouts, and the Antigravity conversations its hook has indexed.
+/// Codex rollouts, oh-my-pi sessions, and the Antigravity conversations its
+/// hook has indexed.
 fn transcripts(cfg: &Config) -> Result<BTreeMap<String, Vec<PathBuf>>> {
     let mut available: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for name in names(&cfg.projects)? {
@@ -399,7 +417,10 @@ fn transcripts(cfg: &Config) -> Result<BTreeMap<String, Vec<PathBuf>>> {
             available.insert(slug, sessions);
         }
     }
-    for (cwd, path) in crate::index::codex_rollouts(cfg)? {
+    for (cwd, path) in crate::index::codex_rollouts(cfg)?
+        .into_iter()
+        .chain(crate::omp::sessions(cfg)?)
+    {
         available
             .entry(config::project_slug(&cwd))
             .or_default()
@@ -534,9 +555,9 @@ fn backfill_project(
     for path in paths {
         let format = Source::of(cfg, path);
         let file = files::open_regular(path, 256 * 1024 * 1024)?;
-        let (meta, _) = crate::index::parse_transcript_fd(&file, format == Source::Codex)?;
+        let meta = format.meta(&file)?;
         let (sid, cwd, engine) = match format {
-            Source::Codex => (meta.session_id, meta.cwd, meta.engine),
+            Source::Codex | Source::Omp => (meta.session_id, meta.cwd, meta.engine),
             Source::Antigravity => {
                 let sid = path.iter().rev().nth(3).and_then(|s| s.to_str());
                 let cwd = sid.map(|sid| indexed_cwd(cfg, sid)).transpose()?.flatten();

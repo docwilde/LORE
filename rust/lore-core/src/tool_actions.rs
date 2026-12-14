@@ -311,6 +311,29 @@ fn describe(tool: &str, input: &Value) -> String {
     match tool {
         "Bash" => field(input, "command").into(),
         "Read" | "Write" | "Edit" | "MultiEdit" => field(input, "file_path").into(),
+        // oh-my-pi's tools. `read` also takes a URL.
+        "read" | "write" => field(input, "path").into(),
+        "edit" => {
+            let path = field(input, "path");
+            if path.is_empty() {
+                edited_files(field(input, "input"))
+            } else {
+                path.into()
+            }
+        }
+        "eval" => joined(
+            [field(input, "language").into(), field(input, "title").into()],
+            ": ",
+        ),
+        "grep" | "glob" | "find" => joined(
+            [field(input, "pattern").into(), field(input, "path").into()],
+            " ",
+        ),
+        "task" => joined(
+            [field(input, "agent").into(), field(input, "name").into()],
+            ": ",
+        ),
+        "web_search" => field(input, "query").into(),
         "NotebookEdit" => field(input, "notebook_path").into(),
         "Glob" | "Grep" => joined(
             [
@@ -411,6 +434,27 @@ fn describe(tool: &str, input: &Value) -> String {
             }
         }
     }
+}
+
+/// The files an omp `edit` patch names, never its lines: the headers of an
+/// `apply_patch` body, hashline's `[path#tag]` and sloppy mode's `@@:open`.
+fn edited_files(patch: &str) -> String {
+    joined(
+        patch.lines().filter_map(|line| {
+            let line = line.trim_end();
+            if let Some(rest) = line.strip_prefix("*** ") {
+                (!rest.starts_with("Begin") && !rest.starts_with("End")).then(|| line.to_owned())
+            } else if let Some(path) = line.strip_prefix("@@:open ") {
+                Some(path.trim().to_owned())
+            } else {
+                line.strip_prefix('[')
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .and_then(|inner| inner.rsplit_once('#'))
+                    .map(|(path, _)| path.to_owned())
+            }
+        }),
+        "; ",
+    )
 }
 
 /// Argument names that say what an unknown tool acted on, in order.
@@ -919,6 +963,56 @@ pub(crate) fn extract_antigravity(
     }
 }
 
+/// A call id as LORE stores it, in the index and in the hook alike. omp keeps
+/// each provider's own id, and some providers join two ids with `|`. An id
+/// outside the usual characters, or one the scrubber would redact, is stored
+/// by a hash short enough to pass the scrubber itself.
+pub(crate) fn omp_call_id(id: &str) -> Option<String> {
+    if id.is_empty() || id.len() > 4096 {
+        return None;
+    }
+    token(&json!(id), 192)
+        .filter(|id| crate::scrub::scrub(id).is_ok_and(|kept| kept == *id))
+        .or_else(|| Some(format!("omp-{}", &crate::digest(id.as_bytes())[..32])))
+}
+
+/// oh-my-pi keeps a call in its assistant message's `toolCall` block and its
+/// result in a `toolResult` message of its own, which says whether it failed.
+pub(crate) fn extract_omp(out: &mut Extracted, v: &Value, raw: &str, line: usize, offset: u64) {
+    if v["type"] != "message" {
+        return;
+    }
+    let message = &v["message"];
+    let ts = v["timestamp"].as_str().unwrap_or("");
+    match message["role"].as_str() {
+        Some("assistant") => {
+            for block in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "toolCall")
+            {
+                out.push_call(
+                    block["id"].as_str().and_then(omp_call_id),
+                    token(&block["name"], 128),
+                    &block["arguments"],
+                    ts,
+                    line,
+                )
+            }
+        }
+        Some("toolResult") => out.push_result(
+            message["toolCallId"].as_str().and_then(omp_call_id),
+            v,
+            raw,
+            line,
+            offset,
+            message["isError"].as_bool(),
+        ),
+        _ => {}
+    }
+}
+
 /// `~/.gemini/<app>/brain/<uuid>/.system_generated/logs/transcript.jsonl`,
 /// the only Antigravity file the `Stop` hook indexes.
 pub(crate) fn antigravity_transcript(path: &Path) -> bool {
@@ -1121,6 +1215,11 @@ pub(crate) fn output_text(v: &Value, call_id: &str) -> Option<String> {
         };
         return (data["id"] == call_id).then(|| field(data, text).to_owned());
     }
+    if v["type"] == "message" && v["message"]["role"] == "toolResult" {
+        let message = &v["message"];
+        let id = message["toolCallId"].as_str().and_then(omp_call_id);
+        return (id.as_deref() == Some(call_id)).then(|| block_text(&message["content"]));
+    }
     if let Some(step) = v["step_index"].as_i64() {
         if v["type"] != "GENERIC" || call_id != format!("step-{step}") {
             return None;
@@ -1165,6 +1264,7 @@ fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
     if !path.is_absolute()
         || !(path.starts_with(&cfg.projects)
             || path.starts_with(&cfg.codex_sessions)
+            || crate::omp::transcript(cfg, path)
             || antigravity_transcript(path))
     {
         return Err(Error::UnsafePath);
@@ -1268,6 +1368,7 @@ fn unsearched(tool: &str, command: &str) -> bool {
 
 const READ_TOOLS: &[&str] = &[
     "Read",
+    "read",
     "NotebookRead",
     "WebFetch",
     "view_file",
@@ -2415,6 +2516,42 @@ mod tests {
         let got = call(&cfg, &json!({"session_id":"s4","call":"toolu_ok"})).unwrap();
         assert_eq!(got["excerpt"]["status"], "copied");
         assert_eq!(got["excerpt"]["origin"], "reviewed");
+    }
+
+    /// Argument names from the tool schemas of oh-my-pi 19.6.0.
+    #[test]
+    fn omp_calls_are_described_by_what_they_act_on() {
+        let cases = [
+            ("bash", json!({"command":"make test"}), "make test"),
+            ("read", json!({"path":"src/lib.rs:10-20"}), "src/lib.rs:10-20"),
+            ("write", json!({"path":"notes.md","content":"x"}), "notes.md"),
+            ("edit", json!({"path":"src/a.rs","edits":[]}), "src/a.rs"),
+            (
+                "edit",
+                json!({"input":"*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** End Patch"}),
+                "*** Update File: src/a.rs",
+            ),
+            ("edit", json!({"input":"[src/b.rs#a1b2]\n=1\n+x"}), "src/b.rs"),
+            ("eval", json!({"language":"py","title":"count rows","code":"1"}), "py: count rows"),
+            ("grep", json!({"pattern":"TODO","path":"src"}), "TODO src"),
+            ("task", json!({"agent":"explore","name":"find callers"}), "explore: find callers"),
+            ("web_search", json!({"query":"omp release"}), "omp release"),
+        ];
+        for (tool, input, want) in cases {
+            assert_eq!(describe(tool, &input), want, "{tool} {input}");
+        }
+    }
+
+    #[test]
+    fn an_omp_call_id_the_scrubber_would_change_is_stored_by_its_hash() {
+        assert_eq!(omp_call_id("call_live_1").as_deref(), Some("call_live_1"));
+        for id in ["call_1|fc_2", &"a".repeat(48)] {
+            let stored = omp_call_id(id).unwrap();
+            assert!(stored.starts_with("omp-") && stored.len() == 36, "{stored}");
+            assert_eq!(crate::scrub::scrub(&stored).unwrap(), stored);
+            assert_eq!(omp_call_id(id), Some(stored));
+        }
+        assert_eq!(omp_call_id(""), None);
     }
 
     #[test]

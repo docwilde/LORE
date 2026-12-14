@@ -119,6 +119,14 @@ jobs:
 
           [ "$failed" -eq 0 ]
 
+  omp-types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Type-check the oh-my-pi extension against its pinned omp release
+        run: sh scripts/typecheck-omp.sh
+
   native:
     runs-on: ubuntu-latest
     timeout-minutes: 10

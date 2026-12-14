@@ -98,6 +98,8 @@ The match is only ever the flag; positional words are the new text (memory) or p
 
 `lore index` and `lore search` read Claude transcripts from `~/.claude/projects` and native Codex transcripts from `${CODEX_HOME:-~/.codex}/sessions`. Both use the same project-scoped FTS5 index. Search hits and `lore session` display the source engine; it is provenance, not a separate memory scope. Codex sessions use ids prefixed with `codex:` in LORE. LORE records what each native Codex transcript held (a session, nothing, or too much to index) with its size, time and inode, and reads it again only when one of them changes or with `--force`. DOXA's Codex transcripts are already indexed in Claude-shaped form, so their matching native Codex rollouts are skipped when DOXA's thread sidecar is present. Override the native directory with `LORE_CODEX_SESSIONS_DIR`.
 
+oh-my-pi sessions come from `~/.omp/agent/sessions`, or from the folder oh-my-pi itself uses under `OMP_PROFILE`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR` or `$XDG_DATA_HOME/omp`; `LORE_OMP_SESSIONS_DIR` overrides it. They keep their own ids. LORE indexes the user's prompts and the agent's answers, and leaves out its own snapshot and the messages oh-my-pi adds itself. Task subagent sessions are left out. A rewind, edit or retry starts a session with entries copied from its parent, and LORE indexes only what follows them; a `/fork` copy carries no such boundary, so its copied history is indexed again with the new session.
+
 The same pass indexes each tool call: its tool name and scrubbed arguments (the command, path, pattern, URL, plan or to-do items, never a file body) go into a separate, local action index, with its scrubbed output when that has at most 2,000 characters. Every result also stays in the transcript behind the byte range and SHA-256 of the line that holds it. `lore search` and `lore ask` list matching calls after the matching messages, up to half as many, each with its `call_id`. `lore ask` takes up to 24 messages and 12 calls, and a snippet repeated across sessions only once, so repeated chatter cannot fill the list. Three kinds of output are not indexed: reads of files and web pages (`Read`, `WebFetch`, `cat`, `head`, `sed -n` and similar), because a stale copy would compete with the source; commands that can print secrets; and LORE's own queries. `lore session <id> --actions` lists a session's calls in order with their outcome; `lore session <id> --call <call_id>` reads one result back, scrubbed and cropped to 16,000 characters, and reports `changed` or `missing` instead when the transcript no longer holds the indexed bytes; `lore search --actions <terms>` searches the calls only, current project first. Antigravity's `Stop` hook indexes the calls in its transcript the same way, named `step-N` after the step that holds each result. Action rows are never written to `msg` and never sync. [Tool evidence](tool-evidence.md) explains when an excerpt of a result is copied into the store.
 
 - A project-scoped fact defaults to the repo it was learned in. When a session is clearly about a different repo (reviewing another repo's PR, discussing a plugin from its consumer), the reviewer can name that project explicitly; a resolvable name retargets the write and shows as a cross-project note in `/lore:pending`. An unresolvable name stays filed under the session's own project rather than guessing, flagged the same way.
@@ -267,9 +269,10 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_FILEMAP_CAP` | 4400 | file-map cap, in chars (~55 rows) |
 | `LORE_MACHINE_CAP` | 4400 | machine-memory cap, in chars, per host |
 | `LORE_MACHINE_HOST` | `hostname` | this host's machine-memory key; override when the hostname is not the name you use |
-| `LORE_REVIEWER` | `auto` | who runs reviews: `auto` (the harness that wrote the session), `claude`, `codex` or `antigravity` |
+| `LORE_REVIEWER` | `auto` | who runs reviews: `auto` (the harness that wrote the session), `claude`, `codex`, `antigravity` or `omp` |
 | `LORE_CODEX_MODEL` | `gpt-6-luna` / `gpt-6.2-astra` | model for reviews that run through `codex`: extraction / reconciliation |
 | `LORE_ANTIGRAVITY_MODEL` | `gemini-4-hydrogen-low` / `-medium` | model for reviews that run through `agy`: extraction / reconciliation |
+| `LORE_OMP_MODEL` | oh-my-pi's default model | model for reviews that run through `omp`, both roles |
 | `LORE_REVIEW_MODEL` | unset | umbrella override for both headless roles, for `claude` only |
 | `LORE_DERIVER_MODEL` | `haiku` | extraction — the easy role, for `claude` only |
 | `LORE_DIAGNOSTIC_TRACES` | unset | `1`: capture local action/observation traces for admitted native reviews; [evaluation workflow](skill-evaluation.md) |
@@ -283,8 +286,10 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_CLAUDE_BIN` | `which claude` | `claude` binary for the worker |
 | `LORE_CODEX_BIN` | `which codex` | `codex` binary for the worker |
 | `LORE_ANTIGRAVITY_BIN` | `which agy` | `agy` binary for the worker |
+| `LORE_OMP_BIN` | `which omp` | `omp` binary for the worker |
 | `LORE_SKILLS_DIR` | `~/.claude/skills`, or `$LORE_ROOT/skills` under a non-default `LORE_ROOT` | where approved skills install — Claude Code always reads `~/.claude/skills`, so the default `LORE_ROOT` keeps installing there; a scratch/test root installs under itself instead, never into the real one, unless this is set explicitly |
 | `LORE_CODEX_SESSIONS_DIR` | `${CODEX_HOME:-~/.codex}/sessions` | native Codex rollout directory for session search indexing |
+| `LORE_OMP_SESSIONS_DIR` | `~/.omp/agent/sessions`, or the folder of an oh-my-pi profile | oh-my-pi session directory for session search indexing and reviews |
 | `LORE_DIAGNOSTIC_RETENTION` | unset | opt-in automatic cleanup of unreferenced diagnostic traces after capture; see [retention](retention.md) |
 | `LORE_DIAGNOSTIC_RETENTION_MAX_AGE_SECONDS` | `2592000` | maximum diagnostic age; a mandatory 24-hour protection floor and evidence references take precedence |
 | `LORE_DIAGNOSTIC_RETENTION_MAX_COUNT` | `1000` | soft trace-count target; recent and protected traces remain |
@@ -405,20 +410,22 @@ What Transport B does not do: a cloud sandbox is not a tailnet node and cannot p
 |---|---|---|
 | `SessionStart` (startup, resume, clear, compact) | `lore inject` — the curated snapshot into context | `LORE_DISABLE_INJECT` |
 | `UserPromptSubmit` | `lore refresh` — re-inject on content change, plus the mid-session deriver on `LORE_REVIEW_SECS`; `lore index --live` when `LORE_STREAM_INDEX=1` | `LORE_DISABLE_INJECT` / `LORE_DISABLE_INDEX` |
-| `PreCompact` (Claude Code, Codex) | `lore review` — the same detached worker; compaction does not wait for it, because the transcript keeps the messages it summarizes | `LORE_DISABLE_PRECOMPACT` (or `LORE_DISABLE_REVIEW`) |
-| `SessionEnd` (Claude Code, Codex) | `lore review` — the detached worker: index the session, digest, deriver, staged proposals, dreamer | `LORE_DISABLE_REVIEW` |
+| `PreCompact` (Claude Code, Codex, oh-my-pi) | `lore review` — the same detached worker; compaction does not wait for it, because the transcript keeps the messages it summarizes | `LORE_DISABLE_PRECOMPACT` (or `LORE_DISABLE_REVIEW`) |
+| `SessionEnd` (Claude Code, Codex, oh-my-pi) | `lore review` — the detached worker: index the session, digest, deriver, staged proposals, dreamer | `LORE_DISABLE_REVIEW` |
 
 Antigravity has no `SessionEnd`. Its `SessionStart` hook reviews the workspace's finished conversations instead. [When sessions are reviewed](tool-evidence.md#when-sessions-are-reviewed)
 
+oh-my-pi runs these events through the LORE extension rather than hook commands. Its `session_before_compact` event runs `PreCompact`, and `session_shutdown`, `session_switch` and `session_branch` run `SessionEnd` for the session that ended or was left. [oh-my-pi setup](../README.md#oh-my-pi)
+
 ## Who reviews
 
-A session is reviewed by the harness that wrote it, so one subscription is enough and the digest goes to the provider that already has the session.
+A session is reviewed by the harness that wrote it, so one subscription is enough and the digest goes to the provider that already has the session. oh-my-pi is the exception: its review goes to oh-my-pi's default model, which can belong to another provider, unless `LORE_OMP_MODEL` names the session's.
 
 | Work | Reviewer |
 |---|---|
-| A Claude Code, Codex or Antigravity session | `claude`, `codex` or `agy` |
-| `dream`, `graph derive` inside Claude Code or Codex | that harness |
-| The same commands in a plain terminal, and DeepSeek or GLM sessions | the first one installed: `claude`, `codex`, `agy` |
+| A Claude Code, Codex, Antigravity or oh-my-pi session | `claude`, `codex`, `agy` or `omp` |
+| `dream`, `graph derive` inside Claude Code, Codex or oh-my-pi | that harness |
+| The same commands in a plain terminal, and DeepSeek or GLM sessions | the first one installed: `claude`, `codex`, `agy`, `omp` |
 | A review DOXA starts | `claude`, unless `LORE_REVIEWER` is set |
 
 `LORE_REVIEWER` names one CLI for everything. LORE never switches to another provider on its own: when the CLI is missing or refuses, the review fails, and `lore backfill` can repeat it. If the configured model is refused, LORE asks once more with the CLI's default model.
@@ -428,6 +435,7 @@ A digest quotes transcripts, so every reviewer runs without tools:
 - **`claude`** runs with an empty tool list, no MCP servers and no advisor, in a private folder of LORE's own, and saves no session.
 - **`codex`** runs `codex exec` with its tools, web search, hooks, plugins and subagents turned off, in a read-only sandbox. It ignores `config.toml`, so a custom model provider set there is not used. It saves no session. LORE reads its `--json` event stream and discards the answer if any item in it is not text, so a tool a later Codex adds under a new name cannot feed a review either.
 - **`agy`** runs as an agent with an empty tool list, behind a hook that refuses every tool call. `agy` saves each run, so LORE deletes that conversation afterwards.
+- **`omp`** runs `omp -p --mode json` with tools, extensions, skills, rules, context files, LSP, titles and the advisor turned off, with a short system prompt of LORE's own, in a private folder of LORE's own. It saves no session. `--offline` keeps any side call on the review's provider and turns off provider fallback chains; the review itself still calls the model. Without `LORE_OMP_MODEL` it uses oh-my-pi's default model, and `lore config show` lists that as `default`. LORE reads the event stream and discards the answer if a tool event appears in it or a message holds anything but text and reasoning.
 
 `lore doctor` lists the CLIs it found under `reviewers`.
 

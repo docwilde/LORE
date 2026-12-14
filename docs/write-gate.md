@@ -50,6 +50,10 @@ write authority; `LORE_ENGINE` only labels provenance. The native carrier
 infers the source engine from the caller markers when no explicit
 `LORE_ENGINE` override is present.
 
+oh-my-pi's bash tool sets `PI_SESSION_ID` for every command it runs. A
+non-empty value classifies the caller as `interactive` in the same way, with
+source engine `omp`.
+
 This recognition applies to the standalone CLI and public bridge. The MCP
 and agent bridge retain their model proposal path, and Codex CLI writes
 remain `interactive`, distinct from explicit human review operations.

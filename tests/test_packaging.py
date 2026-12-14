@@ -95,6 +95,24 @@ class TestOneVersion(unittest.TestCase):
         else:
             self.fail("marketplace.json has no `lore` entry")
 
+    def test_every_harness_manifest_carries_the_same_version(self):
+        """Codex, Antigravity and oh-my-pi install LORE from manifests of
+        their own, each with a copy of the version a release bumps."""
+        for path in ("plugin.json", "antigravity/plugin.json", "omp/package.json"):
+            with self.subTest(path=path):
+                copy = json.loads((ROOT / path).read_text(encoding="utf-8"))
+                self.assertEqual(copy["version"], MANIFEST["version"])
+
+    def test_the_omp_package_loads_its_extension_and_skill(self):
+        """`omp plugin install <path>` links the `omp/` folder: its manifest
+        names the extension, and a `skills/` folder beside it is discovered."""
+        package = json.loads((ROOT / "omp" / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["omp"]["extensions"], ["./lore.ts"])
+        self.assertTrue((ROOT / "omp" / "lore.ts").is_file())
+        self.assertTrue((ROOT / "omp" / "skills" / "lore" / "SKILL.md").is_file())
+        script = ROOT / "omp" / "skills" / "lore" / "scripts" / "lore.sh"
+        self.assertTrue(os.access(script, os.X_OK))
+
     def test_an_installed_copy_falls_back_to_wheel_metadata(self):
         """No plugin manifest beside the package -- the wheel case. The
         fallback is `importlib.metadata`, and on a machine where

@@ -170,8 +170,9 @@ def detect_writer() -> "tuple[str, str]":
     who could forge the variable anyway.
 
     Codex shell tools carry CODEX_THREAD_ID / CODEX_SESSION_ID despite
-    non-terminal stdin. Either non-empty marker is interactive, after the
-    hook checks above. LORE_ENGINE labels origin; it never grants authority.
+    non-terminal stdin, and oh-my-pi's bash tool carries PI_SESSION_ID.
+    Any of these non-empty markers is interactive, after the hook checks
+    above. LORE_ENGINE labels origin; it never grants authority.
     """
     ai_agent = os.environ.get("AI_AGENT", "")
     project_dir = os.environ.get("CLAUDE_PROJECT_DIR", "")
@@ -188,7 +189,7 @@ def detect_writer() -> "tuple[str, str]":
     if in_claude:
         # Claude Code, no agent/harness marker: an older version. Fail open.
         return WRITER_INTERACTIVE, "CLAUDECODE set, no AI_AGENT marker (pre-2.1 shape)"
-    for marker in ("CODEX_THREAD_ID", "CODEX_SESSION_ID"):
+    for marker in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "PI_SESSION_ID"):
         if os.environ.get(marker):
             return WRITER_INTERACTIVE, f"{marker} set"
     if _stdin_is_tty():
@@ -383,6 +384,8 @@ def current_engine(value: "str | None" = None) -> str:
                 value = "claude"
             elif os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"):
                 value = "codex"
+            elif os.environ.get("PI_SESSION_ID"):
+                value = "omp"
     if not isinstance(value, str):
         return "unknown"
     value = value.strip().lower()
