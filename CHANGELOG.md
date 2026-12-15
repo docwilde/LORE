@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.62.49 — 2026-12-15
+
+**Plugin hooks**
+
+- Fix **`MIN_CARRIER_VERSION`** allowing carriers without 0.62.47 memory-correction behavior.
+  Install `lore-rs` 0.62.47 or newer before enabling the updated hooks.
+
 ## 0.62.48 — 2026-12-15
 
 **Plugin hooks**

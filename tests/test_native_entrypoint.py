@@ -9,6 +9,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ShippedCarrierFloor(unittest.TestCase):
+    def test_floor_includes_memory_correction_support(self):
+        version = (ROOT / 'rust/lore-core/MIN_CARRIER_VERSION').read_text().strip()
+        self.assertGreaterEqual(tuple(map(int, version.split('.'))), (0, 62, 47))
+
+
 class NativeEntrypoint(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
