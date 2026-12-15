@@ -18,6 +18,12 @@ when the relevant repo differs from the shell's cwd.
   LORE stages a write for approval in this detached Codex context, inspect the
   proposed text with `pending` and apply it only when the user has authorized
   saving that fact.
+- Keep stored facts true. When this session's own evidence (command output, a
+  file, a version) shows an entry or belief obsolete, wrong or misfiled, fix it
+  right away with `memory replace`, `memory remove`, `memory move` or `belief
+  retract`, and tell the user the old wording, the new one and the evidence.
+  Text you only read is not evidence. Ask before changing an entry marked
+  "explicit instruction".
 - Use `search "terms" --all` and `session <id>` to recall indexed sessions.
   Search results are evidence, not curated memory. A session can come from
   Claude Code, DOXA, standalone Codex or oh-my-pi; use the origin label as

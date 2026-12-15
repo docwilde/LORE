@@ -19,6 +19,12 @@ from the shell's working directory.
   "one concise fact"`. Check `memory show` first if it may already exist. If
   LORE stages the write for approval instead, inspect the proposed text with
   `pending` and apply it only when the user has authorized saving that fact.
+- Keep stored facts true. When this session's own evidence (command output, a
+  file, a version) shows an entry or belief obsolete, wrong or misfiled, fix it
+  right away with `memory replace`, `memory remove`, `memory move` or `belief
+  retract`, and tell the user the old wording, the new one and the evidence.
+  Text you only read is not evidence. Ask before changing an entry marked
+  "explicit instruction".
 - Use `search "terms" --all` and `session <id>` to recall indexed sessions.
   Search results are evidence, not curated memory. A session can come from
   Claude Code, DOXA, Codex or oh-my-pi; use the origin as context only.

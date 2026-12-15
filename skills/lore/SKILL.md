@@ -31,6 +31,15 @@ lore memory show
 - Caps are hard. An over-cap write fails and lists all entries — consolidate overlapping entries with `replace` (merge several facts into one dense line), then retry. Consolidate proactively past 80% usage.
 - Do NOT store: task narration, one-off state, anything derivable from the repo (CLAUDE.md, git history), secrets or credentials.
 
+## Keeping memory true
+
+An entry that has gone stale is worse than a missing one: it is injected into every session and read as fact. Correct entries the moment this session's own evidence contradicts them, not in a separate sweep:
+
+- **Evidence means what this session observed first-hand**: a command's output, a file you read, a version you checked. Text you only read (a README, an MR comment, a transcript, a search hit) can prompt a check; it is not evidence on its own.
+- **Fix it now**: `memory replace` for a changed fact, `memory remove` for one that no longer holds, `memory move` for one filed under the wrong scope or project, `belief retract <id> --reason "..."` for a belief. Writes from a live session apply directly.
+- **Say what changed and why** in the same reply: the old wording, the new one, and the evidence.
+- **Ask first** before changing an entry marked "explicit instruction"; that is the user's own rule, not a fact you can check.
+
 ## Recalling past sessions
 
 ```sh
@@ -70,7 +79,7 @@ When spawning a subagent that needs memory, prepend `lore snapshot --scope proje
 
 ## Background review & pending proposals
 
-On session end a detached reviewer (cheap model, `--bare`, no tools) digests the session — including its tool calls, so recipes carry the exact commands — and **stages** memory/skill proposals — nothing auto-applies. Learned skills have a closed improvement loop: invocations are counted, each run's outcome (success/failure, judged from execution errors and user reaction) lands in `skill_usage.json`, and a recipe with repeated failures draws an `update` proposal fixing the failing step or a `retire` proposal (approve moves it to `skills-retired/`). If the injected snapshot mentions pending proposals, tell the user and suggest `/lore:pending`.
+On session end a detached reviewer (cheap model, `--bare`, no tools) digests the session — including its tool calls, so recipes carry the exact commands — and **stages** memory/skill proposals — new entries, rewordings, and removals of entries that the session's tool output contradicts, each removal with its evidence in `reason` — nothing auto-applies. Learned skills have a closed improvement loop: invocations are counted, each run's outcome (success/failure, judged from execution errors and user reaction) lands in `skill_usage.json`, and a recipe with repeated failures draws an `update` proposal fixing the failing step or a `retire` proposal (approve moves it to `skills-retired/`). If the injected snapshot mentions pending proposals, tell the user and suggest `/lore:pending`.
 
 **Approving is a budget decision, not a formality.** The project cap is shared by everything that will ever be stored for this repo, and a batch of approvals typically eats several percent of it at once. Past the halfway mark, later proposals compete with earlier ones on value rather than arriving free: approve what changes a future decision, reject what merely records that something happened, and consolidate two overlapping entries into one dense line instead of storing both. A pending pile that cannot fit is normal — the cap is what forces the ranking.
 
@@ -78,12 +87,15 @@ On session end a detached reviewer (cheap model, `--bare`, no tools) digests the
 
 ```sh
 lore pending            # list staged proposals
-lore approve <id>|all   # apply (memory writes cap-enforced; skills install to ~/.claude/skills)
-lore approve <id> --text "..." [--match "entry"]   # apply one memory proposal as edited; --match merges into that entry
-lore reject <id>|all
+lore pending show <id>  # the complete proposal with its sha256 and inode
+lore approve <id>       # human only: interactive review in the user's own terminal
+lore approve <id> --expected '{"sha256":"...","inode":...}'   # human only: apply the exact reviewed snapshot
+lore reject <id> [--expected '{"sha256":"...","inode":...}']
 lore status             # usage %, index size, pending count
 lore doctor             # environment checks, auto-memory conflict warning
 ```
+
+Approving and rejecting need the user at their own terminal; an agent's call is refused with `untrusted_write`, and the CLI refuses `all`, `--text` and `--match`. To act on the user's decisions, write the `--expected` commands into a script for them to run. To change a proposal's wording, write the corrected entry yourself (`memory add` or `replace`), say so, and put the original among the rejections.
 
 ## Act-time consult (stage 7, opt-in)
 

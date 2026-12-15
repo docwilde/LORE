@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+**Keeping memory true**
+
+- The injected rules tell a live session to fix a memory entry or belief the moment its own evidence
+  (command output, a file, a version) contradicts it, with `memory replace`, `remove`, `move` or
+  `belief retract`, and to report the old wording, the new one and the evidence. Text it only read
+  is not evidence; entries marked "explicit instruction" need the user's OK. The old rule said model
+  writes stage for approval, which is false for live sessions.
+- The reviewer may propose `remove` for an entry that a tool call in the digest contradicts. Staging
+  keeps it only when `match` names exactly one current entry and `reason` carries the evidence;
+  applying it stays behind the pending gate.
+- `/lore:pending` also checks the entries and beliefs the queue touches. `approve.md` allows an
+  announced direct write for a reworded proposal when the user asked for it in the live session.
+
+**Docs**
+
+- The Claude Code skill no longer documents `approve all`, `--text` and `--match`, which the native
+  CLI refuses, and says approving and rejecting need the user's own terminal.
+
+**Not covered**
+
+- The reviewer is not shown machine-memory entries, so it cannot propose removing one. Live sessions
+  can still correct them.
+
 ## 0.62.46 — 2026-12-14
 
 **oh-my-pi**
