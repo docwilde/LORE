@@ -1,6 +1,6 @@
 # Benchmark: LORE against the full history
 
-This page describes how the charts in the [README](../README.md#benchmark) were
+This page describes how the charts in the [benchmark results](benchmark-results.md) were
 measured, and what they do not show. The numbers are in
 [`benchmark/2026-12-models.json`](benchmark/2026-12-models.json). The
 comparison with Mem0 and Mem0g is [below](#mem0-and-mem0g); the run on long
@@ -146,7 +146,7 @@ fails. The adapter replaces those characters with `_`.
 ### Results
 
 Accuracy, recall, precision and tokens per model are in the
-[README](../README.md#against-mem0-and-mem0g). Paired counts over all 300
+[benchmark results](benchmark-results.md#against-mem0-and-mem0g). Paired counts over all 300
 questions: the questions LORE 0.62.45 got right and the other got wrong, then
 the reverse.
 
