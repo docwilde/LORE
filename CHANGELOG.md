@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.62.48 — 2026-12-15
 
 **Plugin hooks**
 
