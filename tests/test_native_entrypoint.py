@@ -18,6 +18,7 @@ class NativeEntrypoint(unittest.TestCase):
             (self.root / name).mkdir(parents=True)
         shutil.copy(ROOT / 'bin/lore', self.root / 'bin/lore')
         (self.root / 'rust/lore-core/Cargo.toml').write_text('version = "0.62.2"\n')
+        (self.root / 'rust/lore-core/MIN_CARRIER_VERSION').write_text('0.62.2\n')
         for name in ('Cargo.toml', 'Cargo.lock'):
             (self.root / name).touch()
         self.carrier = self.root / 'tools/lore-rs'
@@ -79,11 +80,43 @@ class NativeEntrypoint(unittest.TestCase):
 
     def test_preview_and_metadata_require_exact_match(self):
         for required in ('0.62.2-rc.1', '0.62.2+build.1', '0.62.2-01'):
-            (self.root / 'rust/lore-core/Cargo.toml').write_text(f'version = "{required}"\n')
+            (self.root / 'rust/lore-core/MIN_CARRIER_VERSION').write_text(f'{required}\n')
             for actual in (required, '0.62.2', '0.62.3-rc.1', '0.62.2+build.2'):
                 with self.subTest(required=required, actual=actual):
                     self.carrier_version(actual)
                     self.assertEqual(self.run_hook().returncode == 0, actual == required and required != '0.62.2-01')
+
+    def test_plugin_patch_version_does_not_raise_carrier_floor(self):
+        (self.root / 'rust/lore-core/Cargo.toml').write_text('version = "0.62.3"\n')
+        self.carrier_version('0.62.2')
+        self.assertEqual(self.run_hook().returncode, 0)
+        self.carrier_version('0.62.1')
+        self.assertNotEqual(self.run_hook().returncode, 0)
+
+    def test_minimal_path_without_cat_resolves_explicit_carrier(self):
+        minimal = self.root / 'minimal-bin'
+        minimal.mkdir()
+        for tool in ('dirname', 'sed', 'head', 'awk'):
+            resolved = shutil.which(tool)
+            self.assertIsNotNone(resolved, tool)
+            os.symlink(resolved, minimal / tool)
+        self.carrier_version('0.62.2')
+        env = dict(self.env, PATH=str(minimal), LORE_RS=str(self.carrier))
+        result = subprocess.run([str(self.root / 'bin/lore'), 'hook', '--help'],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'selected\n')
+
+    def test_malformed_min_carrier_version_fails_closed(self):
+        self.carrier_version('0.62.2')
+        min_file = self.root / 'rust/lore-core/MIN_CARRIER_VERSION'
+        for bad in ('', '\n', '0.62.2\n\n', '0.62.2\n0.62.3\n', '0.62.2\n0.62.3'):
+            with self.subTest(bad=bad):
+                min_file.write_text(bad)
+                self.assertNotEqual(self.run_hook().returncode, 0)
+                self.assertFalse((self.root / 'build-attempted').exists())
+        min_file.unlink()
+        self.assertNotEqual(self.run_hook().returncode, 0)
 
 
 if __name__ == '__main__':

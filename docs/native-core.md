@@ -108,11 +108,13 @@ operations. Local edits and pending proposals are not reset automatically.
 
 `./task install` builds and installs `lore-rs` and a `lore` launcher. Plugin
 `bin/lore` accepts an installed stable carrier with the same major and minor
-version and a patch version at least as new as the plugin, or builds one in a
+version and a patch version at least as new as `rust/lore-core/MIN_CARRIER_VERSION`, or builds one in a
 private disk cache on a non-hook command. Prerelease and build-metadata versions
 require an exact match. Hooks never compile; run setup before enabling them.
 `LORE_RS` selects an explicit compatible carrier and fails closed if that carrier
 is missing, reports a malformed version, or is incompatible; it never falls back.
+Raise `MIN_CARRIER_VERSION` when the plugin needs a newer carrier's behavior;
+otherwise an older compatible carrier can continue serving a plugin-only release.
 
 Patch releases must preserve the plugin CLI and hook arguments, MCP contract
 (currently protocol `2024-11-05`), and shared store formats. Breaking those

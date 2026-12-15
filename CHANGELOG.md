@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Plugin hooks**
+
+- Fix plugin-only updates rejecting an installed compatible native carrier. **`bin/lore`** now reads
+  **`MIN_CARRIER_VERSION`** (`0.62.46`); releases that change the carrier contract must raise that floor.
+
 ## 0.62.47 — 2026-12-15
 
 **Keeping memory true**
