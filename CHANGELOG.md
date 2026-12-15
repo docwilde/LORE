@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.62.47 — 2026-12-15
 
 **Keeping memory true**
 
