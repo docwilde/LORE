@@ -1518,6 +1518,38 @@ mod tests {
         );
     }
     #[test]
+    fn approved_removal_deletes_only_the_named_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        memory::write_entries(
+            &cfg.root.join("USER.md"),
+            &["Hyprland 0.56 reads Lua config".into(), "keep this entry".into()],
+            1000,
+        )
+        .unwrap();
+        let writer = Authority::Derived {
+            agent: "lore-review".into(),
+            engine: "claude".into(),
+        };
+        let id = gate::stage(
+            &cfg,
+            &json!({"kind":"memory","scope":"user","action":"remove","match":"Hyprland 0.56","reason":"T: hyprctl version printed 0.57.2"}),
+            &writer,
+        )
+        .unwrap();
+        // Staged is not applied: the entry stays until the human approves.
+        assert_eq!(memory::read_entries(&cfg.root.join("USER.md")).unwrap().len(), 2);
+        let req = request(&cfg, &id, temp.path());
+        assert_eq!(
+            resolve(&cfg, &req, &auth(), &Applier).unwrap()["status"],
+            "approved"
+        );
+        assert_eq!(
+            memory::read_entries(&cfg.root.join("USER.md")).unwrap(),
+            ["keep this entry"]
+        );
+    }
+    #[test]
     fn approved_memory_keeps_original_engine_and_creates_exact_archive() {
         let temp = tempfile::tempdir().unwrap();
         let cfg = Config::for_root(temp.path().join("lore"));

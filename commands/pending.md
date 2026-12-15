@@ -31,3 +31,11 @@ Judge skills separately: a useful runbook saves environment-specific work with
 several concrete steps. Skills do not consume the factual memory cap and must
 not be bulk-rejected with memory proposals. Do not approve or reject anything
 without the user's decision.
+
+Review the curated entries and beliefs the queue touches as well. When a
+proposal, or evidence this session observed first-hand (command output, a file,
+a version), shows an existing entry obsolete, wrong or filed under the wrong
+scope or project, correct it directly with `memory replace`, `memory remove`,
+`memory move` or `belief retract`, and list each change with its old wording,
+new wording and evidence. Ask before changing an entry marked "explicit
+instruction".

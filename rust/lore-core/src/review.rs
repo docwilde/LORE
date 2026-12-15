@@ -1302,6 +1302,41 @@ fn stage_proposals_with_trace(
             .as_str()
             .and_then(|scope| Scope::parse(scope).ok());
         let action = proposal["action"].as_str().unwrap_or("add");
+        if action == "remove" {
+            // A removal names exactly one current entry and carries the evidence
+            // the human reviews; applying it stays behind the pending gate.
+            let reason = safe_line(&proposal["reason"], 300)?;
+            let needle = crate::scrub::scrub(&scalar(&proposal["match"]))?;
+            let Some(scope) = scope.filter(|_| !reason.is_empty() && !needle.is_empty()) else {
+                increment(&mut acct, "malformed");
+                continue;
+            };
+            let (target, extra) = if scope == Scope::Project {
+                resolve_project(cfg, &proposal["project"], slug)?
+            } else {
+                (slug.into(), json!({}))
+            };
+            let key = if scope == Scope::Machine {
+                memory::this_machine()
+            } else {
+                target.clone()
+            };
+            let pool = memory::read_entries(&scope.path(cfg, &key)?)?;
+            if memory::match_entries(&pool, &needle).len() != 1 {
+                increment(&mut acct, "malformed");
+                continue;
+            }
+            let mut item = json!({"kind":"memory","scope":scope.name(),"action":"remove","match":needle,"reason":reason,"project":target});
+            if scope == Scope::Machine {
+                item["host"] = json!(key);
+            }
+            for (key, value) in extra.as_object().unwrap() {
+                item[key] = value.clone();
+            }
+            put(item)?;
+            increment(&mut acct, "staged");
+            continue;
+        }
         let text = safe_line(&proposal["text"], 300)?;
         let Some(scope) = scope.filter(|_| matches!(action, "add" | "replace") && !text.is_empty())
         else {
@@ -2033,6 +2068,37 @@ mod tests {
             memory::read_entries(&cfg.root.join("USER.md")).unwrap(),
             ["reviewer requires complete verified evidence"]
         );
+    }
+    #[test]
+    fn staging_keeps_an_evidenced_removal_of_exactly_one_entry_for_review() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let entries = [
+            "Hyprland 0.56 reads Lua config from ~/.config/hypr".to_string(),
+            "jj colocated repos need git fetch first".to_string(),
+            "jj workspaces share one store".to_string(),
+        ];
+        memory::write_entries(&cfg.root.join("USER.md"), &entries, 1000).unwrap();
+        let data = json!({"memory":[
+            {"scope":"user","action":"remove","match":"Hyprland 0.56","reason":"T: hyprctl version printed Hyprland 0.57.2"},
+            {"scope":"user","action":"remove","match":"Hyprland 0.56"},
+            {"scope":"user","action":"remove","match":"jj","reason":"matches two entries"}
+        ]});
+        let result = stage_proposals(&cfg, &data, "fixture", "session", &auth()).unwrap();
+        // Only the removal that names one entry and carries its evidence is staged.
+        assert_eq!(result["staged"], 1);
+        assert_eq!(result["memory"]["malformed"], 2);
+        let unmatched = json!({"memory":[{"scope":"user","action":"remove","match":"no such entry","reason":"nothing to remove"}]});
+        let result = stage_proposals(&cfg, &unmatched, "fixture", "session", &auth()).unwrap();
+        assert_eq!(result["staged"], 0);
+        assert_eq!(result["memory"]["malformed"], 1);
+        let ids = pending::ids(&cfg).unwrap();
+        let staged = pending::snapshot(&cfg.root.join("pending").join(format!("{}.json", ids[0]))).unwrap();
+        assert_eq!(staged.item["action"], "remove");
+        assert_eq!(staged.item["match"], "Hyprland 0.56");
+        assert_eq!(staged.item["reason"], "T: hyprctl version printed Hyprland 0.57.2");
+        // Staging never touches curated memory; the removal waits for the human.
+        assert_eq!(memory::read_entries(&cfg.root.join("USER.md")).unwrap(), entries);
     }
     #[test]
     fn derivation_folds_only_active_same_subject_and_user_facts_override_inference() {

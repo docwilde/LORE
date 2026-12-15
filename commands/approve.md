@@ -17,6 +17,8 @@ authority. For an already reviewed terminal request, the explicit form is
 `lore approve <id> --expected '{"sha256":"...","inode":...}'`.
 
 The native CLI refuses blind `all` approval and legacy `--text`, `--match` or
-`--force` shortcuts. For changed wording, reject the old proposal and submit the
-replacement through the normal staged memory workflow, then review that exact
-replacement. Do not silently substitute a direct curated write.
+`--force` shortcuts. For changed wording, either reject the old proposal and
+stage the replacement for its own review, or, when the user asked for the change
+in this live session, write the corrected entry directly with `memory add` or
+`memory replace`, say so, and put the original among the rejections. Never
+substitute a direct curated write silently.

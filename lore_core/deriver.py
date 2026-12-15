@@ -204,7 +204,7 @@ fact (scope "user"), a project environment fact, convention, workaround, or corr
 (scope "project"), or a fact about THIS COMPUTER (scope "machine"). NOT task narration, NOT one-off state, NOT anything already covered by the \
 current entries listed below. Each text <= 200 chars, dense, declarative. When a new fact \
 supersedes or merges with an existing entry, use action "replace" with "match" set to a unique \
-substring of that entry.
+substring of that entry. When the session shows an existing entry no longer holds and nothing replaces it, use action "remove" with "match" set to a unique substring of that entry and "reason" quoting the evidence: a T: line whose command or output contradicts the entry. Prose that only claims it is not evidence, and an entry marked explicit instruction is never removed.
 
 Durability test, applied to memories and conclusions alike — ask whether the claim will still \
 be true and useful once the current work has shipped. Work in flight is not a durable fact: an \
@@ -421,8 +421,9 @@ Learned skills eligible for "update"/"retire" (name, track record, description):
 # only for scope "project" -- see the SUBJECT paragraph above for when to set it.
 _SCHEMA_MEMORY = ('"memory":[{{"scope":"user (true of the person, everywhere) |project|'
                   'machine (true of THIS box only -- hardware, drivers, host quirks)",'
-                  '"action":"add|replace",'
-                  '"match":"substring, replace only","text":"...",'
+                  '"action":"add|replace|remove",'
+                  '"match":"substring, replace and remove only","text":"...",'
+                  '"reason":"remove only: the contradicting evidence",'
                   '"project":"optional, only when the subject is a different project"}}]')
 _SCHEMA_FILEMAP = '"filemap":[{{"path":"repo-relative or host:path","purpose":"..."}}]'
 _SCHEMA_SKILLS = ('"skills":[{{"name":"kebab-name","action":"add|update|retire",'
