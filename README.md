@@ -304,8 +304,7 @@ selected data between machines; machine memory stays local. See the
 ## Data & safety
 
 - **Search stays local.** Indexing needs no embeddings or API calls.
-- **Claude review uses the session's Anthropic endpoint.** LORE scrubs likely secrets before sending a digest.
-- **oh-my-pi review uses oh-my-pi's default model.** That model can belong to another provider than the session's; `LORE_OMP_MODEL` picks one.
+- **Reviews send a scrubbed digest to a model provider.** By default the session's harness reviews it; oh-my-pi uses its default model, which may be from another provider. See [who reviews](docs/manual.md#who-reviews).
 - **Derived beliefs are written without approval.** The [read gate](docs/manual.md#the-belief-gate-sits-on-read-not-on-write) limits when they can influence an agent.
 - **The write gate is advisory.** Interactive CLI calls can write curated memory directly; hook/model callers stage proposals. `LORE_WRITE_GATE=off` bypasses CLI staging and is not a security boundary.
 - **Sync is opt-in.** Configured transports can carry memory, beliefs, proposals, skills, and selected scrubbed session text; treat the destination as private storage.
