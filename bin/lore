@@ -3,7 +3,19 @@
 set -eu
 umask 077
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$root/rust/lore-core/Cargo.toml" | head -1)
+# Raise this floor whenever the hook or CLI protocol needs a newer carrier.
+# Plugin-only releases can then use an already installed compatible carrier.
+min_carrier=$root/rust/lore-core/MIN_CARRIER_VERSION
+[ -r "$min_carrier" ]
+version=
+extra=
+{
+  IFS= read -r version || [ -n "$version" ]
+  if IFS= read -r extra || [ -n "$extra" ]; then
+    exit 1
+  fi
+} < "$min_carrier"
+[ -n "$version" ]
 matches() {
   [ -x "$1" ] || return 1
   reported=$("$1" --version 2>/dev/null) || return 1
