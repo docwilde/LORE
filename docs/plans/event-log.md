@@ -1,6 +1,6 @@
 # Event log: decisions, actions and results
 
-Status: design proposal. Slice 1 (below) is the first implementation; slices 2 and 3 are not started. Drafted 2026-12-19.
+Status: slice 1 is implemented on the `feat/events` branch (not merged, not released); slices 2 and 3 are not started. [Deviations from this design](#slice-1-as-implemented) are listed below. Drafted 2026-12-19.
 
 ## Goal
 
@@ -105,6 +105,44 @@ Without `--session`, it reads the current project's most recent session. Text ou
 - The why is not in `tool_action_fts`, so it does not reach `lore search` or `lore ask`.
 - No event is written to the sync log or the session message index. They are local, like action rows.
 - No model classifies anything, and no belief derivation changes.
+
+## Slice 1 as implemented
+
+User documentation: [Events in tool evidence](../tool-evidence.md#events). Where the implementation settles something this design left open, or differs from it:
+
+| Topic | Design | Implemented |
+| --- | --- | --- |
+| Cursor and limit | `--before CURSOR`, `--limit N`, no values given | `seq` numbers the whole session from 1 before any filter. `--before C` keeps events with `seq` below C; `--limit` keeps the newest N of what matches. Default 100, at most 500. A cut text listing prints the cursor of the page before. |
+| `ts` | One timestamp per event | The timestamp of the call's record, on all three kinds. The text's own timestamp is not stored. |
+| `--since` | `TIMESTAMP` | UTC `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS[.fff]]Z`, compared as text; an event with no timestamp is left out. |
+| `--failed` | Failed calls | Every event of a call whose outcome is `failure`, so the reason and the action stay with the result. |
+| Result events | One when the outcome is known | One when a hook, DOXA record, transcript observation or `is_error` gives an outcome, or a result line is recorded (then `unknown`). Precedence in that order. A DOXA record counts as `hook` provenance. |
+| `line` of a result | The line that holds the result | The same, or `null` for a result only a hook reported, which sorts with its call. |
+| `--verify` | `verified` on each event with a pointer | Decisions and results. An action has no pointer of its own and carries no field. A transcript outside the provider directories reports `missing`. |
+| Cut text | 500 characters | 500 including the closing `…`. A text the scrubber refuses is not stored and the call is kept. |
+| Scrubbing | At capture | At capture and again when printed, so a gap closed later covers rows written earlier. |
+| "Read-only" | Reads the indexed store | Writes no event data. It opens the store read-write as `lore session --call` does, so it adds the five columns when an older build created the file. |
+| Live indexing | Not covered | `lore index --live` starts each increment without the previous one's text; a call whose text is in an earlier increment has no decision until a full index. Pinned by a test. |
+| Prompts | A tool-result record clears the text | Any user record does, including a prompt whose content is a plain string. |
+| Withheld actions | Open question 4 | Unchanged: the decision text is kept, scrubbed. |
+
+**Coverage on real transcripts**, from copies of the five largest Claude Code session files on the author's machine, indexed into a throwaway store (counts only):
+
+| Transcript, by size | Calls | With a decision | Share | Median length (chars) | Cut at 500 |
+| --- | --- | --- | --- | --- | --- |
+| 1 (100 MB) | 2,504 | 696 | 27.8% | 129 | 2 |
+| 2 (40 MB) | 1,172 | 348 | 29.7% | 143 | 5 |
+| 3 (25 MB) | 485 | 148 | 30.5% | 127 | 1 |
+| 4 (14 MB) | 327 | 92 | 28.1% | 140 | 0 |
+| 5 (13 MB) | 440 | 109 | 24.8% | 134 | 0 |
+
+Every stored text had a full pointer. `lore events --verify` on the newest 500 events of transcripts 1 to 3 reported `ok` for every decision and result (52, 81 and 47 decisions). Only Claude Code was measured; no other harness has a mapping yet.
+
+**Validation status.**
+
+- Done: the extractor cases listed under Validation, a planted secret, pointer `ok`, `changed` and `missing`, removal with the session, a store with the previous schema built by hand, and an INSERT, UPDATE and SELECT that name columns as an older build's do. No older release binary was run against the store.
+- Not done: the lore-bench regression run. Retrieval is unchanged by construction, since the text is in no search index, but the suite was not run.
+- Release: `MIN_CARRIER_VERSION` is not changed here. The release that ships `lore events` has to raise it, so an installed older carrier without the command is not accepted.
 
 ## Slice 2: typed links and classified decisions
 

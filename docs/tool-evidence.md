@@ -59,4 +59,58 @@ Action rows, pointers and excerpts are local. They are never written to the sess
 
 A store indexed before actions existed records them only for lines written since. The same holds for outputs, which are searchable since 0.62.44. Run **lore index --force** once to index the calls and short outputs of existing transcripts.
 
+## Events
+
+**lore events** shows one session as a list of events: what the assistant said it was about to do, the call it made and what came back. The events are built when you ask, from rows `lore index` already wrote. Nothing is stored for the view itself, and it writes no event data. Like **lore session ID --call**, it opens the local store and adds the missing columns of [what is stored](#what-is-stored) if an older build created it.
+
+| Kind | What it is | Pointer for `--verify` |
+| --- | --- | --- |
+| **decision** | The last text the assistant wrote before the call, scrubbed. Only calls that have one get a decision. | The transcript line that holds the text |
+| **action** | The call: tool name and the scrubbed one-line action. One per call. | None |
+| **result** | The call's outcome: `success`, `failure` or `unknown`, and "excerpt kept" when a copied excerpt exists. Only when the outcome is known. | The transcript line that holds the result |
+
+A call's outcome comes from the first of these that has one: a hook observation, a DOXA record, a transcript observation, the `is_error` flag of the result record. A result with none of them but a recorded result line is `unknown`.
+
+**Not every call has a stated reason.** Often an assistant calls a tool without writing anything first, and then the call has an action and a result but no decision. In the large transcripts measured while building this (see the [design](plans/event-log.md)), fewer than a third of the calls had one. A missing decision does not mean no decision was made. The text is what the assistant wrote to the user. It is not its reasoning: `thinking` blocks are never read or stored.
+
+```text
+lore events [--session ID] [--kind decision|action|result]... [--failed]
+            [--since TIMESTAMP] [--limit N] [--before CURSOR] [--verify] [--json]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--session ID` | The session to read; an id the store does not know is an error. Without it, the current project's most recent session. |
+| `--kind K` | Only events of that kind. Repeat for several. |
+| `--failed` | Every event of the calls whose outcome is `failure`. |
+| `--since TIMESTAMP` | Events whose call is at or after the time, as UTC `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS[.fraction]]Z`. Compared as text, so other shapes are refused; events without a timestamp are left out. |
+| `--limit N` | The newest N matching events, 1 to 500, default 100. |
+| `--before CURSOR` | Only events whose `seq` is below the cursor. When a text listing is cut, it prints the cursor for the page before. |
+| `--verify` | Re-reads the pointer of each decision and result and adds `verified`: `ok` when the bytes are the indexed ones, `changed` when the line differs, `missing` when the transcript is gone, outside the provider directories or too large. Actions carry no `verified`. |
+| `--json` | Print a JSON array instead of text. |
+
+Events sort by the transcript line of their source, then by kind (decision, action, result). `seq` numbers the whole session from 1 before any filter, so a filter or a limit never renumbers an event. A call's three events all carry the call's timestamp. A result that only a hook reported has no line of its own and sorts with its call.
+
+Text output is a header, then one event per line: time, kind, tool, text, and `[ok]`, `[changed]` or `[missing]` with `--verify`. The header says how many calls have a stated reason. When a session has none, a note names the possible causes: its harness is not mapped (see below), it was indexed before reasons were captured, or the assistant wrote no text before its calls. For a session whose engine is not Claude Code, it says that reasons are captured for Claude Code only. The listing is labelled as untrusted data from a past session. `--json` prints only the array, one object per event:
+
+```json
+{"id": "S:ab12cd34:decision", "seq": 41, "ts": "2026-12-19T20:01:12Z", "kind": "decision",
+ "session_id": "S", "project": "...", "engine": "claude", "call_id": "toolu_...",
+ "call_ref": "ab12cd34", "tool": "Bash", "text": "...", "outcome": null,
+ "provenance": "stated", "line": 1832}
+```
+
+`id` is `<session_id>:<call_ref>:<kind>`. `outcome` is set on results only. `provenance` is `stated` for a decision, `transcript` for an action and `hook` or `transcript` for a result, by where its outcome came from (a DOXA record counts as `hook`). `line` is the transcript line of the source record, `null` for a result no transcript line backs. Output over 1 MiB is refused with a too-large error; lower `--limit`.
+
+### What is stored
+
+Each call in a Claude Code transcript takes the last non-empty assistant text block since the most recent user record. A user record clears it: a tool result, and also a prompt. Calls issued together share one text. Records of subagents (sidechains) are skipped. The text is scrubbed, put on one line and cut to 500 characters on a word boundary; a cut text ends in `…` and the 500 includes it. A text the scrubber cannot process is dropped and the call is kept. The row also keeps a pointer to the line that holds the text: line number, byte offset, length and SHA-256, the fields a result pointer has. The text is scrubbed again when `lore events` prints it.
+
+Five nullable columns of the `tool_actions` row hold it: `why`, `why_line`, `why_offset`, `why_len`, `why_sha256`. An older build that shares the store ignores them. Codex, oh-my-pi, DOXA and Antigravity calls have `NULL` there, because their layouts are not mapped; their sessions have no decisions, which `lore events` states. A session indexed before this was captured has none either until **lore index --force** reads it again.
+
+- **Local only.** The text lives in the action row. It is not in the search index, so **lore search** and **lore ask** do not find it, and it is not in the session message index or the sync log. The assistant's visible text is itself part of the session message index, as it was before, and syncs with that class if it is on; the stored copy adds nothing to what syncs.
+- **Removal.** The text goes with its row: when **lore index** replaces a session's actions after its transcript changed or with `--force`, when a session is dropped from the index, and with **lore reset --index**. No separate retention policy covers action rows. Deleting a transcript does not delete the stored text; **--verify** then reports `missing`.
+- **Live indexing.** With `LORE_STREAM_INDEX=1`, **lore index --live** reads a transcript in increments and starts each without the text of the one before. A call whose text sits in an earlier increment has no decision until a full index reads the session.
+- **Secrets.** The scrubber is the one used for action lines. The text is assistant prose and may quote something it read, so a secret the scrubber does not recognise is stored as written.
+
 [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Antigravity hooks](https://antigravity.google/docs/build-plugins/#lifecycle-hooks) · [oh-my-pi setup](../README.md#oh-my-pi)
