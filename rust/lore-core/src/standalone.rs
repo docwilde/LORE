@@ -41,6 +41,8 @@ Administration: setup teardown reset project move config show|set|unset
 Sync: sync status|health|whoami|push|pull|bootstrap|serve|export|import|classes|login|resign|seed
 Tool evidence: tool-evidence list [--belief ID | --recipe NAME] [--before ID] [--limit N]
                tool-evidence link OBSERVATION_ID (--belief ID | --recipe NAME)
+Events: events [--session ID] [--kind decision|action|result]... [--failed]
+               [--since TIMESTAMP] [--limit N] [--before CURSOR] [--verify] [--json]
 Integration: mcp hook
 
 Use --json '{...}' for structured arguments; --cwd defaults to this directory.
@@ -183,6 +185,8 @@ fn parse(args: &[String]) -> Result<(Value, Vec<String>)> {
                         | "mermaid"
                         | "no_open"
                         | "actions"
+                        | "failed"
+                        | "verify"
                 ) {
                     json!(true)
                 } else {
@@ -222,7 +226,7 @@ fn parse(args: &[String]) -> Result<(Value, Vec<String>)> {
                     }
                 };
             if req.get(&key).is_some() && key != "cwd" {
-                if matches!(key.as_str(), "project" | "subject" | "rel") {
+                if matches!(key.as_str(), "project" | "subject" | "rel" | "kind") {
                     let old = req[&key].clone();
                     let mut values = if let Some(a) = old.as_array() {
                         a.clone()
@@ -274,6 +278,7 @@ fn validate_flags(group: &str, sub: &str, req: &Value) -> Result<()> {
         ("consult"|"ask"|"dialectic",_) => "query limit",
         ("outcome",_) => "belief_id event source note",
         ("skills",_) => "prompt limit pid suite sha256 kind",
+        ("events", _) => "session kind failed since limit before verify",
         ("tool-evidence", "hook") => "engine event",
         ("tool-evidence", "list") => "belief recipe before limit",
         ("tool-evidence", "link") => "belief recipe",
@@ -416,6 +421,7 @@ pub fn run(args: &[String]) -> Result<()> {
             req["observation_id"] = json!(p[0].parse::<i64>().map_err(|_| Error::InvalidRequest)?);
             crate::tool_evidence::link(&cfg, &req, &auth)?
         }
+        ("events", _) if p.is_empty() => crate::events::events(&cfg, &req)?,
         ("trace", "retention-plan") => crate::retention::plan(&cfg, &req)?,
         ("trace", "retention-apply") => crate::retention::apply(&cfg, &req, &auth)?,
         ("codegraph", kind @ ("file" | "symbol" | "imports" | "calls" | "modules")) => {

@@ -288,6 +288,7 @@ lore memory show                  # read the current snapshot
 lore index                        # index local sessions
 lore search "terms" --all         # search indexed sessions
 lore session <id>                 # read a session
+lore events                       # decisions, actions and results of a session
 lore pending                      # inspect staged proposals
 ```
 

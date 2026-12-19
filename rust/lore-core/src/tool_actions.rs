@@ -6,6 +6,13 @@
 //! scrubbed excerpt is kept as evidence only when a reviewer links the call.
 //! Nothing here is emitted as a sync operation, and `msg` still holds user and
 //! assistant text only.
+//!
+//! A Claude Code call also keeps the reason the assistant stated just before
+//! it (`why`): the last visible text block since the latest user record,
+//! scrubbed, on one line, cut to `WHY_CHARS`, with a pointer to the transcript
+//! line that holds it. The column is read by `lore events` (`events.rs`) and
+//! by nothing else: it is not in `tool_action_fts`, not synced, and not in
+//! `msg` (the text itself is already in `msg` as an ordinary message).
 use crate::{
     beliefs::{crop, one_line},
     config::{self, Config},
@@ -63,6 +70,15 @@ pub(crate) const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS belief_call_evidence_pending
         ON belief_call_evidence(session_id) WHERE call_id IS NULL;";
 
+/// The columns a call's stated reason adds to `tool_actions`.
+const WHY_COLUMNS: [(&str, &str); 5] = [
+    ("why", "TEXT"),
+    ("why_line", "INTEGER"),
+    ("why_offset", "INTEGER"),
+    ("why_len", "INTEGER"),
+    ("why_sha256", "TEXT"),
+];
+
 /// Calls one conclusion may cite, and calls one belief keeps across sessions.
 const CITED_PER_CONCLUSION: usize = 3;
 const CITED_PER_BELIEF: i64 = 5;
@@ -82,12 +98,13 @@ pub(crate) fn ensure(conn: &Connection) -> Result<()> {
         )
     };
     // Another process may add the column between the check and the change.
-    let add = |column: &str| -> Result<()> {
-        match conn.execute_batch(&format!("ALTER TABLE tool_actions ADD COLUMN {column} INTEGER")) {
+    let add_typed = |column: &str, kind: &str| -> Result<()> {
+        match conn.execute_batch(&format!("ALTER TABLE tool_actions ADD COLUMN {column} {kind}")) {
             Err(_) if has(column)? => Ok(()),
             other => Ok(other?),
         }
     };
+    let add = |column: &str| add_typed(column, "INTEGER");
     add_output_column(conn)?;
     // NULL marks a call indexed before this column: see `may_be_secret`.
     if !has("secret")? {
@@ -96,6 +113,16 @@ pub(crate) fn ensure(conn: &Connection) -> Result<()> {
     // NULL here too: `unsearched` then judges the stored action line.
     if !has("unsearched")? {
         add("unsearched")?;
+    }
+    // The stated reason and the pointer to the line that holds it. NULL for a
+    // call indexed before these columns, for any call without visible text
+    // before it, and for every harness but Claude Code; `index --force` fills
+    // the first kind. Nullable and outside `SCHEMA`, so an earlier build's
+    // INSERT, which names its columns, keeps working.
+    for (column, kind) in WHY_COLUMNS {
+        if !has(column)? {
+            add_typed(column, kind)?;
+        }
     }
     if !has("call_ref")? {
         conn.execute_batch("ALTER TABLE tool_actions ADD COLUMN call_ref TEXT")?;
@@ -205,6 +232,8 @@ pub(crate) fn digest_ref(tool: &str, id: &Value) -> String {
 
 /// One action line: enough to see what ran, never a file body.
 const ACTION_CHARS: usize = 600;
+/// The stated reason kept with a call, at most this many characters.
+pub(crate) const WHY_CHARS: usize = 500;
 /// What `session --call` returns of a live result.
 const OUTPUT_CHARS: usize = 16000;
 /// The longest output that is indexed for search, whole. A longer one is found
@@ -230,6 +259,66 @@ pub struct Extracted {
     results: Vec<ResultPointer>,
     overflow: bool,
     wrappers: CodexWrappers,
+    /// Claude Code: the last visible assistant text since the latest user
+    /// record. Cleared by every user record, so a call never takes text from
+    /// before the result or prompt that came between.
+    text: Option<StatedText>,
+}
+/// A stated reason as a call stores it: the scrubbed, flattened, cut text and
+/// where the line that holds it sits in the transcript (the fields a result
+/// pointer has).
+#[derive(Debug, Clone)]
+struct Why {
+    text: String,
+    line: usize,
+    offset: u64,
+    len: u64,
+    sha256: String,
+}
+/// One assistant text block seen but not yet used by a call. Scrubbed on first
+/// use, once, so a session of text with few calls costs few scrubs.
+#[derive(Debug)]
+struct StatedText {
+    raw: String,
+    line: usize,
+    offset: u64,
+    len: u64,
+    sha256: String,
+    /// `Some(None)`: scrubbing failed, so no call stores a reason from it.
+    why: Option<Option<Why>>,
+}
+impl StatedText {
+    fn why(&mut self) -> Option<Why> {
+        self.why
+            .get_or_insert_with(|| {
+                Some(Why {
+                    text: cut_on_word(&one_line(&scrub::scrub(&self.raw).ok()?), WHY_CHARS),
+                    line: self.line,
+                    offset: self.offset,
+                    len: self.len,
+                    sha256: self.sha256.clone(),
+                })
+                .filter(|why| !why.text.is_empty())
+            })
+            .clone()
+    }
+}
+/// At most `max` characters on a word boundary. A cut text ends with `…`,
+/// which counts toward `max`. A text with no space in its first `max`
+/// characters is cut where it stands.
+fn cut_on_word(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let room = max - 1;
+    let head: String = text.chars().take(room).collect();
+    // A word is whole when the next character is a space.
+    let whole = text.chars().nth(room).is_some_and(char::is_whitespace);
+    let kept = match head.rfind(char::is_whitespace) {
+        Some(at) if !whole => &head[..at],
+        _ => head.as_str(),
+    };
+    format!("{}…", kept.trim_end())
 }
 #[derive(Debug)]
 struct Call {
@@ -244,6 +333,8 @@ struct Call {
     unsearched: bool,
     ts: String,
     line: usize,
+    /// Claude Code only: what the assistant said just before this call.
+    why: Option<Why>,
 }
 #[derive(Debug)]
 struct ResultPointer {
@@ -573,7 +664,42 @@ impl Extracted {
             action,
             ts,
             line,
+            why: None,
         });
+    }
+    /// Claude Code: a visible text block is the reason for the calls that
+    /// follow it, until a user record arrives. Blank text is not a reason and
+    /// leaves an earlier one in place.
+    fn push_text(&mut self, text: &str, raw: &str, line: usize, offset: u64) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.text = Some(StatedText {
+            raw: crop(text, PRE_SCRUB_CHARS),
+            line,
+            offset,
+            len: raw.len() as u64,
+            sha256: crate::digest(raw.as_bytes()),
+            why: None,
+        });
+    }
+    /// `push_call`, then the reason on the call it added, if it added one.
+    fn push_call_with_why(
+        &mut self,
+        call_id: Option<String>,
+        tool: Option<String>,
+        input: &Value,
+        ts: &str,
+        line: usize,
+    ) {
+        let before = self.calls.len();
+        self.push_call(call_id, tool, input, ts, line);
+        if self.calls.len() > before {
+            let why = self.text.as_mut().and_then(StatedText::why);
+            if let Some(call) = self.calls.last_mut() {
+                call.why = why;
+            }
+        }
     }
     fn push_result(
         &mut self,
@@ -840,19 +966,38 @@ pub(crate) fn extract(
         }
         return;
     }
+    // Any user record ends the stated text: a prompt (a plain string or text
+    // blocks) as much as a tool result. This runs before the content is
+    // looked at, because a prompt's content is usually a string.
+    if v["type"] == "user" {
+        out.text = None;
+    }
+    if v["type"] == "assistant" {
+        if let Some(text) = v["message"]["content"].as_str() {
+            out.push_text(text, raw, line, offset);
+            return;
+        }
+    }
     let Some(blocks) = v["message"]["content"].as_array() else {
         return;
     };
     match v["type"].as_str() {
         Some("assistant") => {
-            for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
-                out.push_call(
-                    token(&b["id"], 256),
-                    token(&b["name"], 128),
-                    &b["input"],
-                    ts,
-                    line,
-                )
+            // Claude Code writes each block as its own record; text and
+            // `tool_use` in one record are read in block order all the same.
+            // `thinking` blocks are never read.
+            for b in blocks {
+                match b["type"].as_str() {
+                    Some("text") => out.push_text(field(b, "text"), raw, line, offset),
+                    Some("tool_use") => out.push_call_with_why(
+                        token(&b["id"], 256),
+                        token(&b["name"], 128),
+                        &b["input"],
+                        ts,
+                        line,
+                    ),
+                    _ => {}
+                }
             }
         }
         Some("user") => {
@@ -1066,8 +1211,9 @@ pub(crate) fn write(
     }
     let transcript = transcript.to_str().ok_or(Error::InvalidRequest)?;
     let mut insert = conn.prepare(
-        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref, secret, unsearched)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
+        "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref, secret, unsearched,
+                                  why, why_line, why_offset, why_len, why_sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id) DO NOTHING",
     )?;
     // A repeated id keeps its first call, but a result may belong to either.
     let mut doubt = conn.prepare(
@@ -1081,6 +1227,15 @@ pub(crate) fn write(
         .filter(|c| !ex.wrappers.is_redundant(&c.call_id))
     {
         let line = crate::beliefs::sql_integer(c.line)?;
+        let why = c.why.as_ref();
+        let pointer = match why {
+            Some(w) => (
+                Some(crate::beliefs::sql_integer(w.line)?),
+                Some(i64::try_from(w.offset).map_err(|_| Error::TooLarge)?),
+                Some(i64::try_from(w.len).map_err(|_| Error::TooLarge)?),
+            ),
+            None => (None, None, None),
+        };
         if insert.execute(params![
             sid,
             c.call_id,
@@ -1092,7 +1247,12 @@ pub(crate) fn write(
             line,
             call_ref(&c.call_id),
             c.secret,
-            c.unsearched
+            c.unsearched,
+            why.map(|w| w.text.as_str()),
+            pointer.0,
+            pointer.1,
+            pointer.2,
+            why.map(|w| w.sha256.as_str())
         ])? == 1
         {
             fts.execute(params![conn.last_insert_rowid(), c.tool, c.action])?;
@@ -1249,18 +1409,30 @@ pub(crate) fn output_text(v: &Value, call_id: &str) -> Option<String> {
         .map(|b| block_text(&b["content"]))
 }
 
-/// Read a call's result back from its transcript. Only transcripts under the
-/// configured provider directories are read, and only the recorded bytes; the
-/// hash decides whether they are still the bytes that were indexed.
-fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
-    let (Some(offset), Some(len), Some(sha)) = (
-        row.result_offset,
-        row.result_len,
-        row.result_sha256.as_deref(),
-    ) else {
-        return Ok(Resolved::Pending);
-    };
-    let path = Path::new(&row.transcript);
+/// What a stored pointer reads back as.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Pointer {
+    /// The recorded bytes, still hashing to the recorded SHA-256.
+    Intact(Vec<u8>),
+    /// The file is there but the bytes at the pointer differ or are gone.
+    Changed,
+    /// The transcript is gone.
+    Missing,
+}
+
+/// Read the bytes a pointer names (byte offset, length, SHA-256 of one
+/// transcript line). Only transcripts under the configured provider
+/// directories are read, and only the recorded bytes; the hash decides whether
+/// they are still the bytes that were indexed. Shared by `session --call`
+/// (a result pointer) and `lore events --verify` (a result or a why pointer).
+pub(crate) fn read_pointer(
+    cfg: &Config,
+    transcript: &str,
+    offset: i64,
+    len: i64,
+    sha: &str,
+) -> Result<Pointer> {
+    let path = Path::new(transcript);
     if !path.is_absolute()
         || !(path.starts_with(&cfg.projects)
             || path.starts_with(&cfg.codex_sessions)
@@ -1278,18 +1450,36 @@ fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
     }
     let file = match crate::files::open_regular_if_exists(path, MAX_TRANSCRIPT_BYTES) {
         Ok(Some(file)) => file,
-        Ok(None) | Err(Error::Unavailable) => return Ok(Resolved::Missing),
+        Ok(None) | Err(Error::Unavailable) => return Ok(Pointer::Missing),
         Err(error) => return Err(error),
     };
     let mut buf = vec![0u8; len as usize];
     match file.read_exact_at(&mut buf, offset) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Resolved::Changed),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Pointer::Changed),
         Err(e) => return Err(e.into()),
     }
-    if crate::digest(&buf) != sha {
-        return Ok(Resolved::Changed);
-    }
+    Ok(if crate::digest(&buf) == sha {
+        Pointer::Intact(buf)
+    } else {
+        Pointer::Changed
+    })
+}
+
+/// Read a call's result back from its transcript, through `read_pointer`.
+fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
+    let (Some(offset), Some(len), Some(sha)) = (
+        row.result_offset,
+        row.result_len,
+        row.result_sha256.as_deref(),
+    ) else {
+        return Ok(Resolved::Pending);
+    };
+    let buf = match read_pointer(cfg, &row.transcript, offset, len, sha)? {
+        Pointer::Intact(buf) => buf,
+        Pointer::Changed => return Ok(Resolved::Changed),
+        Pointer::Missing => return Ok(Resolved::Missing),
+    };
     let Ok(raw) = std::str::from_utf8(&buf) else {
         return Ok(Resolved::Changed);
     };
@@ -3119,5 +3309,664 @@ mod tests {
             .query_map([], |r| r.get::<_, String>(0))
             .unwrap()
             .any(|text| text.unwrap().contains("example-value")));
+    }
+}
+
+/// The stated reason kept with a Claude Code call (`why`), its pointer, the
+/// additive schema change, and what stays out of search, sync and `msg`.
+#[cfg(test)]
+mod why_tests {
+    use super::*;
+    use std::fs;
+
+    const SECRET: &str = "sk-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+
+    fn fixture() -> (tempfile::TempDir, Config, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::for_root(temp.path().join("lore"));
+        cfg.sync.enabled = true;
+        cfg.sync.classes = ["sessions".into(), "beliefs".into()].into_iter().collect();
+        let slug = config::project_slug(temp.path());
+        (temp, cfg, slug)
+    }
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+    fn transcript(cfg: &Config, slug: &str, sid: &str, body: &str) -> std::path::PathBuf {
+        let dir = cfg.projects.join(slug);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{sid}.jsonl"));
+        fs::write(&path, body).unwrap();
+        path
+    }
+    fn text(t: &str) -> Value {
+        json!({"type":"assistant","timestamp":"2026-12-19T10:00:00Z","message":{"content":[{"type":"text","text":t}]}})
+    }
+    fn thinking(t: &str) -> Value {
+        json!({"type":"assistant","timestamp":"2026-12-19T10:00:00Z","message":{"content":[{"type":"thinking","thinking":t,"signature":"x"}]}})
+    }
+    fn call(id: &str) -> Value {
+        json!({"type":"assistant","timestamp":"2026-12-19T10:00:01Z","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":format!("make {id}")}}]}})
+    }
+    fn result(id: &str) -> Value {
+        json!({"type":"user","timestamp":"2026-12-19T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"done","is_error":false}]}})
+    }
+    fn prompt(t: &str) -> Value {
+        json!({"type":"user","timestamp":"2026-12-19T10:00:00Z","message":{"content":t}})
+    }
+    fn prompt_blocks(t: &str) -> Value {
+        json!({"type":"user","timestamp":"2026-12-19T10:00:00Z","message":{"content":[{"type":"text","text":t}]}})
+    }
+    fn sidechain(mut v: Value) -> Value {
+        v["isSidechain"] = json!(true);
+        v
+    }
+    fn lines(records: &[Value]) -> String {
+        records.iter().map(|v| format!("{v}\n")).collect()
+    }
+    /// The extractor as the indexer drives it: line numbers from 1, offsets
+    /// running over the raw lines.
+    fn extracted(records: &[Value]) -> Extracted {
+        let mut out = Extracted::default();
+        let mut offset = 0u64;
+        for (n, v) in records.iter().enumerate() {
+            let raw = format!("{v}\n");
+            extract(&mut out, v, &raw, n + 1, offset, false);
+            offset += raw.len() as u64;
+        }
+        out
+    }
+    fn why<'a>(ex: &'a Extracted, id: &str) -> Option<&'a Why> {
+        ex.calls
+            .iter()
+            .find(|c| c.call_id == id)
+            .unwrap_or_else(|| panic!("no call {id}"))
+            .why
+            .as_ref()
+    }
+    fn text_of<'a>(ex: &'a Extracted, id: &str) -> Option<&'a str> {
+        why(ex, id).map(|w| w.text.as_str())
+    }
+
+    #[test]
+    fn text_then_one_call_takes_the_text_and_a_pointer_to_its_line() {
+        let records = [prompt("go"), text("Run the build first."), call("c1")];
+        let ex = extracted(&records);
+        let w = why(&ex, "c1").unwrap();
+        assert_eq!(w.text, "Run the build first.");
+        // The pointer names the text record, not the call record.
+        let raw = format!("{}\n", records[1]);
+        let before = format!("{}\n", records[0]).len() as u64;
+        assert_eq!((w.line, w.offset, w.len), (2, before, raw.len() as u64));
+        assert_eq!(w.sha256, crate::digest(raw.as_bytes()));
+    }
+
+    #[test]
+    fn parallel_calls_after_one_text_share_it() {
+        let ex = extracted(&[prompt("go"), text("Checking both."), call("a"), call("b")]);
+        assert_eq!(text_of(&ex, "a"), Some("Checking both."));
+        assert_eq!(text_of(&ex, "b"), Some("Checking both."));
+        assert_eq!(why(&ex, "a").unwrap().sha256, why(&ex, "b").unwrap().sha256);
+        assert_eq!(why(&ex, "a").unwrap().line, 2);
+    }
+
+    #[test]
+    fn two_texts_then_a_call_the_later_one_wins() {
+        let ex = extracted(&[text("First idea."), text("Better idea."), call("c1")]);
+        let w = why(&ex, "c1").unwrap();
+        assert_eq!((w.text.as_str(), w.line), ("Better idea.", 2));
+    }
+
+    #[test]
+    fn a_call_with_no_text_has_no_why() {
+        let ex = extracted(&[prompt("go"), call("c1")]);
+        assert!(why(&ex, "c1").is_none());
+        assert!(extracted(&[call("c1")]).calls[0].why.is_none());
+    }
+
+    #[test]
+    fn a_text_between_two_calls_belongs_to_the_second_only() {
+        let ex = extracted(&[text("One."), call("a"), text("Two."), call("b")]);
+        assert_eq!(text_of(&ex, "a"), Some("One."));
+        assert_eq!(text_of(&ex, "b"), Some("Two."));
+    }
+
+    #[test]
+    fn sidechain_records_are_skipped_and_do_not_clear_the_text() {
+        // A subagent's text is not the reason for the main thread's call.
+        let ex = extracted(&[sidechain(text("Subagent speaking.")), call("a")]);
+        assert!(why(&ex, "a").is_none());
+        // Its user record is not a prompt of the main thread.
+        let ex = extracted(&[
+            text("Main reason."),
+            sidechain(prompt("subagent prompt")),
+            sidechain(result("x")),
+            call("a"),
+        ]);
+        assert_eq!(text_of(&ex, "a"), Some("Main reason."));
+        // Its calls are not indexed at all, as before.
+        let ex = extracted(&[text("Main reason."), sidechain(call("side"))]);
+        assert!(ex.calls.is_empty());
+    }
+
+    #[test]
+    fn a_tool_result_between_text_and_call_clears_the_text() {
+        let ex = extracted(&[text("Reason for a."), call("a"), result("a"), call("b")]);
+        assert_eq!(text_of(&ex, "a"), Some("Reason for a."));
+        assert!(why(&ex, "b").is_none());
+    }
+
+    #[test]
+    fn a_plain_string_prompt_clears_the_text_too() {
+        // The content of a prompt is a string, which the block loop never sees.
+        let ex = extracted(&[text("Stale."), prompt("new task"), call("a")]);
+        assert!(why(&ex, "a").is_none());
+        let ex = extracted(&[text("Stale."), prompt_blocks("new task"), call("a")]);
+        assert!(why(&ex, "a").is_none());
+    }
+
+    #[test]
+    fn thinking_is_never_stored() {
+        let ex = extracted(&[thinking("private chain of thought"), call("a")]);
+        assert!(why(&ex, "a").is_none());
+        // Thinking neither replaces nor clears visible text.
+        let ex = extracted(&[
+            text("Visible."),
+            thinking("private chain of thought"),
+            call("a"),
+        ]);
+        assert_eq!(text_of(&ex, "a"), Some("Visible."));
+        let mixed = json!({"type":"assistant","message":{"content":[
+            {"type":"thinking","thinking":"private chain of thought"},
+            {"type":"text","text":"Visible."},
+            {"type":"tool_use","id":"a","name":"Bash","input":{"command":"make a"}}]}});
+        let ex = extracted(&[mixed]);
+        assert_eq!(text_of(&ex, "a"), Some("Visible."));
+        assert!(!format!("{ex:?}").contains("private chain"));
+    }
+
+    #[test]
+    fn text_and_call_in_one_record_are_read_in_block_order() {
+        let both = json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"early","name":"Bash","input":{"command":"make early"}},
+            {"type":"text","text":"Then this."},
+            {"type":"tool_use","id":"late","name":"Bash","input":{"command":"make late"}}]}});
+        let ex = extracted(&[both]);
+        assert!(why(&ex, "early").is_none());
+        assert_eq!(text_of(&ex, "late"), Some("Then this."));
+        assert_eq!(why(&ex, "late").unwrap().line, 1);
+    }
+
+    #[test]
+    fn blank_text_is_not_a_reason_and_leaves_an_earlier_one() {
+        let ex = extracted(&[text("Real reason."), text("  \n "), call("a")]);
+        assert_eq!(text_of(&ex, "a"), Some("Real reason."));
+        assert!(why(&extracted(&[text(" "), call("a")]), "a").is_none());
+    }
+
+    #[test]
+    fn a_planted_secret_is_stored_as_the_placeholder() {
+        let ex = extracted(&[
+            text(&format!(
+                "Using key {SECRET} and password=hunter2hunter2 now."
+            )),
+            call("a"),
+        ]);
+        let stored = text_of(&ex, "a").unwrap();
+        assert!(stored.contains("[REDACTED:"), "{stored}");
+        assert!(
+            !stored.contains(SECRET) && !stored.contains("hunter2"),
+            "{stored}"
+        );
+        // The new scrubber rules apply to the why as to an action line.
+        let ex = extracted(&[
+            text("curl --token abc123 -H 'x-api-key: abc123'"),
+            call("a"),
+        ]);
+        assert_eq!(
+            text_of(&ex, "a"),
+            Some("curl --token [REDACTED:value] -H 'x-api-key: [REDACTED:value]'")
+        );
+    }
+
+    #[test]
+    fn the_text_is_one_line_and_cut_on_a_word_boundary() {
+        let ex = extracted(&[text("first\n\nsecond   line\tthird"), call("a")]);
+        assert_eq!(text_of(&ex, "a"), Some("first second line third"));
+
+        let words = "word ".repeat(200);
+        let ex = extracted(&[text(&words), call("a")]);
+        let cut = text_of(&ex, "a").unwrap();
+        assert!(
+            cut.chars().count() <= WHY_CHARS && cut.ends_with("word…"),
+            "{cut}"
+        );
+        assert!(cut.trim_end_matches('…').split(' ').all(|w| w == "word"));
+
+        // A word that straddles the limit is dropped whole.
+        let straddle = format!("{}straddling tail", "abc ".repeat(123));
+        let cut = text_of(&extracted(&[text(&straddle), call("a")]), "a")
+            .unwrap()
+            .to_owned();
+        assert_eq!(cut, format!("{}…", "abc ".repeat(123).trim_end()));
+
+        // No space to cut at: cut where it stands.
+        let cut = text_of(&extracted(&[text(&"x-".repeat(450)), call("a")]), "a")
+            .unwrap()
+            .to_owned();
+        assert_eq!(cut.chars().count(), WHY_CHARS);
+        assert!(cut.ends_with('…'));
+
+        // Exactly the limit is kept whole; multi-byte characters count once.
+        let exact = "é".repeat(WHY_CHARS);
+        assert_eq!(
+            text_of(&extracted(&[text(&exact), call("a")]), "a"),
+            Some(exact.as_str())
+        );
+        let wide = "é".repeat(WHY_CHARS + 1);
+        assert_eq!(
+            text_of(&extracted(&[text(&wide), call("a")]), "a")
+                .unwrap()
+                .chars()
+                .count(),
+            WHY_CHARS
+        );
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_scrubbed_is_not_stored_and_the_call_is_kept() {
+        // Past the scrubber's frame limit: `scrub` refuses it.
+        let huge = "a ".repeat(crate::MAX_FRAME_BYTES);
+        let mut ex = Extracted {
+            text: Some(StatedText {
+                raw: huge,
+                line: 1,
+                offset: 0,
+                len: 1,
+                sha256: "x".into(),
+                why: None,
+            }),
+            ..Extracted::default()
+        };
+        ex.push_call_with_why(
+            Some("a".into()),
+            Some("Bash".into()),
+            &json!({"command":"make a"}),
+            "",
+            2,
+        );
+        assert_eq!(ex.calls.len(), 1);
+        assert!(ex.calls[0].why.is_none());
+    }
+
+    #[test]
+    fn other_harnesses_store_no_why() {
+        // oh-my-pi: text and a toolCall in one assistant message.
+        let omp = json!({"type":"message","message":{"role":"assistant","content":[
+            {"type":"text","text":"Reason in omp."},
+            {"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"make"}}]}});
+        let mut ex = Extracted::default();
+        extract_omp(&mut ex, &omp, "raw\n", 1, 0);
+        assert_eq!(ex.calls.len(), 1);
+        assert!(ex.calls[0].why.is_none());
+        // Codex: an assistant message, then a function call.
+        let mut ex = Extracted::default();
+        let said = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reason in codex."}]}});
+        let called = json!({"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"call_1","arguments":"{\"command\":\"make\"}"}});
+        extract(&mut ex, &said, "raw\n", 1, 0, true);
+        extract(&mut ex, &called, "raw\n", 2, 5, true);
+        assert_eq!(ex.calls.len(), 1);
+        assert!(ex.calls[0].why.is_none());
+        // DOXA: a tool_call record.
+        let mut ex = Extracted::default();
+        extract(&mut ex, &text("Reason."), "raw\n", 1, 0, false);
+        let doxa =
+            json!({"type":"tool_call","data":{"id":"d1","name":"Bash","input":{"command":"make"}}});
+        extract(&mut ex, &doxa, "raw\n", 2, 5, false);
+        assert_eq!(ex.calls.len(), 1);
+        assert!(ex.calls[0].why.is_none());
+    }
+
+    #[test]
+    fn indexing_stores_the_why_and_the_pointer_and_keeps_it_out_of_search_and_sync() {
+        let (_temp, cfg, slug) = fixture();
+        let said = "Checking whyneedle before the deploy.";
+        let records = [
+            prompt("deploy it"),
+            text(said),
+            call("toolu_1"),
+            result("toolu_1"),
+        ];
+        let path = transcript(&cfg, &slug, "s1", &lines(&records));
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        let row: (String, i64, i64, i64, String) = conn
+            .query_row(
+                "SELECT why, why_line, why_offset, why_len, why_sha256 FROM tool_actions WHERE call_id='toolu_1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row.0, said);
+        let bytes = fs::read(&path).unwrap();
+        let slice = &bytes[row.2 as usize..(row.2 + row.3) as usize];
+        assert_eq!(crate::digest(slice), row.4);
+        assert_eq!(row.1, 2);
+        assert!(std::str::from_utf8(slice).unwrap().contains(said));
+
+        // Not in the call index: `search --actions` finds the command, not the why.
+        let hits = search(&cfg, &json!({"cwd":"/elsewhere","query":"whyneedle"})).unwrap();
+        assert!(hits.as_array().unwrap().is_empty(), "{hits:?}");
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_action_fts WHERE tool_action_fts MATCH 'whyneedle'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE call_id='toolu_1'"
+            ),
+            1
+        );
+        // The text is an ordinary assistant message in `msg`, as it always was.
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM msg WHERE content LIKE '%whyneedle%'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn writing_actions_with_a_why_adds_nothing_to_msg_or_the_sync_log() {
+        let (_temp, cfg, slug) = fixture();
+        let ex = extracted(&[text("Unique whyneedle reason."), call("toolu_1")]);
+        let conn = store::connect(&cfg).unwrap();
+        ensure(&conn).unwrap();
+        let tables = |conn: &Connection| {
+            (
+                count(conn, "SELECT count(*) FROM sync_ops"),
+                count(conn, "SELECT count(*) FROM msg"),
+                count(conn, "SELECT count(*) FROM tool_action_fts"),
+            )
+        };
+        let before = tables(&conn);
+        write(&cfg, &conn, "s1", &slug, Path::new("/x/s1.jsonl"), &ex).unwrap();
+        let after = tables(&conn);
+        assert_eq!((after.0, after.1), (before.0, before.1));
+        assert_eq!(after.2, before.2 + 1);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why IS NOT NULL"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM sync_ops WHERE payload LIKE '%whyneedle%'"
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn deleting_a_session_removes_its_why_with_the_rows() {
+        let (_temp, cfg, slug) = fixture();
+        let conn = store::connect(&cfg).unwrap();
+        ensure(&conn).unwrap();
+        for sid in ["s1", "s2"] {
+            let ex = extracted(&[text(&format!("Reason in {sid}.")), call("toolu_1")]);
+            write(&cfg, &conn, sid, &slug, Path::new("/x/y.jsonl"), &ex).unwrap();
+        }
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why IS NOT NULL"
+            ),
+            2
+        );
+        delete_session(&conn, "s1").unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE session_id='s1'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why LIKE '%s1%'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why LIKE '%s2%'"
+            ),
+            1
+        );
+        // Every other way a session's actions go: a forced re-index of a
+        // vanished transcript, and `reset --index`.
+        let path = transcript(
+            &cfg,
+            &slug,
+            "s3",
+            &lines(&[text("Reason s3."), call("toolu_9")]),
+        );
+        crate::index::index(&cfg, &json!({})).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why LIKE '%s3%'"
+            ),
+            1
+        );
+        fs::write(&path, lines(&[call("toolu_9")])).unwrap();
+        crate::index::index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why LIKE '%s3%'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE session_id='s3'"
+            ),
+            1
+        );
+        conn.execute_batch("DELETE FROM tool_action_fts; DELETE FROM tool_actions")
+            .unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why IS NOT NULL"
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn a_forced_reindex_fills_the_why_of_rows_indexed_before() {
+        let (_temp, cfg, slug) = fixture();
+        transcript(
+            &cfg,
+            &slug,
+            "s1",
+            &lines(&[text("Old reason."), call("toolu_1")]),
+        );
+        crate::index::index(&cfg, &json!({})).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        // What an earlier build left: the row, with the columns empty.
+        conn.execute_batch(
+            "UPDATE tool_actions SET why=NULL, why_line=NULL, why_offset=NULL, why_len=NULL, why_sha256=NULL",
+        )
+        .unwrap();
+        crate::index::index(&cfg, &json!({})).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why IS NOT NULL"
+            ),
+            0
+        );
+        crate::index::index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why='Old reason.'"
+            ),
+            1
+        );
+    }
+
+    /// The previous release's `tool_actions`: no why columns.
+    const PREVIOUS_SCHEMA: &str = "
+        CREATE TABLE tool_actions (
+            id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, call_id TEXT NOT NULL,
+            project TEXT NOT NULL, transcript TEXT NOT NULL, ts TEXT, tool TEXT NOT NULL,
+            action TEXT NOT NULL, call_line INTEGER NOT NULL, result_line INTEGER,
+            result_offset INTEGER, result_len INTEGER, result_sha256 TEXT, is_error INTEGER,
+            secret INTEGER, unsearched INTEGER, call_ref TEXT,
+            UNIQUE (session_id, call_id));
+        INSERT INTO tool_actions(session_id, call_id, project, transcript, tool, action, call_line, call_ref)
+            VALUES ('old', 'toolu_old', 'p', '/t/old.jsonl', 'Bash', 'make old', 3, 'deadbeef');";
+
+    #[test]
+    fn a_store_from_the_previous_schema_gains_the_columns_and_keeps_working() {
+        let (_temp, cfg, slug) = fixture();
+        let conn = store::connect(&cfg).unwrap();
+        conn.execute_batch(PREVIOUS_SCHEMA).unwrap();
+        let columns = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT name FROM pragma_table_info('tool_actions') ORDER BY cid")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap()
+        };
+        assert!(!columns(&conn).contains(&"why".to_owned()));
+        ensure(&conn).unwrap();
+        ensure(&conn).unwrap();
+        let after = columns(&conn);
+        for (column, _) in WHY_COLUMNS {
+            assert_eq!(after.iter().filter(|c| *c == column).count(), 1, "{column}");
+        }
+        // The old row reads back, with NULL where it has no why.
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM tool_actions WHERE call_id='toolu_old' AND why IS NULL AND why_sha256 IS NULL"),
+            1
+        );
+        // The new build adds a row with a why next to it.
+        let ex = extracted(&[text("New reason."), call("toolu_new")]);
+        write(&cfg, &conn, "new", &slug, Path::new("/t/new.jsonl"), &ex).unwrap();
+        let reasons: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT call_id, why FROM tool_actions ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            reasons,
+            [
+                ("toolu_old".into(), None),
+                ("toolu_new".into(), Some("New reason.".into()))
+            ]
+        );
+    }
+
+    #[test]
+    fn an_older_build_that_names_its_columns_still_reads_and_writes_the_new_store() {
+        let (_temp, cfg, _slug) = fixture();
+        let conn = store::connect(&cfg).unwrap();
+        ensure(&conn).unwrap();
+        let ex = extracted(&[text("New reason."), call("toolu_new")]);
+        write(&cfg, &conn, "new", "p", Path::new("/t/new.jsonl"), &ex).unwrap();
+        // The previous release's INSERT and SELECT, verbatim.
+        conn.execute(
+            "INSERT INTO tool_actions(session_id, call_id, project, transcript, ts, tool, action, call_line, call_ref, secret, unsearched)
+             VALUES ('older', 'toolu_older', 'p', '/t/o.jsonl', NULL, 'Bash', 'make older', 1, 'cafef00d', 0, 0)
+             ON CONFLICT(session_id, call_id) DO NOTHING",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tool_actions SET result_line=?, result_offset=?, result_len=?, result_sha256=?, is_error=coalesce(?, is_error)
+             WHERE session_id=? AND call_id=?",
+            params![2, 10, 20, "sha", false, "older", "toolu_older"],
+        )
+        .unwrap();
+        let read: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (SELECT session_id, call_id, tool, action, transcript, call_line, result_offset, result_len, result_sha256, is_error, secret FROM tool_actions)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(read, 2);
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM tool_actions WHERE why IS NULL"),
+            1
+        );
+        // And the new build's `ensure` after the old build wrote is a no-op.
+        ensure(&conn).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM tool_actions"), 2);
+    }
+
+    #[test]
+    fn a_live_increment_starts_without_the_text_of_the_one_before() {
+        // Pins a limit: a text indexed in one live increment does not reach a
+        // call that arrives in the next, so that call has no why until a
+        // forced re-index reads the whole transcript.
+        let (_temp, cfg, slug) = fixture();
+        let path = transcript(
+            &cfg,
+            &slug,
+            "s1",
+            &lines(&[prompt("go"), text("Reason across the cut.")]),
+        );
+        let conn = store::connect(&cfg).unwrap();
+        let open = || crate::files::open_regular(&path, MAX_TRANSCRIPT_BYTES).unwrap();
+        crate::index::index_live_fd(&cfg, &conn, &open(), &path).unwrap();
+        let mut body = fs::read_to_string(&path).unwrap();
+        body.push_str(&lines(&[call("toolu_1")]));
+        fs::write(&path, &body).unwrap();
+        crate::index::index_live_fd(&cfg, &conn, &open(), &path).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE call_id='toolu_1' AND why IS NULL"
+            ),
+            1
+        );
+        crate::index::index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM tool_actions WHERE why='Reason across the cut.'"
+            ),
+            1
+        );
+        // Text and call in the same increment do reach each other.
+        let mut body = fs::read_to_string(&path).unwrap();
+        body.push_str(&lines(&[
+            result("toolu_1"),
+            text("Second reason."),
+            call("toolu_2"),
+        ]));
+        fs::write(&path, &body).unwrap();
+        crate::index::index_live_fd(&cfg, &conn, &open(), &path).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM tool_actions WHERE call_id='toolu_2' AND why='Second reason.'"), 1);
     }
 }
