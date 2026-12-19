@@ -218,6 +218,25 @@ pub fn changes_since(root: &Path, base: Option<&str>) -> Changes {
     }
 }
 
+/// Is `rel` ignored by git? `None` when `root` is not in a git work tree.
+pub fn git_ignores(root: &Path, rel: &str) -> Option<bool> {
+    let out = Command::new("git")
+        .args(["check-ignore", "-q", "--", rel])
+        .current_dir(root)
+        .env("LC_ALL", "C")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    match out.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
 /// Make an event path relative to the project root. `None` when the path is
 /// outside the root (outside paths are reported as they are by the caller).
 pub fn relative_to_root(root: &Path, path: &str) -> Option<String> {

@@ -5,8 +5,12 @@
 //! reads the environment. Nothing in the library reads environment variables,
 //! so tests inject the clock, the command runner, the caller classification
 //! and the state directory.
+pub mod approve;
 pub mod checks;
 pub mod contract;
+pub mod gate;
+pub mod plan;
+pub mod report;
 pub mod scope;
 pub mod state;
 pub mod testing;
