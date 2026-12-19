@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.62.50 — 2026-12-20
+
+**Event log**
+
+- Add **`lore events`**, a read-only, local list of decisions, actions and results from the tool-call
+  store (`--session`, `--kind`, `--failed`, `--since`, `--verify`, `--json`). It is not in search or sync.
+- Keep the stated reason of each Claude Code tool call (the last visible assistant text since the
+  user's last message, scrubbed, 500 characters) with a transcript pointer in five **`tool_actions`** columns.
+
+**Scrubbing**
+
+- Redact `--token`-style flags whose value follows a space, `x-api-key`-style headers, `Cookie` and
+  `Set-Cookie` lines and standalone 32-digit hex keys, in **`scrub.rs`** and **`scrub.py`** alike (94 shared cases).
+
+**Keel**
+
+- Add **`rust/keel`**, a separate opt-in Stop-hook gate that holds an agent loop to approved objectives,
+  KPIs and specs (`docs/keel.md`). Build it with `cargo build --release -p keel`.
+
+**Plugin hooks**
+
+- Raise **`MIN_CARRIER_VERSION`** to `0.62.50`. Install `lore-rs` 0.62.50 or newer before enabling the
+  updated hooks; older carriers lack `lore events` and the new scrub rules.
+
+**Not covered**
+
+- Only Claude Code stores a stated reason (25–31% of calls have one on real transcripts); Codex,
+  oh-my-pi, DOXA and Antigravity store none. Keel registers no hooks and `./task install` does not build it.
+- A scrub side effect: `--token` in prose is redacted, and an id like `chatcmpl-tool-<32 hex>` now counts
+  as a secret, so tool observations reject it.
+
 ## 0.62.49 — 2026-12-15
 
 **Plugin hooks**
