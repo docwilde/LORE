@@ -170,6 +170,40 @@ impl Env {
         )
     }
 
+    /// Run `keel stop` with an arbitrary working directory in the payload.
+    pub fn stop_from(&self, cwd: &Path) -> (i32, String) {
+        let payload = serde_json::json!({
+            "session_id": "s1",
+            "transcript_path": "/dev/null",
+            "cwd": cwd,
+            "hook_event_name": "Stop",
+            "stop_hook_active": false,
+        })
+        .to_string();
+        let mut c = self.cmd(&["stop"]);
+        c.current_dir(cwd);
+        let out = run_with(c, &payload);
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )
+    }
+
+    /// Feed a successful file-writing tool event to `keel event`.
+    pub fn write_event(&self, tool: &str, file_path: &Path) {
+        let payload = serde_json::json!({
+            "session_id": "s1",
+            "cwd": self.proj,
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": {"file_path": file_path},
+            "tool_response": {},
+        })
+        .to_string();
+        let o = self.run(&["event"], &payload);
+        assert_eq!(o.status.code(), Some(0));
+    }
+
     pub fn db(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.proj.join(".keel/keel.db")).unwrap()
     }

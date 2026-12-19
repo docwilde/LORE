@@ -384,9 +384,11 @@ fn cmd_import(args: &Args) {
 fn cmd_approve() {
     let (c, t) = require_human_or_exit();
     let paths = project_paths();
-    let text = ok(review::render(&paths));
+    // One read: the review, the prefix and the approval all use these bytes.
+    let bytes = ok(approve::read_contract(&paths));
+    let text = ok(review::render_bytes(&paths, &bytes));
     print!("{text}");
-    let prepared = ok(approve::prepare(&paths));
+    let prepared = ok(approve::prepare_bytes(&bytes));
     let prefix = approve::confirmation_prefix(&prepared.sha256).to_string();
     print!(
         "\nThis approves the contract above and runs its KPI measures once for the baseline.\n\
@@ -395,13 +397,14 @@ Type the first 8 hex digits of the contract hash ({prefix}) to approve, anything
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
-    let approved = ok(approve::approve(
+    let approved = ok(approve::approve_bytes(
         &paths,
         &c,
         &t,
         &line,
         &SystemClock,
         &ShellRunner,
+        &bytes,
     ));
     println!(
         "\nApproved {} (approval #{}).",

@@ -248,3 +248,37 @@ fn an_unapproved_keel_toml_is_not_changed_by_failed_approvals() {
     );
     assert_eq!(env.read("keel.toml"), text);
 }
+
+#[test]
+fn the_approval_stores_the_bytes_the_human_was_shown_not_a_later_file() {
+    let env = Env::git_repo();
+    let (shown, prefix) = good(&env);
+    // keel.toml changes on disk after the review was rendered
+    env.write(
+        "keel.toml",
+        &shown.replace("echo 4", "touch SWAPPED; echo 4"),
+    );
+    approve::approve_bytes(
+        &env.paths(),
+        &Caller::Human,
+        &HUMAN,
+        &prefix,
+        &SystemClock,
+        &ShellRunner,
+        shown.as_bytes(),
+    )
+    .unwrap();
+    let store = ApprovedStore::open_existing(&env.paths(), 500)
+        .unwrap()
+        .unwrap();
+    let ap = store.latest().unwrap().unwrap();
+    assert_eq!(ap.contract, shown);
+    assert_eq!(ap.sha256, keel::contract::hash(shown.as_bytes()));
+    assert!(
+        !env.exists("SWAPPED"),
+        "the swapped command must not have run"
+    );
+    // the file on disk differs from the approval, so the gate calls it tamper
+    let (_, out) = env.stop(None);
+    assert!(out.contains("keel restore"), "{out}");
+}

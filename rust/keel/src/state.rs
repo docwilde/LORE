@@ -5,6 +5,7 @@
 //! hook does not fail when tool calls overlap.
 use crate::checks::Evaluation;
 use crate::contract::Contract;
+use crate::scope::EventPath;
 use crate::util::project_id;
 use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -66,23 +67,27 @@ pub fn state_base(
     set(home).map(|h| PathBuf::from(h).join(".local/state/keel"))
 }
 
-/// Walk up from `start` to the nearest directory that has a `keel.toml`, a
-/// `.keel` directory or an approved store. An approved store without a
-/// `keel.toml` is how a deleted contract is noticed.
+/// Find the project root for `start`: the nearest ancestor that has an
+/// approved store, else the nearest one with a `keel.toml` or a `.keel`
+/// directory. An approved store without a `keel.toml` is how a deleted
+/// contract is noticed. A project nested inside an approved project is part
+/// of it.
 pub fn find_root(start: &Path, state_base: &Path) -> Option<PathBuf> {
     let start = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
-    for dir in start.ancestors() {
-        if dir.join("keel.toml").is_file()
-            || dir.join(".keel").is_dir()
-            || state_base
-                .join(project_id(dir))
-                .join("approved.db")
-                .is_file()
-        {
-            return Some(dir.to_path_buf());
-        }
+    // The nearest approved project wins: a stray keel.toml or .keel/ in a
+    // subdirectory must not turn the gate of the project around it off.
+    if let Some(dir) = start.ancestors().find(|dir| {
+        state_base
+            .join(project_id(dir))
+            .join("approved.db")
+            .is_file()
+    }) {
+        return Some(dir.to_path_buf());
     }
-    None
+    start
+        .ancestors()
+        .find(|dir| dir.join("keel.toml").is_file() || dir.join(".keel").is_dir())
+        .map(Path::to_path_buf)
 }
 
 // -------------------------------------------------------------- connection
@@ -348,6 +353,11 @@ pub struct EventRow {
     pub outcome: String,
     pub denied: bool,
     pub error: String,
+    /// For a file-writing tool: the resolved absolute path, kept only when the
+    /// scrubber leaves it unchanged (else empty).
+    pub scope_path: String,
+    /// For a file-writing tool: the resolved path is not under the project.
+    pub outside: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -444,7 +454,9 @@ CREATE TABLE IF NOT EXISTS events(
   target TEXT,
   outcome TEXT NOT NULL,
   denied INTEGER NOT NULL DEFAULT 0,
-  error TEXT
+  error TEXT,
+  scope_path TEXT NOT NULL DEFAULT '',
+  outside INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS steps(
   id TEXT PRIMARY KEY,
@@ -812,8 +824,8 @@ impl Db {
 
     pub fn insert_event(&self, e: &EventRow, iteration: u32) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO events(ts, iteration, session_id, tool, target, outcome, denied, error)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO events(ts, iteration, session_id, tool, target, outcome, denied, error, scope_path, outside)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 e.ts,
                 iteration,
@@ -822,7 +834,9 @@ impl Db {
                 e.target,
                 e.outcome,
                 e.denied as i64,
-                e.error
+                e.error,
+                e.scope_path,
+                e.outside as i64
             ],
         )?;
         Ok(())
@@ -852,12 +866,19 @@ impl Db {
     }
 
     /// Paths of successful file-writing tool calls since `ts`.
-    pub fn written_paths_since(&self, ts: i64) -> Result<Vec<String>> {
+    pub fn written_paths_since(&self, ts: i64) -> Result<Vec<EventPath>> {
         let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT target FROM events
-             WHERE ts>=?1 AND outcome='ok' AND target<>'' AND tool IN ('Write','Edit','MultiEdit','NotebookEdit')",
+            "SELECT DISTINCT COALESCE(target, ''), scope_path, outside FROM events
+             WHERE ts>=?1 AND outcome='ok' AND (target<>'' OR scope_path<>'')
+               AND tool IN ('Write','Edit','MultiEdit','NotebookEdit')",
         )?;
-        let rows = stmt.query_map(params![ts], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![ts], |r| {
+            Ok(EventPath {
+                shown: r.get(0)?,
+                abs: r.get(1)?,
+                outside: r.get::<_, i64>(2)? != 0,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 

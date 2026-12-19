@@ -63,9 +63,18 @@ pub struct Prepared {
 
 /// Read `keel.toml`, parse and validate it. The error lists every problem.
 pub fn prepare(paths: &Paths) -> Result<Prepared> {
-    let bytes = std::fs::read(paths.contract())
-        .map_err(|e| Error(format!("cannot read {}: {e}", paths.contract().display())))?;
-    let contract = Contract::parse(&bytes).map_err(Error)?;
+    prepare_bytes(&read_contract(paths)?)
+}
+
+/// The bytes of `keel.toml`, read once.
+pub fn read_contract(paths: &Paths) -> Result<Vec<u8>> {
+    std::fs::read(paths.contract())
+        .map_err(|e| Error(format!("cannot read {}: {e}", paths.contract().display())))
+}
+
+/// Parse and validate contract bytes already read.
+pub fn prepare_bytes(bytes: &[u8]) -> Result<Prepared> {
+    let contract = Contract::parse(bytes).map_err(Error)?;
     let problems = contract::validate(&contract);
     if !problems.is_empty() {
         return Err(Error(format!(
@@ -73,9 +82,9 @@ pub fn prepare(paths: &Paths) -> Result<Prepared> {
             problems.join("\n  - ")
         )));
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = String::from_utf8_lossy(bytes).into_owned();
     Ok(Prepared {
-        sha256: contract::hash(&bytes),
+        sha256: contract::hash(bytes),
         warnings: contract::warnings(&contract),
         text,
         contract,
@@ -106,8 +115,29 @@ pub fn approve(
     clock: &dyn Clock,
     runner: &dyn CheckRunner,
 ) -> Result<Approved> {
+    approve_bytes(
+        paths,
+        caller,
+        tty,
+        typed,
+        clock,
+        runner,
+        &read_contract(paths)?,
+    )
+}
+
+/// Approve the given contract bytes: the ones the human was shown.
+pub fn approve_bytes(
+    paths: &Paths,
+    caller: &Caller,
+    tty: &Tty,
+    typed: &str,
+    clock: &dyn Clock,
+    runner: &dyn CheckRunner,
+    bytes: &[u8],
+) -> Result<Approved> {
     require_human(caller, tty)?;
-    let prepared = prepare(paths)?;
+    let prepared = prepare_bytes(bytes)?;
     if !typed
         .trim()
         .eq_ignore_ascii_case(confirmation_prefix(&prepared.sha256))

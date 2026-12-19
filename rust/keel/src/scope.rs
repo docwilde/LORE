@@ -4,6 +4,13 @@
 //! (tracked changes since the approved base commit), untracked files from
 //! `git status --porcelain`, and the paths of successful Write/Edit events.
 //! `keel.toml` (guarded by the hash check) and `.keel/**` are never counted.
+//!
+//! Event paths are resolved when the event arrives (symlinks and `..`
+//! followed, then made absolute) and stored only if the scrubber leaves them
+//! unchanged. At evaluation an event path counts when the file still exists
+//! and git does not already report it: that is a file git ignores, or any
+//! file when the project is not a git work tree. A write that was reverted to
+//! the base content is not a change.
 use crate::contract::Scope;
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use sha2::{Digest, Sha256};
@@ -147,7 +154,7 @@ pub fn changes_since(root: &Path, base: Option<&str>) -> Changes {
     // Untracked files: `git status --porcelain` lists them as `?? path`.
     // `-z` keeps paths verbatim and `-uall` lists files, not collapsed dirs.
     let mut untracked: Vec<String> = Vec::new();
-    if let Some(status) = git(
+    let Some(status) = git(
         root,
         &[
             "status",
@@ -156,25 +163,26 @@ pub fn changes_since(root: &Path, base: Option<&str>) -> Changes {
             "--untracked-files=all",
             "--no-renames",
         ],
-    ) {
-        for entry in split_z(&status) {
-            if let Some(path) = entry.strip_prefix("?? ") {
-                // Porcelain v1 paths are relative to the repository root.
-                let rel = if prefix.is_empty() {
-                    Some(path)
-                } else {
-                    path.strip_prefix(prefix.as_str())
-                };
-                if let Some(rel) = rel {
-                    untracked.push(rel.to_string());
-                }
+    ) else {
+        return Changes::default();
+    };
+    for entry in split_z(&status) {
+        if let Some(path) = entry.strip_prefix("?? ") {
+            // Porcelain v1 paths are relative to the repository root.
+            let rel = if prefix.is_empty() {
+                Some(path)
+            } else {
+                path.strip_prefix(prefix.as_str())
+            };
+            if let Some(rel) = rel {
+                untracked.push(rel.to_string());
             }
         }
     }
     files.extend(untracked.iter().cloned());
 
     let mut hasher = Sha256::new();
-    if let Some(full) = git(
+    let Some(full) = git(
         root,
         &[
             "diff",
@@ -184,11 +192,12 @@ pub fn changes_since(root: &Path, base: Option<&str>) -> Changes {
             base,
             "--",
         ],
-    ) {
-        let cap = 8 * 1024 * 1024;
-        hasher.update(&full[..full.len().min(cap)]);
-        hasher.update(full.len().to_le_bytes());
-    }
+    ) else {
+        return Changes::default();
+    };
+    let cap = 8 * 1024 * 1024;
+    hasher.update(&full[..full.len().min(cap)]);
+    hasher.update(full.len().to_le_bytes());
     untracked.sort();
     for rel in untracked.iter().filter(|p| !is_ignored(p)).take(500) {
         hasher.update(rel.as_bytes());
@@ -237,22 +246,90 @@ pub fn git_ignores(root: &Path, rel: &str) -> Option<bool> {
     }
 }
 
-/// Make an event path relative to the project root. `None` when the path is
-/// outside the root (outside paths are reported as they are by the caller).
+/// Make an absolute path relative to the project root. `None` when the path
+/// is not under the root, or contains `..` or `.` components (callers pass
+/// paths that are already resolved).
 pub fn relative_to_root(root: &Path, path: &str) -> Option<String> {
     let p = Path::new(path);
-    if p.is_absolute() {
-        p.strip_prefix(root)
-            .ok()
-            .map(|r| r.to_string_lossy().replace('\\', "/"))
-    } else {
-        let s = path.trim_start_matches("./").replace('\\', "/");
-        if s == ".." || s.starts_with("../") {
-            None
-        } else {
-            Some(s)
-        }
+    if !p.is_absolute() {
+        return None;
     }
+    let rel = p.strip_prefix(root).ok()?;
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// Where a written file landed, relative to the project.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Located {
+    /// The resolved absolute path, or empty when the scrubber would alter it
+    /// (a long CamelCase segment reads as a token) or it is not text.
+    pub abs: String,
+    /// The resolved path is not under the project root, or could not be
+    /// resolved at all.
+    pub outside: bool,
+}
+
+/// Longest path kept for scope checking.
+const MAX_SCOPE_PATH: usize = 4096;
+
+/// Resolve the path of a Write/Edit event the way the operating system will:
+/// relative to the payload's working directory, `..` and symlinks followed.
+/// The file normally exists (the tool succeeded); when it no longer does, the
+/// nearest existing ancestor is resolved and the rest appended.
+pub fn locate(root: &Path, cwd: &Path, raw: &str) -> Located {
+    let joined = if Path::new(raw).is_absolute() {
+        Path::new(raw).to_path_buf()
+    } else {
+        cwd.join(raw)
+    };
+    let mut base = joined;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let resolved = loop {
+        match std::fs::canonicalize(&base) {
+            Ok(c) => break Some(c),
+            Err(_) => match (base.file_name(), base.parent()) {
+                (Some(name), Some(parent)) => {
+                    tail.push(name.to_os_string());
+                    base = parent.to_path_buf();
+                }
+                // Ends in `..`, or reached the filesystem root: unresolvable.
+                _ => break None,
+            },
+        }
+    };
+    let Some(mut abs) = resolved else {
+        return Located {
+            abs: String::new(),
+            outside: true,
+        };
+    };
+    for name in tail.into_iter().rev() {
+        abs.push(name);
+    }
+    let outside = !abs.starts_with(root);
+    let text = abs.to_string_lossy().into_owned();
+    let stable = text.len() <= MAX_SCOPE_PATH
+        && !text.chars().any(char::is_control)
+        && crate::util::scrub_text(&text) == text;
+    Located {
+        abs: if stable { text } else { String::new() },
+        outside,
+    }
+}
+
+/// One successful file-writing event, as stored.
+#[derive(Debug, Clone, Default)]
+pub struct EventPath {
+    /// The scrubbed, cut text shown to the agent.
+    pub shown: String,
+    pub abs: String,
+    pub outside: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -263,26 +340,101 @@ pub struct ScopeReport {
     pub changed: Vec<String>,
 }
 
+/// Which of `paths` does git ignore? `None` when git failed. One process for
+/// all paths; NUL-separated in and out so odd names survive.
+fn git_ignored_among(root: &Path, paths: &[String]) -> Option<std::collections::HashSet<String>> {
+    use std::io::Write;
+    if paths.is_empty() {
+        return Some(Default::default());
+    }
+    let mut child = Command::new("git")
+        .args(["check-ignore", "-z", "--stdin"])
+        .current_dir(root)
+        .env("LC_ALL", "C")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let input: Vec<u8> = paths
+        .iter()
+        .flat_map(|p| p.as_bytes().iter().copied().chain(std::iter::once(0)))
+        .collect();
+    // A writer thread keeps a large input from blocking against the output.
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    // Exit 0: some ignored. 1: none ignored. Anything else: git failed.
+    match out.status.code() {
+        Some(0) | Some(1) => Some(split_z(&out.stdout).into_iter().collect()),
+        _ => None,
+    }
+}
+
 /// Merge git changes with the paths written by Write/Edit events and check
-/// them against the scope. Event paths outside the root count as violations
-/// when a scope is configured.
+/// them against the scope.
+///
+/// `git_required` is true when the approval recorded a git base commit: a
+/// failing git then makes the scope unverifiable, which is a violation (an
+/// empty change list would let everything through).
 pub fn check(
     root: &Path,
     scope: Option<&Scope>,
     changes: &Changes,
-    event_paths: &[String],
+    event_paths: &[EventPath],
+    git_required: bool,
 ) -> Result<ScopeReport, String> {
     let mut changed: Vec<String> = changes.files.clone();
     let mut outside: Vec<String> = Vec::new();
-    for p in event_paths {
-        match relative_to_root(root, p) {
-            Some(rel) if !is_ignored(&rel) && !rel.is_empty() => changed.push(rel),
-            Some(_) => {}
-            None => outside.push(p.clone()),
+    let mut candidates: Vec<String> = Vec::new();
+    for ep in event_paths {
+        if ep.outside {
+            let alive = ep.abs.is_empty() || Path::new(&ep.abs).symlink_metadata().is_ok();
+            if alive {
+                outside.push(if ep.abs.is_empty() {
+                    ep.shown.clone()
+                } else {
+                    ep.abs.clone()
+                });
+            }
+            continue;
         }
+        // A path the scrubber would alter is not used: git reports the file
+        // unless it is ignored.
+        let Some(rel) = relative_to_root(root, &ep.abs) else {
+            continue;
+        };
+        if rel.is_empty() || is_ignored(&rel) || changes.files.binary_search(&rel).is_ok() {
+            continue;
+        }
+        if root.join(&rel).symlink_metadata().is_err() {
+            continue; // gone again; a tracked deletion is in the git list
+        }
+        candidates.push(rel);
+    }
+    candidates.sort();
+    candidates.dedup();
+    if changes.git_ok {
+        // Git knows the base: an existing file that git does not list is
+        // either reverted to the base (not a change) or git-ignored (which
+        // git cannot see, so the event is the only evidence).
+        match git_ignored_among(root, &candidates) {
+            Some(ignored) => {
+                changed.extend(candidates.into_iter().filter(|c| ignored.contains(c)));
+            }
+            None => changed.extend(candidates),
+        }
+    } else {
+        changed.extend(candidates);
     }
     changed.sort();
     changed.dedup();
+    outside.sort();
+    outside.dedup();
     let Some(scope) = scope else {
         return Ok(ScopeReport {
             configured: false,
@@ -291,10 +443,18 @@ pub fn check(
         });
     };
     let compiled = CompiledScope::new(scope)?;
-    let mut violations: Vec<String> = changed
-        .iter()
-        .filter_map(|p| compiled.violation(p).map(|why| format!("{p} ({why})")))
-        .collect();
+    let mut violations: Vec<String> = Vec::new();
+    if git_required && !changes.git_ok {
+        violations.push(
+            "git could not compare the work tree with the approved base commit, so changed files are unverified (a human must fix git or re-approve)"
+                .to_string(),
+        );
+    }
+    violations.extend(
+        changed
+            .iter()
+            .filter_map(|p| compiled.violation(p).map(|why| format!("{p} ({why})"))),
+    );
     for p in outside {
         violations.push(format!("{p} (outside the project)"));
     }
@@ -351,22 +511,120 @@ mod tests {
         assert!(compile_glob("src/[").is_err());
     }
 
+    fn event(abs: &str, outside: bool) -> EventPath {
+        EventPath {
+            shown: abs.to_string(),
+            abs: abs.to_string(),
+            outside,
+        }
+    }
+
     #[test]
     fn event_paths_outside_the_root_are_violations() {
-        let root = Path::new("/p");
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "x").unwrap();
+        std::fs::write(root.join("doc.md"), "x").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let outside_file = std::fs::canonicalize(other.path())
+            .unwrap()
+            .join("keel-scope-unit-outside.txt");
+        std::fs::write(&outside_file, "x").unwrap();
+        let ep = |p: &Path, outside| event(&p.to_string_lossy(), outside);
+        let events = [
+            ep(&root.join("src/a.rs"), false),
+            ep(&root.join("doc.md"), false),
+            ep(&outside_file, true),
+        ];
+        // not a git work tree: existing event paths count
         let r = check(
-            root,
+            &root,
             Some(&scope(&["src/**"], &[])),
             &Changes::default(),
-            &[
-                "/p/src/a.rs".into(),
-                "/etc/passwd".into(),
-                "/p/doc.md".into(),
-            ],
+            &events,
+            false,
         )
         .unwrap();
-        assert_eq!(r.violations.len(), 2);
+        assert_eq!(r.violations.len(), 2, "{:?}", r.violations);
         assert!(r.violations.iter().any(|v| v.starts_with("doc.md")));
-        assert!(r.violations.iter().any(|v| v.starts_with("/etc/passwd")));
+        assert!(r
+            .violations
+            .iter()
+            .any(|v| v.ends_with("keel-scope-unit-outside.txt (outside the project)")));
+    }
+
+    #[test]
+    fn a_vanished_event_path_does_not_count() {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let events = [event(&root.join("gone.md").to_string_lossy(), false)];
+        let r = check(
+            &root,
+            Some(&scope(&["src/**"], &[])),
+            &Changes::default(),
+            &events,
+            false,
+        )
+        .unwrap();
+        assert!(r.violations.is_empty(), "{:?}", r.violations);
+    }
+
+    #[test]
+    fn a_failing_git_with_a_base_is_a_violation_only_when_a_scope_is_set() {
+        let root = Path::new("/p");
+        let failed = Changes::default();
+        let with = check(root, Some(&scope(&["src/**"], &[])), &failed, &[], true).unwrap();
+        assert_eq!(with.violations.len(), 1);
+        assert!(with.violations[0].contains("git could not compare"));
+        let no_base = check(root, Some(&scope(&["src/**"], &[])), &failed, &[], false).unwrap();
+        assert!(no_base.violations.is_empty());
+        let no_scope = check(root, None, &failed, &[], true).unwrap();
+        assert!(no_scope.violations.is_empty());
+    }
+
+    #[test]
+    fn relative_paths_refuse_dots_and_foreign_roots() {
+        let root = Path::new("/p");
+        assert_eq!(
+            relative_to_root(root, "/p/src/a.rs").as_deref(),
+            Some("src/a.rs")
+        );
+        assert_eq!(relative_to_root(root, "/p/src/../../x"), None);
+        assert_eq!(relative_to_root(root, "/q/src/a.rs"), None);
+        assert_eq!(relative_to_root(root, "src/a.rs"), None);
+        assert_eq!(relative_to_root(root, "/p").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn locate_follows_symlinks_and_dotdot_and_flags_outside() {
+        let d = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(d.path()).unwrap();
+        let root = base.join("proj");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "x").unwrap();
+        std::os::unix::fs::symlink(&root, base.join("link")).unwrap();
+        let at = locate(&root, &root, &base.join("link/src/a.rs").to_string_lossy());
+        assert_eq!(at.abs, root.join("src/a.rs").to_string_lossy());
+        assert!(!at.outside);
+        let at = locate(&root, &root.join("src"), "../src/a.rs");
+        assert_eq!(at.abs, root.join("src/a.rs").to_string_lossy());
+        let at = locate(
+            &root,
+            &root,
+            &root.join("src/../../x.txt").to_string_lossy(),
+        );
+        assert!(at.outside);
+        // a file that no longer exists resolves through its parent
+        let at = locate(
+            &root,
+            &root,
+            &base.join("link/src/new.rs").to_string_lossy(),
+        );
+        assert_eq!(at.abs, root.join("src/new.rs").to_string_lossy());
+        // a symlink inside the project that points out is outside
+        std::os::unix::fs::symlink(base.join("elsewhere"), root.join("src/out")).unwrap();
+        std::fs::write(base.join("elsewhere"), "x").unwrap();
+        assert!(locate(&root, &root, "src/out").outside);
     }
 }

@@ -6,6 +6,7 @@
 //! or corrupt database all produce empty output.
 use crate::checks::CheckRunner;
 use crate::gate::{self, GateCtx, StopInput, Verdict};
+use crate::scope;
 use crate::state::{self, ApprovedStore, Db, EventRow, Paths};
 use crate::util::{cut_chars, scrub_text, Clock};
 use serde_json::Value;
@@ -122,8 +123,13 @@ fn target_of(input: &Value) -> String {
     String::new()
 }
 
-/// Build the row for a PostToolUse / PostToolUseFailure payload.
-pub fn event_row(v: &Value, now: i64) -> Option<EventRow> {
+/// Tools whose `file_path` is a file the agent wrote.
+const WRITE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
+/// Build the row for a PostToolUse / PostToolUseFailure payload. `place` is
+/// the project root and the payload's working directory; with it, the path
+/// of a file-writing tool is resolved (before scrubbing) for scope checks.
+pub fn event_row(v: &Value, now: i64, place: Option<(&Path, &Path)>) -> Option<EventRow> {
     let tool = str_field(v, "tool_name")?.to_string();
     let failure = str_field(v, "hook_event_name") == Some("PostToolUseFailure")
         || (v.get("error").is_some() && v.get("tool_response").is_none());
@@ -139,6 +145,19 @@ pub fn event_row(v: &Value, now: i64) -> Option<EventRow> {
     } else {
         String::new()
     };
+    let mut scope_path = String::new();
+    let mut outside = false;
+    if !failure && WRITE_TOOLS.contains(&tool.as_str()) {
+        let raw = v
+            .get("tool_input")
+            .and_then(|i| i.get("file_path").or_else(|| i.get("notebook_path")))
+            .and_then(Value::as_str);
+        if let (Some(raw), Some((root, cwd))) = (raw, place) {
+            let at = scope::locate(root, cwd, raw);
+            scope_path = at.abs;
+            outside = at.outside;
+        }
+    }
     Some(EventRow {
         ts: now,
         session_id: cut_chars(str_field(v, "session_id").unwrap_or(""), 80),
@@ -154,6 +173,8 @@ pub fn event_row(v: &Value, now: i64) -> Option<EventRow> {
         .to_string(),
         denied,
         error,
+        scope_path,
+        outside,
     })
 }
 
@@ -164,10 +185,11 @@ pub fn event(rt: &Runtime, stdin: &str) {
         return;
     }
     let Some(v) = parse(stdin) else { return };
-    let Some(paths) = project(rt, &payload_cwd(rt, &v)) else {
+    let cwd = payload_cwd(rt, &v);
+    let Some(paths) = project(rt, &cwd) else {
         return;
     };
-    let Some(row) = event_row(&v, rt.clock.now()) else {
+    let Some(row) = event_row(&v, rt.clock.now(), Some((&paths.root, &cwd))) else {
         return;
     };
     let Ok(Some(db)) = Db::open_existing(&paths, EVENT_BUSY_MS) else {
@@ -323,6 +345,7 @@ mod tests {
         let ok = event_row(
             &json!({"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"src/a.rs"},"tool_response":{}}),
             7,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -338,6 +361,7 @@ mod tests {
         let denied = event_row(
             &json!({"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"rm x"},"error":"Permission to use Bash has been denied.","is_interrupt":false}),
             7,
+            None,
         )
         .unwrap();
         assert!(denied.denied && denied.outcome == "fail");
@@ -345,6 +369,7 @@ mod tests {
         let interrupted = event_row(
             &json!({"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"sleep 9"},"error":"denied by user interrupt","is_interrupt":true}),
             7,
+            None,
         )
         .unwrap();
         assert!(!interrupted.denied && interrupted.outcome == "interrupt");
@@ -352,10 +377,11 @@ mod tests {
         let plain = event_row(
             &json!({"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"false"},"error":"exit status 1"}),
             7,
+            None,
         )
         .unwrap();
         assert!(!plain.denied);
-        assert!(event_row(&json!({"no_tool": 1}), 1).is_none());
+        assert!(event_row(&json!({"no_tool": 1}), 1, None).is_none());
     }
 
     #[test]
@@ -364,6 +390,7 @@ mod tests {
         let r = event_row(
             &json!({"tool_name":"Bash","tool_input":{"command": cmd},"tool_response":{}}),
             1,
+            None,
         )
         .unwrap();
         assert_eq!(r.target.chars().count(), TARGET_CHARS);
@@ -376,6 +403,7 @@ mod tests {
                 "tool_input":{"command":"curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456' x"},
                 "error":"token=sk-abcdefghijklmnopqrstuvwxyz denied"}),
             1,
+            None,
         )
         .unwrap();
         assert!(!r.target.contains("abcdefghijklmnopqrstuvwxyz123456"));
@@ -393,9 +421,46 @@ mod tests {
         let r = event_row(
             &json!({"tool_name":"Bash","tool_input":{"command": cmd},"tool_response":{}}),
             1,
+            None,
         )
         .unwrap();
         assert!(!r.target.contains("abcdefghijklmnopqrst"), "{}", r.target);
         assert!(!r.target.contains("Bearer abc"), "{}", r.target);
+    }
+
+    #[test]
+    fn a_write_event_stores_the_resolved_path_only_if_the_scrubber_keeps_it() {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "x").unwrap();
+        let ev = |p: &str| {
+            event_row(
+                &json!({"tool_name":"Write","tool_input":{"file_path": p},"tool_response":{}}),
+                1,
+                Some((&root, &root)),
+            )
+            .unwrap()
+        };
+        let r = ev("src/a.rs");
+        assert_eq!(r.scope_path, root.join("src/a.rs").to_string_lossy());
+        assert!(!r.outside);
+        let r = ev(&format!("{}/src/../../elsewhere.txt", root.display()));
+        assert!(r.outside);
+        // a segment that reads like a token is dropped from the scope path
+        let long = root.join("src/main/java/com/acme/AuthenticationServiceImpl.java");
+        std::fs::create_dir_all(long.parent().unwrap()).unwrap();
+        std::fs::write(&long, "x").unwrap();
+        let r = ev(&long.to_string_lossy());
+        assert_eq!(r.scope_path, "");
+        assert!(!r.outside);
+        // a failed write has no scope path
+        let f = event_row(
+            &json!({"hook_event_name":"PostToolUseFailure","tool_name":"Write","tool_input":{"file_path":"src/a.rs"},"error":"boom"}),
+            1,
+            Some((&root, &root)),
+        )
+        .unwrap();
+        assert_eq!(f.scope_path, "");
     }
 }

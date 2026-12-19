@@ -118,6 +118,14 @@ fn target_line(k: &contract::Kpi) -> String {
 pub fn render(paths: &Paths) -> Result<String> {
     let bytes = std::fs::read(paths.contract())
         .map_err(|e| crate::Error(format!("cannot read {}: {e}", paths.contract().display())))?;
+    render_bytes(paths, &bytes)
+}
+
+/// Render the review for the given contract bytes. `keel approve` reads the
+/// file once and uses the same bytes for the review, the confirmation prefix
+/// and the approval, so what the human reads is what is approved.
+pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
+    let bytes = bytes.to_vec();
     let sha = contract::hash(&bytes);
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let c = Contract::parse(&bytes).map_err(crate::Error)?;

@@ -517,7 +517,7 @@ pub struct EvalCtx<'a> {
     pub prior: &'a HashMap<String, Vec<f64>>,
     pub steps: &'a [Step],
     /// Paths written by successful Write/Edit events in this window.
-    pub event_paths: &'a [String],
+    pub event_paths: &'a [scope::EventPath],
 }
 
 fn declared(steps: &[Step], file: &str) -> bool {
@@ -608,6 +608,7 @@ pub fn evaluate(ctx: &EvalCtx) -> Evaluation {
         ctx.contract.scope.as_ref(),
         &changes,
         ctx.event_paths,
+        ctx.base_commit.is_some(),
     )
     .unwrap_or_else(|e| ScopeReport {
         configured: true,

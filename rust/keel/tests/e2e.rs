@@ -296,19 +296,15 @@ fn scope_violations_come_from_git_untracked_files_and_write_events() {
     // outside the allow list, and a Write event outside the project
     env.write("secret/x.txt", "hello\n");
     env.write("README.md", "changed\n");
-    let ev = serde_json::json!({
-        "cwd": env.proj, "tool_name": "Write", "tool_input": {"file_path": "/elsewhere/loot.txt"}, "tool_response": {}
-    });
-    env.run(&["event"], &ev.to_string());
+    let loot = env.dir.path().join("loot.txt");
+    std::fs::write(&loot, "x").unwrap();
+    env.write_event("Write", &loot);
     let (_, out) = env.stop(None);
     let r = reason_of(&out);
     assert!(r.contains("Scope:"), "{r}");
     assert!(r.contains("secret/x.txt (denied)"), "{r}");
     assert!(r.contains("README.md (outside allow)"), "{r}");
-    assert!(
-        r.contains("/elsewhere/loot.txt (outside the project)"),
-        "{r}"
-    );
+    assert!(r.contains("loot.txt (outside the project)"), "{r}");
     // keel.toml, .keel and the committed ticket are not counted
     assert!(!r.contains("keel.toml") && !r.contains(".keel"), "{r}");
 }
