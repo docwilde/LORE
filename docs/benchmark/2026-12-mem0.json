@@ -1,5 +1,5 @@
 {
- "description": "LORE 0.62.45 against Mem0 1.0.11 and Mem0g (its Neo4j graph store) on the 300 questions of docs/benchmark.md, answered by Opus, Sonnet and Haiku 5.5 through Claude Code at low reasoning effort and, added after the first publication, by DeepSeek V4 Pro and V4.1 Flash through the DeepSeek API (deepseek-v4-pro, deepseek-flash; reasoning_effort low) on the same stored evidence; see docs/benchmark.md#mem0-and-mem0g",
+ "description": "LORE 0.62.45 against Mem0 1.0.11 and Mem0g (its Neo4j graph store) on the 300 questions of docs/benchmark.md, answered by Opus, Sonnet and Haiku 5.5 through Claude Code at low reasoning effort and, added after the first publication, by DeepSeek V4 Pro 0813 and V4.1 Flash 1017 through the DeepSeek API (deepseek-v4-pro, deepseek-flash; reasoning_effort low) on the same stored evidence; see docs/benchmark.md#mem0-and-mem0g",
  "date": "2026-12-14",
  "mem0": {
   "release": "mem0ai 1.0.11",

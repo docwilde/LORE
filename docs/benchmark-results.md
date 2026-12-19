@@ -4,8 +4,8 @@
 Ten models answered 300 synthetic questions about facts that changed over
 earlier coding sessions, once with LORE 0.62.44 session search and once with
 the full history pasted in. Opus, Sonnet and Haiku 5.5 and two DeepSeek models
-also answered with LORE 0.62.45, Mem0 and Mem0g; the DeepSeek models were added
-after the first publication. LORE 0.62.45 follows for the other models when
+also answered with LORE 0.62.45, Mem0 and Mem0g; the DeepSeek models (DeepSeek-V4-Pro-0813
+and DeepSeek-V4.1-Flash-1017) were added after the first publication. LORE 0.62.45 follows for the other models when
 their usage windows reset. Questions come from the [LEDGER](https://arxiv.org/abs/2611.20927)
 generator; some have no answer, and "don't know" is then right.
 [Method, limits and data](benchmark.md)
@@ -66,8 +66,8 @@ questions played no part in designing 0.62.45.
 | GPT-6-Luna | 327 / — / 1,108 | 70% / — | 379 / — / 10,902 | 97% / — |
 | Gemini 4 Neon | 410 / — / 1,505 | 73% / — | 472 / — / 14,851 | 97% / — |
 | Gemini 4 Hydrogen | 411 / — / 1,505 | 73% / — | 472 / — / 14,851 | 97% / — |
-| DeepSeek V4 Pro | 334 / 398 / 1,131 | 71% / 65% | 386 / 607 / 11,128 | 97% / 95% |
-| DeepSeek V4.1 Flash | 334 / 398 / 1,131 | 71% / 65% | 386 / 607 / 11,128 | 97% / 95% |
+| DeepSeek V4 Pro 0813 | 334 / 398 / 1,131 | 71% / 65% | 386 / 607 / 11,128 | 97% / 95% |
+| DeepSeek V4.1 Flash 1017 | 334 / 398 / 1,131 | 71% / 65% | 386 / 607 / 11,128 | 97% / 95% |
 
 | Model | Accuracy, short | Accuracy, long | Recall, short | Recall, long | Precision, short | Precision, long |
 |---|---:|---:|---:|---:|---:|---:|
@@ -79,8 +79,8 @@ questions played no part in designing 0.62.45.
 | GPT-6-Luna | 86.7 / — / 84.7 | 79.3 / — / 86.7 | 81.7 / — / 78.9 | 72.1 / — / 82.0 | 89.0 / — / 83.5 | 84.2 / — / 90.1 |
 | Gemini 4 Neon | 94.7 / — / 94.7 | 85.3 / — / 96.7 | 92.7 / — / 92.7 | 80.2 / — / 95.5 | 98.1 / — / 92.7 | 89.9 / — / 95.5 |
 | Gemini 4 Hydrogen | 93.3 / — / 88.7 | 84.0 / — / 91.3 | 90.8 / — / 84.4 | 78.4 / — / 88.3 | 96.1 / — / 84.4 | 88.8 / — / 89.9 |
-| DeepSeek V4 Pro | 92.0 / 92.0 / 87.3 | 83.3 / 87.3 / 90.7 | 89.0 / 89.0 / 82.6 | 77.5 / 83.8 / 87.4 | 94.2 / 93.3 / 82.6 | 87.8 / 92.1 / 89.8 |
-| DeepSeek V4.1 Flash | 92.7 / 93.3 / 87.3 | 83.3 / 89.3 / 90.0 | 90.8 / 90.8 / 82.6 | 77.5 / 85.6 / 88.3 | 94.3 / 94.3 / 82.6 | 88.7 / 95.0 / 89.1 |
+| DeepSeek V4 Pro 0813 | 92.0 / 92.0 / 87.3 | 83.3 / 87.3 / 90.7 | 89.0 / 89.0 / 82.6 | 77.5 / 83.8 / 87.4 | 94.2 / 93.3 / 82.6 | 87.8 / 92.1 / 89.8 |
+| DeepSeek V4.1 Flash 1017 | 92.7 / 93.3 / 87.3 | 83.3 / 89.3 / 90.0 | 90.8 / 90.8 / 82.6 | 77.5 / 85.6 / 88.3 | 94.3 / 94.3 / 82.6 | 88.7 / 95.0 / 89.1 |
 
 | Model, 200,000 tokens | Accuracy | Recall | Precision |
 |---|---:|---:|---:|
@@ -88,10 +88,10 @@ questions played no part in designing 0.62.45.
 | Sonnet 5.5 | 83.3 / 91.7 / 96.9 | 78.7 / 89.3 / 97.3 | 90.8 / 94.4 / 97.3 |
 | Haiku 5.5 | 79.2 / 87.5 / 68.8 | 73.3 / 84.0 / 62.7 | 88.7 / 94.0 / 74.6 |
 | GPT-6-Luna | 78.1 / 84.4 / 71.9 | 72.0 / 80.0 / 66.7 | 83.1 / 89.6 / 80.6 |
-| DeepSeek V4 Pro | 83.3 / 91.7 / 87.5 | 78.7 / 89.3 / 84.0 | 89.4 / 94.4 / 86.3 |
-| DeepSeek V4.1 Flash | 83.3 / 89.6 / 86.5 | 78.7 / 86.7 / 84.0 | 89.4 / 91.5 / 85.1 |
-| DeepSeek V4 Pro, Mem0 | 58.3 | 46.7 | 77.8 |
-| DeepSeek V4.1 Flash, Mem0 | 58.3 | 46.7 | 76.1 |
+| DeepSeek V4 Pro 0813 | 83.3 / 91.7 / 87.5 | 78.7 / 89.3 / 84.0 | 89.4 / 94.4 / 86.3 |
+| DeepSeek V4.1 Flash 1017 | 83.3 / 89.6 / 86.5 | 78.7 / 86.7 / 84.0 | 89.4 / 91.5 / 85.1 |
+| DeepSeek V4 Pro 0813, Mem0 | 58.3 | 46.7 | 77.8 |
+| DeepSeek V4.1 Flash 1017, Mem0 | 58.3 | 46.7 | 76.1 |
 
 </details>
 
@@ -105,7 +105,7 @@ on these questions; on 1,187 new questions Sonnet 5.5 scored 87.7% with LORE
 stored the same histories: gpt-4.1-mini extracted the facts, and Neo4j held
 Mem0g's graph. Opus, Sonnet and Haiku 5.5 answered from Mem0's 10 memories
 closest to the question, plus Mem0g's 5 top relations, with the same prompt;
-DeepSeek V4 Pro and V4.1 Flash answered the same evidence later.
+DeepSeek V4 Pro 0813 and V4.1 Flash 1017 answered the same evidence later.
 Mem0 and Mem0g each ran once as shipped and once with a coding extraction prompt, as LEDGER
 did for Mem0. The coding prompt was added after the shipped results were
 seen; the charts show it.
@@ -155,18 +155,18 @@ seen; the charts show it.
 | Haiku 5.5 | Precision, all 300 | 96.0 | 80.6 | 78.1 | 79.7 | 78.6 | 89.8 |
 | Haiku 5.5 | Earlier values, of 54 | 46 | 4 | 5 | 3 | 3 | 49 |
 | Haiku 5.5 | False "don't know" | 18 | 91 | 83 | 74 | 77 | 5 |
-| DeepSeek V4 Pro | Accuracy, all 300 | 89.7 | 61.0 | 62.0 | 66.0 | 64.3 | 89.0 |
-| DeepSeek V4 Pro | Accuracy, long histories | 87.3 | 60.7 | 62.0 | 66.7 | 64.0 | 90.7 |
-| DeepSeek V4 Pro | Recall, all 300 | 86.4 | 46.8 | 48.2 | 53.6 | 52.7 | 85.0 |
-| DeepSeek V4 Pro | Precision, all 300 | 92.7 | 81.1 | 72.6 | 80.3 | 74.4 | 86.2 |
-| DeepSeek V4 Pro | Earlier values, of 54 | 46 | 4 | 5 | 4 | 5 | 48 |
-| DeepSeek V4 Pro | False "don't know" | 16 | 93 | 74 | 73 | 67 | 3 |
-| DeepSeek V4.1 Flash | Accuracy, all 300 | 91.3 | 61.3 | 61.7 | 65.7 | 65.7 | 88.7 |
-| DeepSeek V4.1 Flash | Accuracy, long histories | 89.3 | 60.7 | 61.3 | 65.3 | 65.3 | 90.0 |
-| DeepSeek V4.1 Flash | Recall, all 300 | 88.2 | 47.3 | 48.2 | 53.6 | 54.1 | 85.5 |
-| DeepSeek V4.1 Flash | Precision, all 300 | 94.6 | 79.4 | 72.1 | 79.2 | 77.3 | 85.8 |
-| DeepSeek V4.1 Flash | Earlier values, of 54 | 47 | 5 | 5 | 4 | 5 | 48 |
-| DeepSeek V4.1 Flash | False "don't know" | 15 | 89 | 74 | 72 | 68 | 3 |
+| DeepSeek V4 Pro 0813 | Accuracy, all 300 | 89.7 | 61.0 | 62.0 | 66.0 | 64.3 | 89.0 |
+| DeepSeek V4 Pro 0813 | Accuracy, long histories | 87.3 | 60.7 | 62.0 | 66.7 | 64.0 | 90.7 |
+| DeepSeek V4 Pro 0813 | Recall, all 300 | 86.4 | 46.8 | 48.2 | 53.6 | 52.7 | 85.0 |
+| DeepSeek V4 Pro 0813 | Precision, all 300 | 92.7 | 81.1 | 72.6 | 80.3 | 74.4 | 86.2 |
+| DeepSeek V4 Pro 0813 | Earlier values, of 54 | 46 | 4 | 5 | 4 | 5 | 48 |
+| DeepSeek V4 Pro 0813 | False "don't know" | 16 | 93 | 74 | 73 | 67 | 3 |
+| DeepSeek V4.1 Flash 1017 | Accuracy, all 300 | 91.3 | 61.3 | 61.7 | 65.7 | 65.7 | 88.7 |
+| DeepSeek V4.1 Flash 1017 | Accuracy, long histories | 89.3 | 60.7 | 61.3 | 65.3 | 65.3 | 90.0 |
+| DeepSeek V4.1 Flash 1017 | Recall, all 300 | 88.2 | 47.3 | 48.2 | 53.6 | 54.1 | 85.5 |
+| DeepSeek V4.1 Flash 1017 | Precision, all 300 | 94.6 | 79.4 | 72.1 | 79.2 | 77.3 | 85.8 |
+| DeepSeek V4.1 Flash 1017 | Earlier values, of 54 | 47 | 5 | 5 | 4 | 5 | 48 |
+| DeepSeek V4.1 Flash 1017 | False "don't know" | 15 | 89 | 74 | 72 | 68 | 3 |
 | Claude models | Memory tokens, short / long | 552 / 831 | 204 / 276 | 291 / 433 | 222 / 263 | 309 / 431 | 1,528 / 14,930 |
 | DeepSeek models | Memory tokens, short / long | 398 / 607 | 153 / 205 | 205 / 296 | 168 / 197 | 220 / 293 | 1,131 / 11,128 |
 | Every model | Model calls per stored session | 0 | 2.02 | 6.62 | 2.17 | 6.85 | — |
@@ -248,14 +248,14 @@ limits](benchmark.md#long-histories)
 | Gemini 4 Hydrogen | LORE 0.62.45 | 91.7 | 91.7 | 92.7 | 92.7 |
 | Gemini 4 Hydrogen | LORE 0.62.44 | 87.5 | 82.3 | 83.3 | 82.3 |
 | Gemini 4 Hydrogen | Full history | 92.7 | — | — | — |
-| DeepSeek V4 Pro | LORE 0.62.45 | 90.6 | 89.6 | 91.7 | 91.7 |
-| DeepSeek V4 Pro | LORE 0.62.44 | 87.5 | 82.3 | 83.3 | 82.3 |
-| DeepSeek V4 Pro | Mem0, coding prompt | 65.6 | 61.5 | 58.3 | 54.2 |
-| DeepSeek V4 Pro | Full history | 88.5 | 90.6 | 87.5 | 90.6 |
-| DeepSeek V4.1 Flash | LORE 0.62.45 | 91.7 | 89.6 | 89.6 | 91.7 |
-| DeepSeek V4.1 Flash | LORE 0.62.44 | 86.5 | 82.3 | 83.3 | 82.3 |
-| DeepSeek V4.1 Flash | Mem0, coding prompt | 63.5 | 63.5 | 58.3 | 53.1 |
-| DeepSeek V4.1 Flash | Full history | 90.6 | 89.6 | 86.5 | 86.5 |
+| DeepSeek V4 Pro 0813 | LORE 0.62.45 | 90.6 | 89.6 | 91.7 | 91.7 |
+| DeepSeek V4 Pro 0813 | LORE 0.62.44 | 87.5 | 82.3 | 83.3 | 82.3 |
+| DeepSeek V4 Pro 0813 | Mem0, coding prompt | 65.6 | 61.5 | 58.3 | 54.2 |
+| DeepSeek V4 Pro 0813 | Full history | 88.5 | 90.6 | 87.5 | 90.6 |
+| DeepSeek V4.1 Flash 1017 | LORE 0.62.45 | 91.7 | 89.6 | 89.6 | 91.7 |
+| DeepSeek V4.1 Flash 1017 | LORE 0.62.44 | 86.5 | 82.3 | 83.3 | 82.3 |
+| DeepSeek V4.1 Flash 1017 | Mem0, coding prompt | 63.5 | 63.5 | 58.3 | 53.1 |
+| DeepSeek V4.1 Flash 1017 | Full history | 90.6 | 89.6 | 86.5 | 86.5 |
 | Every model | No memory | 21.9 | 21.9 | 21.9 | 21.9 |
 | | LORE 0.62.45 evidence, tokens | 745 | 1,200 | 1,247 | 1,220 |
 | | LORE 0.62.44 evidence, tokens | 489 | 611 | 641 | 641 |

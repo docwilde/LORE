@@ -1771,7 +1771,7 @@
    }
   },
   "deepseek-v4-pro": {
-   "name": "DeepSeek V4 Pro",
+   "name": "DeepSeek V4 Pro 0813",
    "rungs": [
     "R1",
     "R3",
@@ -2217,7 +2217,7 @@
    }
   },
   "deepseek-flash": {
-   "name": "DeepSeek V4.1 Flash",
+   "name": "DeepSeek V4.1 Flash 1017",
    "rungs": [
     "R1",
     "R3",
@@ -2910,5 +2910,19 @@
    }
   }
  },
- "corrected": "2026-12-13: intervals and tests recomputed after 32 of the 96 questions had been grouped under the wrong user history; accuracies unchanged"
+ "corrected": "2026-12-13: intervals and tests recomputed after 32 of the 96 questions had been grouped under the wrong user history; accuracies unchanged",
+ "model_versions": {
+  "deepseek-flash": {
+   "api_alias": "deepseek-flash",
+   "version": "DeepSeek-V4.1-Flash-1017",
+   "short": "1017",
+   "basis": "The DeepSeek API returns only the alias. Every answer was written between 2026-12-13T22:22Z and 2026-12-14T04:04Z, before DeepSeek-V4.1-Flash-1214 was released (weights uploaded 2026-12-14T06:05Z, release commit 11:39Z)."
+  },
+  "deepseek-v4-pro": {
+   "api_alias": "deepseek-v4-pro",
+   "version": "DeepSeek-V4-Pro-0813",
+   "short": "0813",
+   "basis": "The DeepSeek API returns only the alias. Every answer was written between 2026-12-13T22:22Z and 2026-12-14T04:04Z, before DeepSeek-V4.1-Flash-1214 was released (weights uploaded 2026-12-14T06:05Z, release commit 11:39Z)."
+  }
+ }
 }
