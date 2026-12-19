@@ -1,5 +1,5 @@
 {
- "description": "LORE 0.62.44 and 0.62.45 against the full history, and Mem0 for the DeepSeek models, on histories padded to 10,000-400,000 o200k tokens, synthetic questions from the LEDGER generator (arXiv 2611.20927)",
+ "description": "LORE 0.62.44 and 0.62.45 against the full history, and Mem0 for six models, on histories padded to 10,000-400,000 o200k tokens, synthetic questions from the LEDGER generator (arXiv 2611.20927)",
  "date": "2026-12-14",
  "lore": {
   "lore": "0.62.44 (tag v0.62.44, 6eb03a4)",
@@ -53,10 +53,51 @@
  "mem0": {
   "what": "mem0_coding: Mem0 (mem0ai 1.0.11) with the coding extraction prompt of the Mem0 comparison (2026-12-mem0.json); gpt-4.1-mini extracts, text-embedding-3-small embeds; the 10 memories closest to the question, capped at 2,000 tokens",
   "answered_by": [
+   "opus-5.5",
+   "sonnet-5.5",
+   "haiku-5.5",
+   "gpt-6-luna",
    "deepseek-v4-pro",
    "deepseek-flash"
   ],
-  "added": "2026-12-14, after the tests were fixed; descriptive. Each size was stored once, so run-to-run variation of the extraction is not measured. Mem0g and the shipped prompt were not run on these histories.",
+  "sizes_answered": {
+   "opus-5.5": [
+    "R1",
+    "R3",
+    "R4"
+   ],
+   "sonnet-5.5": [
+    "R1",
+    "R3",
+    "R4",
+    "R5"
+   ],
+   "haiku-5.5": [
+    "R1",
+    "R3",
+    "R4",
+    "R5"
+   ],
+   "gpt-6-luna": [
+    "R1",
+    "R3",
+    "R4"
+   ],
+   "deepseek-v4-pro": [
+    "R1",
+    "R3",
+    "R4",
+    "R5"
+   ],
+   "deepseek-flash": [
+    "R1",
+    "R3",
+    "R4",
+    "R5"
+   ]
+  },
+  "added": "2026-12-14 for the DeepSeek models and 2026-12-19 for Opus, Sonnet and Haiku 5.5 and GPT-6-Luna, after the tests were fixed; descriptive. Each size was stored once, so run-to-run variation of the extraction is not measured. Mem0g and the shipped prompt were not run on these histories. Opus answered R5 but has no other condition at R5, so R5 is left out for it; GPT-6-Luna's R5 was not run.",
+  "clis_2026_12_19": "the runner calls the installed claude and codex and records no version per answer; by their install dates the 2026-12-19 answers came from Claude Code 2.1.353 and Codex 0.179.0, not the versions in `clis`",
   "input": "every session message; the filler enters as user messages marked [document], as documents do in the Mem0 comparison",
   "store": {
    "R1": {
@@ -103,36 +144,42 @@
      "none": 21.9,
      "lore": 85.4,
      "full": 93.8,
-     "lore_0_62_45": 89.6
+     "lore_0_62_45": 89.6,
+     "mem0_coding": 63.5
     },
     "R3": {
      "none": 21.9,
      "lore": 82.3,
      "full": 99.0,
-     "lore_0_62_45": 89.6
+     "lore_0_62_45": 89.6,
+     "mem0_coding": 61.5
     },
     "R4": {
      "none": 21.9,
      "lore": 83.3,
      "full": 99.0,
-     "lore_0_62_45": 90.6
+     "lore_0_62_45": 90.6,
+     "mem0_coding": 59.4
     }
    },
    "evidence_tokens": {
     "R1": {
      "lore": 489,
      "full": 9651,
-     "lore_0_62_45": 745
+     "lore_0_62_45": 745,
+     "mem0_coding": 177
     },
     "R3": {
      "lore": 611,
      "full": 99229,
-     "lore_0_62_45": 1200
+     "lore_0_62_45": 1200,
+     "mem0_coding": 184
     },
     "R4": {
      "lore": 641,
      "full": 199372,
-     "lore_0_62_45": 1247
+     "lore_0_62_45": 1247,
+     "mem0_coding": 185
     }
    },
    "diffs": {
@@ -213,6 +260,61 @@
       "R4"
      ],
      "mean": 6.2
+    },
+    "mem0_coding_minus_lore_R1": {
+     "mean": -22.1,
+     "lo": -33.1,
+     "hi": -11.2
+    },
+    "mem0_coding_minus_full_R1": {
+     "mean": -30.7,
+     "lo": -40.6,
+     "hi": -20.8
+    },
+    "mem0_coding_minus_lore_0_62_45_R1": {
+     "mean": -26.4,
+     "lo": -36.4,
+     "hi": -16.4
+    },
+    "mem0_coding_minus_lore_R3": {
+     "mean": -21.0,
+     "lo": -32.6,
+     "hi": -9.3
+    },
+    "mem0_coding_minus_full_R3": {
+     "mean": -37.4,
+     "lo": -44.0,
+     "hi": -30.8
+    },
+    "mem0_coding_minus_lore_0_62_45_R3": {
+     "mean": -28.1,
+     "lo": -37.3,
+     "hi": -18.9
+    },
+    "mem0_coding_minus_lore_R4": {
+     "mean": -24.0,
+     "lo": -36.1,
+     "hi": -12.0
+    },
+    "mem0_coding_minus_full_R4": {
+     "mean": -39.0,
+     "lo": -48.7,
+     "hi": -29.4
+    },
+    "mem0_coding_minus_lore_0_62_45_R4": {
+     "mean": -31.2,
+     "lo": -39.9,
+     "hi": -22.4
+    },
+    "mem0_coding_R3_minus_R1": {
+     "mean": -1.9,
+     "lo": -12.1,
+     "hi": 8.3
+    },
+    "mem0_coding_R4_minus_R1": {
+     "mean": -3.8,
+     "lo": -13.1,
+     "hi": 5.4
     }
    },
    "quality": {
@@ -243,6 +345,15 @@
       "answerable": 75,
       "right_values": 65,
       "stated_wrong": 4
+     },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.6354,
+      "recall": 0.56,
+      "precision": 0.8571,
+      "answerable": 75,
+      "right_values": 42,
+      "stated_wrong": 7
      },
      "full": {
       "n": 96,
@@ -282,6 +393,15 @@
       "right_values": 66,
       "stated_wrong": 4
      },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.6146,
+      "recall": 0.5067,
+      "precision": 0.8444,
+      "answerable": 75,
+      "right_values": 38,
+      "stated_wrong": 7
+     },
      "full": {
       "n": 96,
       "accuracy": 0.9896,
@@ -320,6 +440,15 @@
       "right_values": 66,
       "stated_wrong": 3
      },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.5938,
+      "recall": 0.48,
+      "precision": 0.8,
+      "answerable": 75,
+      "right_values": 36,
+      "stated_wrong": 9
+     },
      "full": {
       "n": 96,
       "accuracy": 0.9896,
@@ -345,47 +474,55 @@
      "none": 21.9,
      "lore": 87.5,
      "full": 95.8,
-     "lore_0_62_45": 89.6
+     "lore_0_62_45": 89.6,
+     "mem0_coding": 65.6
     },
     "R3": {
      "none": 21.9,
      "lore": 82.3,
      "full": 96.9,
-     "lore_0_62_45": 89.6
+     "lore_0_62_45": 89.6,
+     "mem0_coding": 62.5
     },
     "R4": {
      "none": 21.9,
      "lore": 83.3,
      "full": 96.9,
-     "lore_0_62_45": 91.7
+     "lore_0_62_45": 91.7,
+     "mem0_coding": 59.4
     },
     "R5": {
      "none": 21.9,
      "lore": 80.2,
      "full": 92.7,
-     "lore_0_62_45": 90.6
+     "lore_0_62_45": 90.6,
+     "mem0_coding": 53.1
     }
    },
    "evidence_tokens": {
     "R1": {
      "lore": 489,
      "full": 9651,
-     "lore_0_62_45": 745
+     "lore_0_62_45": 745,
+     "mem0_coding": 177
     },
     "R3": {
      "lore": 611,
      "full": 99229,
-     "lore_0_62_45": 1200
+     "lore_0_62_45": 1200,
+     "mem0_coding": 184
     },
     "R4": {
      "lore": 641,
      "full": 199372,
-     "lore_0_62_45": 1247
+     "lore_0_62_45": 1247,
+     "mem0_coding": 185
     },
     "R5": {
      "lore": 641,
      "full": 398606,
-     "lore_0_62_45": 1220
+     "lore_0_62_45": 1220,
+     "mem0_coding": 187
     }
    },
    "diffs": {
@@ -502,6 +639,81 @@
       "R5"
      ],
      "mean": 7.0
+    },
+    "mem0_coding_minus_lore_R1": {
+     "mean": -21.9,
+     "lo": -31.8,
+     "hi": -12.0
+    },
+    "mem0_coding_minus_full_R1": {
+     "mean": -30.2,
+     "lo": -38.0,
+     "hi": -22.5
+    },
+    "mem0_coding_minus_lore_0_62_45_R1": {
+     "mean": -24.3,
+     "lo": -33.2,
+     "hi": -15.4
+    },
+    "mem0_coding_minus_lore_R3": {
+     "mean": -20.0,
+     "lo": -30.7,
+     "hi": -9.3
+    },
+    "mem0_coding_minus_full_R3": {
+     "mean": -34.3,
+     "lo": -40.9,
+     "hi": -27.7
+    },
+    "mem0_coding_minus_lore_0_62_45_R3": {
+     "mean": -27.4,
+     "lo": -35.6,
+     "hi": -19.2
+    },
+    "mem0_coding_minus_lore_R4": {
+     "mean": -23.8,
+     "lo": -36.0,
+     "hi": -11.6
+    },
+    "mem0_coding_minus_full_R4": {
+     "mean": -36.9,
+     "lo": -45.6,
+     "hi": -28.3
+    },
+    "mem0_coding_minus_lore_0_62_45_R4": {
+     "mean": -31.9,
+     "lo": -40.9,
+     "hi": -22.9
+    },
+    "mem0_coding_minus_lore_R5": {
+     "mean": -27.6,
+     "lo": -40.1,
+     "hi": -15.1
+    },
+    "mem0_coding_minus_full_R5": {
+     "mean": -40.2,
+     "lo": -47.2,
+     "hi": -33.2
+    },
+    "mem0_coding_minus_lore_0_62_45_R5": {
+     "mean": -37.9,
+     "lo": -47.0,
+     "hi": -28.7
+    },
+    "mem0_coding_R3_minus_R1": {
+     "mean": -3.1,
+     "lo": -10.8,
+     "hi": 4.6
+    },
+    "mem0_coding_R4_minus_R1": {
+     "mean": -5.7,
+     "lo": -13.2,
+     "hi": 1.7
+    },
+    "mem0_coding_R5_minus_R1": {
+     "mean": -12.6,
+     "lo": -22.4,
+     "hi": -2.9
     }
    },
    "quality": {
@@ -532,6 +744,15 @@
       "answerable": 75,
       "right_values": 65,
       "stated_wrong": 6
+     },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.6562,
+      "recall": 0.5733,
+      "precision": 0.8113,
+      "answerable": 75,
+      "right_values": 43,
+      "stated_wrong": 10
      },
      "full": {
       "n": 96,
@@ -571,6 +792,15 @@
       "right_values": 65,
       "stated_wrong": 5
      },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.625,
+      "recall": 0.52,
+      "precision": 0.7959,
+      "answerable": 75,
+      "right_values": 39,
+      "stated_wrong": 10
+     },
      "full": {
       "n": 96,
       "accuracy": 0.9688,
@@ -608,6 +838,15 @@
       "answerable": 75,
       "right_values": 67,
       "stated_wrong": 4
+     },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.5938,
+      "recall": 0.48,
+      "precision": 0.75,
+      "answerable": 75,
+      "right_values": 36,
+      "stated_wrong": 12
      },
      "full": {
       "n": 96,
@@ -647,6 +886,15 @@
       "right_values": 66,
       "stated_wrong": 5
      },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.5312,
+      "recall": 0.4133,
+      "precision": 0.6739,
+      "answerable": 75,
+      "right_values": 31,
+      "stated_wrong": 15
+     },
      "full": {
       "n": 96,
       "accuracy": 0.9271,
@@ -672,47 +920,55 @@
      "none": 21.9,
      "lore": 85.4,
      "full": 91.7,
-     "lore_0_62_45": 91.7
+     "lore_0_62_45": 91.7,
+     "mem0_coding": 62.5
     },
     "R3": {
      "none": 21.9,
      "lore": 81.2,
      "full": 84.4,
-     "lore_0_62_45": 90.6
+     "lore_0_62_45": 90.6,
+     "mem0_coding": 60.4
     },
     "R4": {
      "none": 21.9,
      "lore": 79.2,
      "full": 68.8,
-     "lore_0_62_45": 87.5
+     "lore_0_62_45": 87.5,
+     "mem0_coding": 58.3
     },
     "R5": {
      "none": 21.9,
      "lore": 79.2,
      "full": 51.0,
-     "lore_0_62_45": 90.6
+     "lore_0_62_45": 90.6,
+     "mem0_coding": 52.1
     }
    },
    "evidence_tokens": {
     "R1": {
      "lore": 489,
      "full": 9651,
-     "lore_0_62_45": 745
+     "lore_0_62_45": 745,
+     "mem0_coding": 177
     },
     "R3": {
      "lore": 611,
      "full": 99229,
-     "lore_0_62_45": 1200
+     "lore_0_62_45": 1200,
+     "mem0_coding": 184
     },
     "R4": {
      "lore": 641,
      "full": 199372,
-     "lore_0_62_45": 1247
+     "lore_0_62_45": 1247,
+     "mem0_coding": 185
     },
     "R5": {
      "lore": 641,
      "full": 398606,
-     "lore_0_62_45": 1220
+     "lore_0_62_45": 1220,
+     "mem0_coding": 187
     }
    },
    "diffs": {
@@ -829,6 +1085,81 @@
       "R5"
      ],
      "mean": 8.9
+    },
+    "mem0_coding_minus_lore_R1": {
+     "mean": -22.9,
+     "lo": -34.1,
+     "hi": -11.6
+    },
+    "mem0_coding_minus_full_R1": {
+     "mean": -29.5,
+     "lo": -38.0,
+     "hi": -21.0
+    },
+    "mem0_coding_minus_lore_0_62_45_R1": {
+     "mean": -29.0,
+     "lo": -37.9,
+     "hi": -20.2
+    },
+    "mem0_coding_minus_lore_R3": {
+     "mean": -21.0,
+     "lo": -30.2,
+     "hi": -11.7
+    },
+    "mem0_coding_minus_full_R3": {
+     "mean": -24.3,
+     "lo": -31.0,
+     "hi": -17.5
+    },
+    "mem0_coding_minus_lore_0_62_45_R3": {
+     "mean": -30.2,
+     "lo": -36.9,
+     "hi": -23.6
+    },
+    "mem0_coding_minus_lore_R4": {
+     "mean": -21.0,
+     "lo": -33.1,
+     "hi": -8.8
+    },
+    "mem0_coding_minus_full_R4": {
+     "mean": -10.5,
+     "lo": -18.7,
+     "hi": -2.2
+    },
+    "mem0_coding_minus_lore_0_62_45_R4": {
+     "mean": -29.0,
+     "lo": -38.5,
+     "hi": -19.6
+    },
+    "mem0_coding_minus_lore_R5": {
+     "mean": -27.4,
+     "lo": -40.4,
+     "hi": -14.4
+    },
+    "mem0_coding_minus_full_R5": {
+     "mean": 1.2,
+     "lo": -11.0,
+     "hi": 13.4
+    },
+    "mem0_coding_minus_lore_0_62_45_R5": {
+     "mean": -38.8,
+     "lo": -47.3,
+     "hi": -30.3
+    },
+    "mem0_coding_R3_minus_R1": {
+     "mean": -2.1,
+     "lo": -10.1,
+     "hi": 5.9
+    },
+    "mem0_coding_R4_minus_R1": {
+     "mean": -4.0,
+     "lo": -11.3,
+     "hi": 3.2
+    },
+    "mem0_coding_R5_minus_R1": {
+     "mean": -11.0,
+     "lo": -21.6,
+     "hi": -0.3
     }
    },
    "quality": {
@@ -859,6 +1190,15 @@
       "answerable": 75,
       "right_values": 67,
       "stated_wrong": 3
+     },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.625,
+      "recall": 0.5333,
+      "precision": 0.8333,
+      "answerable": 75,
+      "right_values": 40,
+      "stated_wrong": 8
      },
      "full": {
       "n": 96,
@@ -898,6 +1238,15 @@
       "right_values": 66,
       "stated_wrong": 3
      },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.6042,
+      "recall": 0.4933,
+      "precision": 0.8222,
+      "answerable": 75,
+      "right_values": 37,
+      "stated_wrong": 8
+     },
      "full": {
       "n": 96,
       "accuracy": 0.8438,
@@ -935,6 +1284,15 @@
       "answerable": 75,
       "right_values": 63,
       "stated_wrong": 4
+     },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.5833,
+      "recall": 0.4667,
+      "precision": 0.7778,
+      "answerable": 75,
+      "right_values": 35,
+      "stated_wrong": 10
      },
      "full": {
       "n": 96,
@@ -974,6 +1332,15 @@
       "right_values": 66,
       "stated_wrong": 3
      },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.5208,
+      "recall": 0.4133,
+      "precision": 0.6739,
+      "answerable": 75,
+      "right_values": 31,
+      "stated_wrong": 15
+     },
      "full": {
       "n": 96,
       "accuracy": 0.5104,
@@ -999,19 +1366,22 @@
      "none": 21.9,
      "lore": 82.3,
      "full": 80.2,
-     "lore_0_62_45": 87.5
+     "lore_0_62_45": 87.5,
+     "mem0_coding": 64.6
     },
     "R3": {
      "none": 21.9,
      "lore": 76.0,
      "full": 81.2,
-     "lore_0_62_45": 84.4
+     "lore_0_62_45": 84.4,
+     "mem0_coding": 60.4
     },
     "R4": {
      "none": 21.9,
      "lore": 78.1,
      "full": 71.9,
-     "lore_0_62_45": 84.4
+     "lore_0_62_45": 84.4,
+     "mem0_coding": 59.4
     },
     "R5": {
      "none": 21.9,
@@ -1023,17 +1393,20 @@
     "R1": {
      "lore": 489,
      "full": 9651,
-     "lore_0_62_45": 745
+     "lore_0_62_45": 745,
+     "mem0_coding": 177
     },
     "R3": {
      "lore": 611,
      "full": 99229,
-     "lore_0_62_45": 1200
+     "lore_0_62_45": 1200,
+     "mem0_coding": 184
     },
     "R4": {
      "lore": 641,
      "full": 199372,
-     "lore_0_62_45": 1247
+     "lore_0_62_45": 1247,
+     "mem0_coding": 185
     },
     "R5": {
      "lore": 641,
@@ -1134,6 +1507,61 @@
       "R5"
      ],
      "mean": 7.3
+    },
+    "mem0_coding_minus_lore_R1": {
+     "mean": -18.1,
+     "lo": -28.0,
+     "hi": -8.2
+    },
+    "mem0_coding_minus_full_R1": {
+     "mean": -16.4,
+     "lo": -25.4,
+     "hi": -7.5
+    },
+    "mem0_coding_minus_lore_0_62_45_R1": {
+     "mean": -23.1,
+     "lo": -31.6,
+     "hi": -14.6
+    },
+    "mem0_coding_minus_lore_R3": {
+     "mean": -16.0,
+     "lo": -27.6,
+     "hi": -4.3
+    },
+    "mem0_coding_minus_full_R3": {
+     "mean": -21.2,
+     "lo": -31.1,
+     "hi": -11.3
+    },
+    "mem0_coding_minus_lore_0_62_45_R3": {
+     "mean": -24.3,
+     "lo": -33.4,
+     "hi": -15.2
+    },
+    "mem0_coding_minus_lore_R4": {
+     "mean": -19.3,
+     "lo": -31.5,
+     "hi": -7.1
+    },
+    "mem0_coding_minus_full_R4": {
+     "mean": -12.6,
+     "lo": -26.6,
+     "hi": 1.4
+    },
+    "mem0_coding_minus_lore_0_62_45_R4": {
+     "mean": -25.2,
+     "lo": -35.9,
+     "hi": -14.6
+    },
+    "mem0_coding_R3_minus_R1": {
+     "mean": -4.0,
+     "lo": -10.7,
+     "hi": 2.7
+    },
+    "mem0_coding_R4_minus_R1": {
+     "mean": -5.0,
+     "lo": -11.9,
+     "hi": 1.9
     }
    },
    "quality": {
@@ -1164,6 +1592,15 @@
       "answerable": 75,
       "right_values": 63,
       "stated_wrong": 7
+     },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.6458,
+      "recall": 0.5467,
+      "precision": 0.8367,
+      "answerable": 75,
+      "right_values": 41,
+      "stated_wrong": 8
      },
      "full": {
       "n": 96,
@@ -1203,6 +1640,15 @@
       "right_values": 60,
       "stated_wrong": 6
      },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.6042,
+      "recall": 0.4933,
+      "precision": 0.8222,
+      "answerable": 75,
+      "right_values": 37,
+      "stated_wrong": 8
+     },
      "full": {
       "n": 96,
       "accuracy": 0.8125,
@@ -1240,6 +1686,15 @@
       "answerable": 75,
       "right_values": 60,
       "stated_wrong": 7
+     },
+     "mem0_coding": {
+      "n": 96,
+      "accuracy": 0.5938,
+      "recall": 0.48,
+      "precision": 0.7826,
+      "answerable": 75,
+      "right_values": 36,
+      "stated_wrong": 10
      },
      "full": {
       "n": 96,
