@@ -95,7 +95,7 @@ pub fn collect(paths: &Paths, clock: &dyn Clock) -> Result<Value> {
         .spec
         .iter()
         .map(|s| json!({
-            "id": s.id, "origin": s.origin, "text": crate::util::cut_chars(&s.text, 120),
+            "id": s.id, "origin": s.origin, "text": crate::util::one_line(&s.text, 120),
             "passed": latest.get(&s.id).copied(),
         }))
         .collect::<Vec<_>>());

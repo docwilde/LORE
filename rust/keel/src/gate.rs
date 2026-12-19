@@ -294,10 +294,11 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
         next.status = "done".into();
         next.last_verdict = Some("pass".into());
         next.last_fp = Some(ev.fingerprint.clone());
+        let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
         let summary = format!(
-            "all {} KPIs met, {} specs pass",
-            ev.kpis.len(),
-            ev.specs.len()
+            "{} met, {} pass",
+            plural(ev.kpis.len(), "KPI"),
+            plural(ev.specs.len(), "spec")
         );
         db.record_evaluation(&Recording {
             run: &run,

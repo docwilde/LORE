@@ -90,6 +90,14 @@ fn the_whole_loop_block_plan_block_fix_pass() {
     // 2. Plan: the gate wants a step per spec.
     plan_both(&env);
 
+    // The imported ticket has a body of several lines; status shows it on one.
+    let st_text = text(&env.run(&["status"], ""));
+    assert!(!st_text.contains("\n\n"), "{st_text}");
+    assert!(
+        st_text.contains("S2 [ticket] FAIL: # Ticket flag The flag file must exist."),
+        "{st_text}"
+    );
+
     // 3. Stop with unmet specs: evidence and the KPI delta.
     let (_, out) = env.stop(None);
     let r = reason_of(&out);

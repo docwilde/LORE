@@ -70,6 +70,13 @@ pub fn cut_chars(text: &str, max: usize) -> String {
     out
 }
 
+/// Collapse every run of whitespace (newlines included) to one space, then cut.
+/// For showing a multi-line text, such as an imported ticket, on one line.
+pub fn one_line(text: &str, max: usize) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    cut_chars(&joined, max)
+}
+
 /// The last `n` lines of `text`.
 pub fn tail_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -179,5 +186,11 @@ mod tests {
         let id = project_id(Path::new("/a/b"));
         assert_eq!(id.len(), 16);
         assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn one_line_collapses_whitespace_before_cutting() {
+        assert_eq!(one_line("# T\n\nbody  text\n", 50), "# T body text");
+        assert_eq!(one_line("a b c d e f", 5), "a b \u{2026}");
     }
 }
