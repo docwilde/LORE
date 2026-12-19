@@ -6,6 +6,7 @@ pub mod config;
 pub mod codegraph_snapshot;
 pub mod context;
 mod core;
+mod events;
 pub mod dream;
 pub mod diagnostics;
 mod omp;

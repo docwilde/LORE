@@ -1409,18 +1409,30 @@ pub(crate) fn output_text(v: &Value, call_id: &str) -> Option<String> {
         .map(|b| block_text(&b["content"]))
 }
 
-/// Read a call's result back from its transcript. Only transcripts under the
-/// configured provider directories are read, and only the recorded bytes; the
-/// hash decides whether they are still the bytes that were indexed.
-fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
-    let (Some(offset), Some(len), Some(sha)) = (
-        row.result_offset,
-        row.result_len,
-        row.result_sha256.as_deref(),
-    ) else {
-        return Ok(Resolved::Pending);
-    };
-    let path = Path::new(&row.transcript);
+/// What a stored pointer reads back as.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Pointer {
+    /// The recorded bytes, still hashing to the recorded SHA-256.
+    Intact(Vec<u8>),
+    /// The file is there but the bytes at the pointer differ or are gone.
+    Changed,
+    /// The transcript is gone.
+    Missing,
+}
+
+/// Read the bytes a pointer names (byte offset, length, SHA-256 of one
+/// transcript line). Only transcripts under the configured provider
+/// directories are read, and only the recorded bytes; the hash decides whether
+/// they are still the bytes that were indexed. Shared by `session --call`
+/// (a result pointer) and `lore events --verify` (a result or a why pointer).
+pub(crate) fn read_pointer(
+    cfg: &Config,
+    transcript: &str,
+    offset: i64,
+    len: i64,
+    sha: &str,
+) -> Result<Pointer> {
+    let path = Path::new(transcript);
     if !path.is_absolute()
         || !(path.starts_with(&cfg.projects)
             || path.starts_with(&cfg.codex_sessions)
@@ -1438,18 +1450,36 @@ fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
     }
     let file = match crate::files::open_regular_if_exists(path, MAX_TRANSCRIPT_BYTES) {
         Ok(Some(file)) => file,
-        Ok(None) | Err(Error::Unavailable) => return Ok(Resolved::Missing),
+        Ok(None) | Err(Error::Unavailable) => return Ok(Pointer::Missing),
         Err(error) => return Err(error),
     };
     let mut buf = vec![0u8; len as usize];
     match file.read_exact_at(&mut buf, offset) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Resolved::Changed),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Pointer::Changed),
         Err(e) => return Err(e.into()),
     }
-    if crate::digest(&buf) != sha {
-        return Ok(Resolved::Changed);
-    }
+    Ok(if crate::digest(&buf) == sha {
+        Pointer::Intact(buf)
+    } else {
+        Pointer::Changed
+    })
+}
+
+/// Read a call's result back from its transcript, through `read_pointer`.
+fn resolve(cfg: &Config, row: &Row) -> Result<Resolved> {
+    let (Some(offset), Some(len), Some(sha)) = (
+        row.result_offset,
+        row.result_len,
+        row.result_sha256.as_deref(),
+    ) else {
+        return Ok(Resolved::Pending);
+    };
+    let buf = match read_pointer(cfg, &row.transcript, offset, len, sha)? {
+        Pointer::Intact(buf) => buf,
+        Pointer::Changed => return Ok(Resolved::Changed),
+        Pointer::Missing => return Ok(Resolved::Missing),
+    };
     let Ok(raw) = std::str::from_utf8(&buf) else {
         return Ok(Resolved::Changed);
     };
