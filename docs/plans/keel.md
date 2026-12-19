@@ -95,7 +95,7 @@ check = [{ run = "cargo test --test sync_client", expect_exit = 0 }]
 
 ### The ladder in v1
 
-The ladder keeps rules 0 to 4 of the original, adds rule 1a, and changes 5 and 6. The hash check still runs before any command in the contract.
+The ladder keeps the shape of the original: rules 0, 3 and 4 are unchanged, rules 1 and 2 are extended, rules 1a and 1b are added, and rules 5 and 6 are replaced. The hash check still runs before any command in the contract.
 
 | # | Rule | Verdict | Effect |
 | --- | --- | --- | --- |
@@ -139,7 +139,7 @@ Changed files are the union of `git diff --name-only <base commit>`, git's untra
 
 Event paths need care because the event hook sees only the tool call:
 
-- The path is resolved when the event arrives (relative to the payload's `cwd`, `..` and symlinks followed) and stored in its own column, because the stored `target` is scrubbed and cut, and a scrubbed path can read as a token (`[REDACTED:base64]`). The resolved path is kept only if the scrubber leaves it unchanged; otherwise git alone covers that file.
+- The path is resolved when the event arrives (relative to the payload's `cwd`, `..` and symlinks followed) and stored in its own column, because the stored `target` is scrubbed and cut, and a scrubbed path can read as a token (`[REDACTED:base64]`). The resolved path is kept only if the scrubber leaves it unchanged; otherwise git alone covers a file inside the project, and a write outside the project to such a path is not detected. A path that cannot be resolved is treated the same way.
 - At evaluation an event path counts only while the file exists. In a git work tree it counts only if git ignores it, because git already reports every other changed file, and a write that was reverted to the base content is not a change. Without git, an existing written file counts.
 - A resolved path outside the project root is a violation whenever `[scope]` is set, while the file exists.
 - With `[scope]` set and a base commit recorded, a failing git (a moved `.git`, an unreachable base) is a scope violation, not an empty change list.

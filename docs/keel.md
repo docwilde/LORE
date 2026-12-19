@@ -161,8 +161,8 @@ A ticket edited on GitHub after import has no effect until a human imports it ag
 `keel approve` is the only way a contract becomes enforceable. It reads `keel.toml` once and uses those bytes for everything that follows.
 
 1. It checks that the caller is a human: LORE's caller classification must return `terminal`, and both stdin and stdout must be terminals.
-2. It prints the review (as `keel review` does), then asks for the first 8 hex digits of the contract's SHA-256. Anything else aborts.
-3. It validates the contract. Every problem is listed at once.
+2. It prints the review (as `keel review` does) and validates the contract. Every problem is listed at once, and an invalid contract is refused before the prompt.
+3. It asks for the first 8 hex digits of the contract's SHA-256. Anything else aborts.
 4. It runs each KPI command once and stores the results as the baseline sample (iteration 0).
 5. It stores the full contract text, the SHA-256 and the git base commit in `approved.db`, and opens a new budget window.
 
@@ -326,10 +326,10 @@ You cannot edit objectives, KPIs, specs or scope. If one is wrong, run `keel blo
 A tamper block:
 
 ```
-Keel: tamper (block 3 of 8). keel.toml no longer matches the approved contract (approved d230cf47, now cedb536c).
+Keel: tamper (block 4 of 8). keel.toml no longer matches the approved contract (approved d230cf47, now 25b7aa1c).
 Run `keel restore` to rewrite keel.toml from the approved copy, then continue the work.
 Objectives, KPIs, specs, scope and budget change only through `keel approve`, which a human runs. If the contract is wrong, run `keel blocker add --propose "..."` and stop.
-Budget: blocks 3/8, minutes 0/90, no-progress 0/2.
+Budget: blocks 4/8, minutes 0/90, no-progress 0/2.
 ```
 
 Hashes appear as 8-digit prefixes. The scrubber redacts a 64-digit hex string as a token, so Keel never passes its own hashes through it.
@@ -353,7 +353,7 @@ Rules:
 - `keel.toml`, `.keel/**` and `.git/**` are never counted.
 - A violation is a changed file that matches `deny`, or does not match `allow` when `allow` is set.
 - The path of a write event is resolved when the event arrives: relative to the payload's working directory, `..` and symlinks followed. A symlinked project directory therefore compares correctly, and `src/../../x` is outside the project. A write outside the project root is a violation whenever `[scope]` is set.
-- An event path is stored for scope only if the scrubber leaves it unchanged. A path with a segment that looks like a token (a long CamelCase file name, for example) is dropped from scope checking; git still reports that file unless it is ignored.
+- An event path is stored for scope only if the scrubber leaves it unchanged. A path with a segment that looks like a token (a long CamelCase file name, for example) is not checked through its event: git still reports a file inside the project unless it is ignored, and a write outside the project to such a path is not detected. The same holds for a path that cannot be resolved.
 - At evaluation an event path counts only while the file exists, and, in a git work tree, only if git ignores it. A write that was reverted to the base content is not a change. A write outside the project counts while the file exists.
 - With `[scope]` set and a git base commit recorded, a failing git (for example a moved `.git`, or an unreachable base commit) is itself a scope violation, not an empty change list. The block says a human must fix git or re-approve.
 - Git is called with `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`, NUL-separated output and no rename detection, so paths with spaces or odd characters are exact.
@@ -401,6 +401,7 @@ The scrubber is pattern-based. It is not a guarantee that no secret survives; a 
 | A never-ending background task | While the payload lists `background_tasks`, every Stop is `waiting` and nothing is checked |
 | The agent can hand off | Ending a message with `?`, raising a blocker, or triggering a refused tool call (any failing call whose error mentions permission, denial or policy, including a shell command that prints "Permission denied") makes the Stop a handoff and allows it. Every handoff is logged and shown in `keel status` |
 | Non-deterministic check output | The fingerprint includes a hash of failing output, so a check that prints a timestamp or a random value changes it every time and `max_no_progress` never fires. `max_blocks` and `max_minutes` still bound the loop |
+| With `[scope]` set, a write outside the project blocks while the file exists | This includes files the agent writes to a scratch directory outside the project, such as one a harness suggests. The agent clears it by deleting the file |
 | Scope sees what git and the write tools show | Files that git ignores are seen only when written through Write, Edit, MultiEdit or NotebookEdit. Without git, only those tools' events are seen |
 | Output is capped | Evidence keeps the tail of 256 KiB per stream; a failure earlier in a longer output is not shown |
 | `max_minutes` is checked at Stop | A long uninterrupted run is not cut short |

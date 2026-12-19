@@ -14,7 +14,7 @@
 use crate::contract::Scope;
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The empty tree object, the diff base for a repository with no commits.
@@ -268,10 +268,10 @@ pub fn relative_to_root(root: &Path, path: &str) -> Option<String> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Located {
     /// The resolved absolute path, or empty when the scrubber would alter it
-    /// (a long CamelCase segment reads as a token) or it is not text.
+    /// (a long CamelCase segment reads as a token), it is not text, or it
+    /// could not be resolved. An empty path is not used for scope.
     pub abs: String,
-    /// The resolved path is not under the project root, or could not be
-    /// resolved at all.
+    /// The resolved path is not under the project root.
     pub outside: bool,
 }
 
@@ -283,34 +283,31 @@ const MAX_SCOPE_PATH: usize = 4096;
 /// The file normally exists (the tool succeeded); when it no longer does, the
 /// nearest existing ancestor is resolved and the rest appended.
 pub fn locate(root: &Path, cwd: &Path, raw: &str) -> Located {
+    use std::path::Component;
     let joined = if Path::new(raw).is_absolute() {
         Path::new(raw).to_path_buf()
     } else {
         cwd.join(raw)
     };
-    let mut base = joined;
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let resolved = loop {
-        match std::fs::canonicalize(&base) {
-            Ok(c) => break Some(c),
-            Err(_) => match (base.file_name(), base.parent()) {
-                (Some(name), Some(parent)) => {
-                    tail.push(name.to_os_string());
-                    base = parent.to_path_buf();
-                }
-                // Ends in `..`, or reached the filesystem root: unresolvable.
-                _ => break None,
-            },
+    let comps: Vec<Component> = joined.components().collect();
+    // The longest prefix that exists is resolved by the operating system
+    // (symlinks and `..` included). Whatever follows does not exist, so it
+    // holds no symlinks and is resolved lexically.
+    let resolved = (1..=comps.len()).rev().find_map(|k| {
+        let prefix: PathBuf = comps[..k].iter().collect();
+        std::fs::canonicalize(&prefix).ok().map(|c| (c, k))
+    });
+    let Some((mut abs, used)) = resolved else {
+        return Located::default();
+    };
+    for c in &comps[used..] {
+        match c {
+            Component::Normal(name) => abs.push(name),
+            Component::ParentDir => {
+                abs.pop();
+            }
+            _ => {}
         }
-    };
-    let Some(mut abs) = resolved else {
-        return Located {
-            abs: String::new(),
-            outside: true,
-        };
-    };
-    for name in tail.into_iter().rev() {
-        abs.push(name);
     }
     let outside = !abs.starts_with(root);
     let text = abs.to_string_lossy().into_owned();
@@ -323,11 +320,10 @@ pub fn locate(root: &Path, cwd: &Path, raw: &str) -> Located {
     }
 }
 
-/// One successful file-writing event, as stored.
+/// One successful file-writing event, as stored: only events whose resolved
+/// path was kept.
 #[derive(Debug, Clone, Default)]
 pub struct EventPath {
-    /// The scrubbed, cut text shown to the agent.
-    pub shown: String,
     pub abs: String,
     pub outside: bool,
 }
@@ -393,18 +389,11 @@ pub fn check(
     let mut candidates: Vec<String> = Vec::new();
     for ep in event_paths {
         if ep.outside {
-            let alive = ep.abs.is_empty() || Path::new(&ep.abs).symlink_metadata().is_ok();
-            if alive {
-                outside.push(if ep.abs.is_empty() {
-                    ep.shown.clone()
-                } else {
-                    ep.abs.clone()
-                });
+            if Path::new(&ep.abs).symlink_metadata().is_ok() {
+                outside.push(ep.abs.clone());
             }
             continue;
         }
-        // A path the scrubber would alter is not used: git reports the file
-        // unless it is ignored.
         let Some(rel) = relative_to_root(root, &ep.abs) else {
             continue;
         };
@@ -513,7 +502,6 @@ mod tests {
 
     fn event(abs: &str, outside: bool) -> EventPath {
         EventPath {
-            shown: abs.to_string(),
             abs: abs.to_string(),
             outside,
         }
@@ -552,6 +540,27 @@ mod tests {
             .violations
             .iter()
             .any(|v| v.ends_with("keel-scope-unit-outside.txt (outside the project)")));
+    }
+
+    #[test]
+    fn an_event_path_that_was_not_stored_is_not_checked() {
+        let root = Path::new("/p");
+        let events = [EventPath {
+            abs: String::new(),
+            outside: true,
+        }];
+        let r = check(
+            root,
+            Some(&scope(&["src/**"], &[])),
+            &Changes {
+                git_ok: true,
+                ..Changes::default()
+            },
+            &events,
+            true,
+        )
+        .unwrap();
+        assert!(r.violations.is_empty(), "{:?}", r.violations);
     }
 
     #[test]
@@ -614,6 +623,14 @@ mod tests {
             &root,
             &root.join("src/../../x.txt").to_string_lossy(),
         );
+        assert!(at.outside);
+        // a missing directory followed by `..` escapes lexically
+        let at = locate(
+            &root,
+            &root,
+            &root.join("nodir/../../x.txt").to_string_lossy(),
+        );
+        assert_eq!(at.abs, base.join("x.txt").to_string_lossy());
         assert!(at.outside);
         // a file that no longer exists resolves through its parent
         let at = locate(

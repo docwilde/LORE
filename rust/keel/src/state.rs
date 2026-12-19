@@ -865,18 +865,18 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Paths of successful file-writing tool calls since `ts`.
+    /// Resolved paths of successful file-writing tool calls since `ts`. Calls
+    /// whose path could not be kept (see `scope::locate`) are not listed.
     pub fn written_paths_since(&self, ts: i64) -> Result<Vec<EventPath>> {
         let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT COALESCE(target, ''), scope_path, outside FROM events
-             WHERE ts>=?1 AND outcome='ok' AND (target<>'' OR scope_path<>'')
+            "SELECT DISTINCT scope_path, outside FROM events
+             WHERE ts>=?1 AND outcome='ok' AND scope_path<>''
                AND tool IN ('Write','Edit','MultiEdit','NotebookEdit')",
         )?;
         let rows = stmt.query_map(params![ts], |r| {
             Ok(EventPath {
-                shown: r.get(0)?,
-                abs: r.get(1)?,
-                outside: r.get::<_, i64>(2)? != 0,
+                abs: r.get(0)?,
+                outside: r.get::<_, i64>(1)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

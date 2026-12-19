@@ -158,3 +158,24 @@ fn a_dotdot_escape_that_starts_inside_an_allowed_directory_is_outside() {
     let r = reason(&env.stop(None).1);
     assert!(r.contains("escape.txt (outside the project)"), "{r}");
 }
+
+#[test]
+fn an_outside_write_whose_path_the_scrubber_rewrites_never_makes_pass_unreachable() {
+    let env = met();
+    // A long CamelCase segment reads as a token, so the path cannot be stored
+    // for scope checking. It must not become a violation that nothing can clear.
+    let outside = env
+        .dir
+        .path()
+        .join("elsewhere/main/java/com/acme/AuthenticationServiceImpl.java");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, "class A {}\n").unwrap();
+    env.write_event("Write", &outside);
+    let (_, out) = env.stop(None);
+    assert_eq!(
+        out, "",
+        "the path cannot be checked, so it is not a violation: {out}"
+    );
+    std::fs::remove_file(&outside).unwrap();
+    assert_eq!(env.stop(None).1, "");
+}
