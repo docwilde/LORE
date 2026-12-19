@@ -100,6 +100,24 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
     let matched = caps.get(0).ok_or(Error::Unavailable)?;
     let value = matched.as_str();
     match kind {
+        // Secret flags carry no eight-character floor (see scrub_patterns.json
+        // and lore_core/scrub.py): an empty value and a pointer are kept.
+        "FLAG_SECRET_QUOTED" => {
+            let key = group(caps, 1)?;
+            let sep = group(caps, 2)?;
+            let quote = group(caps, 3)?;
+            let value = group(caps, 4)?;
+            Ok(if value.trim().is_empty() || pointer(value) {
+                matched.as_str().into()
+            } else {
+                format!("{key}{sep}{quote}[REDACTED:value]{quote}")
+            })
+        }
+        "COOKIE_HEADER" => {
+            let name = group(caps, 1)?;
+            let sep = group(caps, 2)?;
+            Ok(format!("{name}{sep}[REDACTED:cookie]"))
+        }
         "KV_SECRET_QUOTED" => {
             let key = group(caps, 1)?;
             let sep = group(caps, 2)?;
@@ -111,7 +129,7 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
                 format!("{key}{sep}{quote}[REDACTED:value]{quote}")
             })
         }
-        "KV_SECRET" => {
+        "KV_SECRET" | "FLAG_SECRET" | "HEADER_SECRET" => {
             let key = group(caps, 1)?;
             let sep = group(caps, 2)?;
             let value = group(caps, 3)?;
@@ -125,7 +143,7 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
                 .strip_prefix("[REDACTED:")
                 .and_then(|rest| rest.split_once(']'))
                 .is_some_and(|(marker_kind, tail)| {
-                    let generated = matches!(marker_kind, "value" | "hex" | "base64")
+                    let generated = matches!(marker_kind, "value" | "hex" | "base64" | "cookie")
                         || patterns().is_ok_and(|known| {
                             known.iter().any(|(name, _)| name == marker_kind)
                         });
@@ -141,7 +159,7 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
                 format!("{key}{sep}[REDACTED:value]{}", &value[body.len()..])
             })
         }
-        "HEX_RUN" => Ok("[REDACTED:hex]".into()),
+        "HEX_RUN" | "HEX_KEY" => Ok("[REDACTED:hex]".into()),
         "BASE64_RUN" => {
             let fingerprint = value.len() == 43
                 && !value.contains('=')
