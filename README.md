@@ -83,7 +83,8 @@ configured reviewer; see [who reviews](docs/manual.md#who-reviews).
 ## Benchmark
 
 In a synthetic benchmark of 300 questions about changing facts, LORE 0.62.45
-scored 89.7–91.3% across the five Claude and DeepSeek models tested, using
+scored 89.7–91.3% across the five Claude and DeepSeek models tested (Opus, Sonnet and Haiku 5.5, DeepSeek V4 Pro 0813 and
+DeepSeek V4.1 Flash 1017), using
 fewer input tokens than full conversation histories. Results vary by model
 and history length; full history remained more accurate for several models on
 long histories. The long-history questions helped shape 0.62.45.

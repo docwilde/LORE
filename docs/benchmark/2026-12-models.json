@@ -1907,5 +1907,5 @@
    }
   }
  },
- "deepseek": "deepseek-v4-pro and deepseek-flash through the DeepSeek API, reasoning_effort low, answered 2026-12-14 after the first publication on the same stored evidence; input tokens are the API's prompt_tokens"
+ "deepseek": "deepseek-v4-pro (DeepSeek-V4-Pro-0813) and deepseek-flash (DeepSeek-V4.1-Flash-1017) through the DeepSeek API, reasoning_effort low, answered 2026-12-14 after the first publication on the same stored evidence; input tokens are the API's prompt_tokens"
 }

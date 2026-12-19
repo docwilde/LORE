@@ -43,7 +43,7 @@ evidence.
 
 Opus 5.5, Sonnet 5.5 and Haiku 5.5 through Claude Code. GPT-6.2-Sol,
 GPT-6.1-Terra and GPT-6-Luna through Codex. Gemini 4 Neon and Gemini 4
-Hydrogen through Antigravity. DeepSeek V4 Pro and V4.1 Flash through the
+Hydrogen through Antigravity. DeepSeek V4 Pro 0813 and V4.1 Flash 1017 through the
 DeepSeek API (`deepseek-v4-pro`, `deepseek-flash`), added on 14 December 2026
 after the first publication, on the same recorded evidence. All ran at low
 reasoning effort with no tools.
@@ -155,8 +155,8 @@ the reverse.
 | Opus 5.5 | 96 / 12 | 90 / 10 | 87 / 15 | 85 / 14 | 14 / 23 |
 | Sonnet 5.5 | 99 / 10 | 96 / 10 | 87 / 11 | 88 / 11 | 12 / 21 |
 | Haiku 5.5 | 97 / 7 | 94 / 7 | 90 / 12 | 94 / 12 | 20 / 19 |
-| DeepSeek V4 Pro | 99 / 13 | 94 / 11 | 85 / 14 | 89 / 13 | 23 / 21 |
-| DeepSeek V4.1 Flash | 98 / 8 | 96 / 7 | 87 / 10 | 87 / 10 | 26 / 18 |
+| DeepSeek V4 Pro 0813 | 99 / 13 | 94 / 11 | 85 / 14 | 89 / 13 | 23 / 21 |
+| DeepSeek V4.1 Flash 1017 | 98 / 8 | 96 / 7 | 87 / 10 | 87 / 10 | 26 / 18 |
 
 Against every Mem0 configuration p < 10⁻¹² (two-sided sign test); against the
 full history p ≥ 0.16. Between the Mem0 configurations no difference survives
@@ -262,7 +262,14 @@ Opus, Sonnet and Haiku 5.5 answered through Claude Code 2.1.346, GPT-6-Luna
 through Codex 0.177.4, Gemini 4 Neon and Hydrogen through Antigravity (agy
 1.5.30), and DeepSeek V4 Pro (DeepSeek-V4-Pro-0813) and V4.1 Flash
 (DeepSeek-V4.1-Flash-1017) through the DeepSeek API, all at low reasoning
-effort with no tools. Opus 5.5 has answered up to 200,000 tokens so
+effort with no tools. The DeepSeek API returns only the alias, not the
+snapshot, so the versions rest on timing, not on a field in each answer:
+`deepseek-flash` served DeepSeek-V4.1-Flash-1017, the release that
+DeepSeek-V4.1-Flash-1214 replaced, and `deepseek-v4-pro` served
+DeepSeek-V4-Pro-0813, its newest. Every DeepSeek answer was written
+between 13 December 2026 22:22 UTC and 14 December 04:04 UTC. DeepSeek uploaded
+the 1214 weights at 06:05 UTC and released it at 11:39 UTC that day, after
+which `deepseek-flash` serves it; this benchmark did not use it. Opus 5.5 has answered up to 200,000 tokens so
 far. Sonnet, Haiku and GPT-6-Luna gave 1,263 answers each; no model's answer
 was invalid or lost to an infrastructure failure. Each
 answer's reported input was checked against the prompt's size; none fell
@@ -350,8 +357,8 @@ Run 3, accuracy points against LORE 0.62.44 on the 96 questions, 95% intervals:
 | GPT-6-Luna | +5.0 (−1.9 to 11.9) | +8.3 (2.6 to 14.1) | +6.0 (−0.8 to 12.7) | +9.5 (2.3 to 16.7) |
 | Gemini 4 Neon | +4.0 (−0.8 to 8.9) | +9.0 (2.7 to 15.4) | +9.0 (2.7 to 15.4) | +10.2 (4.4 to 16.1) |
 | Gemini 4 Hydrogen | +4.0 (−0.8 to 8.9) | +9.3 (3.5 to 15.1) | +9.0 (2.7 to 15.4) | +10.2 (4.4 to 16.1) |
-| DeepSeek V4 Pro | +3.1 (−2.3 to 8.5) | +7.1 (1.6 to 12.7) | +8.1 (1.8 to 14.4) | +9.3 (3.5 to 15.1) |
-| DeepSeek V4.1 Flash | +5.2 (0.0 to 10.5) | +7.1 (1.6 to 12.7) | +6.0 (−1.6 to 13.5) | +9.0 (2.3 to 15.8) |
+| DeepSeek V4 Pro 0813 | +3.1 (−2.3 to 8.5) | +7.1 (1.6 to 12.7) | +8.1 (1.8 to 14.4) | +9.3 (3.5 to 15.1) |
+| DeepSeek V4.1 Flash 1017 | +5.2 (0.0 to 10.5) | +7.1 (1.6 to 12.7) | +6.0 (−1.6 to 13.5) | +9.0 (2.3 to 15.8) |
 
 Against the full history at 400,000 tokens, LORE 0.62.45 is 2.4 points behind
 for Sonnet 5.5 (−8.4 to 3.7), 40.0 points ahead for Haiku 5.5 (27.4 to 52.6),
@@ -411,12 +418,12 @@ shipped prompt were not run on these histories.
 
 | Model | Measure | 10,000 | 100,000 | 200,000 | 400,000 |
 |---|---|---:|---:|---:|---:|
-| DeepSeek V4 Pro | Accuracy | 65.6 | 61.5 | 58.3 | 54.2 |
-| DeepSeek V4 Pro | Recall | 56.0 | 50.7 | 46.7 | 42.7 |
-| DeepSeek V4 Pro | Precision | 85.7 | 80.9 | 77.8 | 71.1 |
-| DeepSeek V4.1 Flash | Accuracy | 63.5 | 63.5 | 58.3 | 53.1 |
-| DeepSeek V4.1 Flash | Recall | 54.7 | 53.3 | 46.7 | 41.3 |
-| DeepSeek V4.1 Flash | Precision | 83.7 | 83.3 | 76.1 | 67.4 |
+| DeepSeek V4 Pro 0813 | Accuracy | 65.6 | 61.5 | 58.3 | 54.2 |
+| DeepSeek V4 Pro 0813 | Recall | 56.0 | 50.7 | 46.7 | 42.7 |
+| DeepSeek V4 Pro 0813 | Precision | 85.7 | 80.9 | 77.8 | 71.1 |
+| DeepSeek V4.1 Flash 1017 | Accuracy | 63.5 | 63.5 | 58.3 | 53.1 |
+| DeepSeek V4.1 Flash 1017 | Recall | 54.7 | 53.3 | 46.7 | 41.3 |
+| DeepSeek V4.1 Flash 1017 | Precision | 83.7 | 83.3 | 76.1 | 67.4 |
 | Both | Mem0 evidence, tokens | 177 | 184 | 185 | 187 |
 
 Mem0 against the other conditions, accuracy points with 95% intervals, the 21
@@ -424,14 +431,14 @@ histories weighted equally:
 
 | Model | Against | 10,000 | 100,000 | 200,000 | 400,000 |
 |---|---|---|---|---|---|
-| DeepSeek V4 Pro | LORE 0.62.44 | −21.9 (−31.4 to −12.4) | −21.0 (−31.1 to −10.8) | −25.0 (−37.5 to −12.5) | −28.6 (−41.7 to −15.4) |
-| DeepSeek V4 Pro | LORE 0.62.45 | −25.0 (−32.2 to −17.8) | −28.1 (−35.3 to −20.9) | −33.1 (−41.7 to −24.4) | −37.9 (−47.4 to −28.3) |
-| DeepSeek V4 Pro | Full history | −23.3 (−30.8 to −15.9) | −29.5 (−36.4 to −22.6) | −29.5 (−39.2 to −19.9) | −37.1 (−46.6 to −27.7) |
-| DeepSeek V4 Pro | Mem0 at 10,000 | — | −4.0 (−10.7 to 2.7) | −6.9 (−14.6 to 0.8) | −11.7 (−22.3 to −1.1) |
-| DeepSeek V4.1 Flash | LORE 0.62.44 | −22.9 (−32.9 to −12.8) | −19.0 (−28.8 to −9.3) | −25.0 (−37.5 to −12.5) | −29.5 (−42.1 to −17.0) |
-| DeepSeek V4.1 Flash | LORE 0.62.45 | −28.1 (−35.9 to −20.3) | −26.2 (−34.3 to −18.1) | −31.0 (−39.8 to −22.1) | −38.6 (−46.6 to −30.6) |
-| DeepSeek V4.1 Flash | Full history | −27.6 (−36.1 to −19.2) | −26.7 (−34.5 to −18.8) | −28.6 (−39.4 to −17.7) | −34.3 (−44.8 to −23.8) |
-| DeepSeek V4.1 Flash | Mem0 at 10,000 | — | −0.2 (−8.8 to 8.3) | −5.0 (−11.9 to 1.9) | −10.7 (−21.0 to −0.5) |
+| DeepSeek V4 Pro 0813 | LORE 0.62.44 | −21.9 (−31.4 to −12.4) | −21.0 (−31.1 to −10.8) | −25.0 (−37.5 to −12.5) | −28.6 (−41.7 to −15.4) |
+| DeepSeek V4 Pro 0813 | LORE 0.62.45 | −25.0 (−32.2 to −17.8) | −28.1 (−35.3 to −20.9) | −33.1 (−41.7 to −24.4) | −37.9 (−47.4 to −28.3) |
+| DeepSeek V4 Pro 0813 | Full history | −23.3 (−30.8 to −15.9) | −29.5 (−36.4 to −22.6) | −29.5 (−39.2 to −19.9) | −37.1 (−46.6 to −27.7) |
+| DeepSeek V4 Pro 0813 | Mem0 at 10,000 | — | −4.0 (−10.7 to 2.7) | −6.9 (−14.6 to 0.8) | −11.7 (−22.3 to −1.1) |
+| DeepSeek V4.1 Flash 1017 | LORE 0.62.44 | −22.9 (−32.9 to −12.8) | −19.0 (−28.8 to −9.3) | −25.0 (−37.5 to −12.5) | −29.5 (−42.1 to −17.0) |
+| DeepSeek V4.1 Flash 1017 | LORE 0.62.45 | −28.1 (−35.9 to −20.3) | −26.2 (−34.3 to −18.1) | −31.0 (−39.8 to −22.1) | −38.6 (−46.6 to −30.6) |
+| DeepSeek V4.1 Flash 1017 | Full history | −27.6 (−36.1 to −19.2) | −26.7 (−34.5 to −18.8) | −28.6 (−39.4 to −17.7) | −34.3 (−44.8 to −23.8) |
+| DeepSeek V4.1 Flash 1017 | Mem0 at 10,000 | — | −0.2 (−8.8 to 8.3) | −5.0 (−11.9 to 1.9) | −10.7 (−21.0 to −0.5) |
 
 - **Every gap to LORE and the full history is outside the noise.** LORE
   0.62.44, whose search these questions did not shape, leads Mem0 by 19–30
