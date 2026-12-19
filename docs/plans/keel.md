@@ -1,6 +1,6 @@
 # Keel: a plan-fidelity Stop gate (PLAN.md schema and decision logic)
 
-Status: design proposal, drafted 2026-12-17. The v1 amendment below (2026-12-19) changes the file layout and adds objectives, KPIs and specs; where it and a later section differ, the amendment wins. Implementation is in `rust/keel`.
+Status: v1 is implemented in `rust/keel` (2026-12-19); the user manual is [../keel.md](../keel.md). It has been tested with the built binary against temporary git repositories and has not been run under a real Claude Code. The design was drafted 2026-12-17; the v1 amendment below changes the file layout and adds objectives, KPIs and specs, and where it and a later section differ, the amendment wins. [Decisions taken in v1](#decisions-taken-in-v1) lists what the implementation settled inside this spec.
 
 ## Goal and design
 
@@ -40,8 +40,8 @@ The original design put the frozen fields in PLAN.md front matter and the steps 
 | File | Contents | Writer |
 | --- | --- | --- |
 | `keel.toml` in the project root | The contract: title, scope, budget, objectives with KPIs, specs with checks. Committed to the repository | Human, or the agent while no approval exists |
-| `.keel/keel.db`, git-ignored | Steps, amendments, blockers, iterations, KPI samples, check results, events, the run counters | The gate and the `keel` commands |
-| `approved.db` under `$KEEL_STATE_DIR`, else `$XDG_STATE_HOME/keel/<id>`, else `~/.local/state/keel/<id>` | Every approved contract in full with its SHA-256 and the base commit. `<id>` is the first 16 hex digits of the SHA-256 of the project root's absolute path | `keel approve` only |
+| `.keel/keel.db`, git-ignored | Tables `run` (one row per budget window), `iterations`, `kpi_samples`, `check_results`, `events`, `steps`, `amendments`, `blockers` and `stops` (one row per Stop verdict, including allows) | The gate and the `keel` commands |
+| `<state>/<id>/approved.db`, where `<state>` is `$KEEL_STATE_DIR`, else `$XDG_STATE_HOME/keel`, else `~/.local/state/keel` | Every approved contract in full with its SHA-256 and the base commit, and the `off` flag (table `meta`). `<id>` is the first 16 hex digits of the SHA-256 of the project root's canonical path | `keel approve`, `off` and `on` |
 
 Keeping the approved copy outside the repository answers open question 11: a deny rule on the file tools cannot cover `sqlite3` run through Bash, so the control is the hash check, with the full snapshot kept where the agent has no reason to look.
 
@@ -87,34 +87,37 @@ text = "<issue title and body, copied at import>"
 check = [{ run = "cargo test --test sync_client", expect_exit = 0 }]
 ```
 
-**KPI measure.** `run` is a shell command, 60 s by default (`timeout_s` overrides). `parse` reads its stdout: `number` (the last number), `json:/pointer` (a JSON pointer into the output) or `regex:PATTERN` (the first capture group), or `exit` (1 when the exit code is 0, else 0). The target `op` is one of `>=`, `>`, `<=`, `<`, `==`. With `no_regress`, a sample worse than the best earlier sample by more than `tolerance` (default 0) counts as unmet even when the target holds.
+**KPI measure.** `run` is a shell command, 60 s by default (`timeout_s` overrides). `parse` reads its stdout: `number` (the last number), `json:/pointer` (a JSON pointer into the output) or `regex:PATTERN` (the first capture group), or `exit` (1 when the exit code is 0, else 0). The target `op` is one of `>=`, `>`, `<=`, `<`, `==`. A nonzero exit status is accepted when the output still parses (`grep -c` exits 1 on a count of 0). A command that times out, cannot start or prints nothing parseable leaves the KPI not measured, which is unmet. With `no_regress`, a sample worse than the best earlier sample by more than `tolerance` (default 0) counts as unmet even when the target holds. "Earlier" means the counted samples (not `keel check` samples) of the current budget window, and for `==` "worse" means farther from the target.
 
-**Check kinds.** `run` (a command and `expect_exit`, default 0, with `timeout_s`) and `files` (`"exists:<glob>"`, or `"scope"`). `judge` is not in v1: its results are heuristic, and the deterministic path has to be measured first (open question 6, deferred). A spec with no deterministic check cannot be approved. The scope check is built in whenever `[scope]` is present.
+**Check kinds.** `run` (a command and `expect_exit`, default 0, with `timeout_s`) and `files` (`"exists:<glob>"`, or `"scope"`). `judge` is not in v1: its results are heuristic, and the deterministic path has to be measured first (open question 6, deferred). A spec with no deterministic check cannot be approved. A failing, timed-out or unstartable command is unmet, never an internal error. The scope check is built in whenever `[scope]` is present; `files = "scope"` repeats it as a spec check and needs a `[scope]` section.
 
-**Tickets.** `keel import <path.md>` or `keel import gh:OWNER/REPO#N` copies a ticket into a `[[spec]]` stanza with `origin = "ticket"`, its `ref`, its text and the SHA-256 of that text. For GitHub it runs `gh issue view` once, at import, in the human's terminal; no hook ever fetches anything. Checks come from a fenced block tagged `keel` in the ticket body (`check = [{ run = "…" }]`). A ticket without one imports with no checks and cannot be approved until someone adds them. Ticket text is untrusted data: its commands run only after a human has seen them in `keel review`. After approval the text in `keel.toml` is the frozen copy, so a ticket edited later has no effect until a human re-imports and re-approves.
+**Tickets.** `keel import <path.md>` or `keel import gh:OWNER/REPO#N` copies a ticket into a `[[spec]]` stanza with `origin = "ticket"`, its `ref` (`file:<path>` or `gh:OWNER/REPO#N`), its text and the SHA-256 of that text. The text is the file, or the issue title, a blank line and the body, with line endings normalised and trailing whitespace trimmed. Validation fails when the text in `keel.toml` no longer hashes to `ref_sha256`. For GitHub it runs `gh issue view` once, at import, in the human's terminal; no hook ever fetches anything. Checks come from a fenced block tagged `keel` in the ticket body (`check = [{ run = "…" }]`). A ticket without one imports with no checks and cannot be approved until someone adds them. Ticket text is untrusted data: its commands run only after a human has seen them in `keel review`. After approval the text in `keel.toml` is the frozen copy, so a ticket edited later has no effect until a human re-imports and re-approves; `keel import` after approval only prints the stanza (`--print`) and refuses to write.
 
 ### The ladder in v1
 
-The ladder keeps rules 0 to 4 of the original and changes 5 and 6. The hash check still runs before any command in the contract.
+The ladder keeps rules 0 to 4 of the original, adds rule 1a, and changes 5 and 6. The hash check still runs before any command in the contract.
 
 | # | Rule | Verdict | Effect |
 | --- | --- | --- | --- |
 | 0 | Any internal error | `error` | Allow, log, exit 0 |
-| 1 | No `keel.toml`, no approved snapshot, `KEEL=0`, or `keel off` | `inactive` | Allow |
+| 1 | No approved snapshot, `KEEL=0`, or `keel off` | `inactive` | Allow. Nothing is created in the project |
+| 1a | The run already passed | `done` | Allow. A passed run stays passed until the next approval |
 | 1b | The Stop payload lists `background_tasks` in flight | `waiting` | Allow, not counted; the task's completion starts a new turn |
-| 2 | SHA-256 of `keel.toml` differs from the approved snapshot | `tamper` | Block: `keel restore`. Counts against the budget |
+| 2 | SHA-256 of `keel.toml` differs from the approved snapshot, or the file is missing or unreadable | `tamper` | Block: `keel restore`. Counts as a block, but is not limited by `max_blocks` |
 | 3 | An open blocker, a question to the human in the last message, or a permission or policy denial since the last evaluation | `handoff` | Allow |
-| 4 | `max_blocks`, `max_minutes` or `max_no_progress` reached | `budget` | Allow, with what is unmet |
-| 5 | Every KPI meets its target, every spec passes, every spec is covered by a step, scope holds | `pass` | Allow; the run is marked `done` |
-| 6 | Otherwise | `unmet` | Block with evidence. Counts against the budget |
+| 4 | `max_blocks`, `max_minutes` or `max_no_progress` reached | `budget` | Allow, with what was unmet at the last evaluation. No command runs |
+| 5 | Every KPI meets its target, every spec passes, every spec is covered by an open step, scope holds | `pass` | Allow; the run is marked `done` |
+| 6 | Otherwise | `unmet` | Block with evidence. Counts as a block |
 
-**Coverage.** Each spec has to be linked from at least one step that is not dropped. At the first Stop an agent that has not planned gets "S1, S2 have no step: run `keel plan add`". A session-start and prompt hook (`keel context`) puts the objectives, the KPIs with their last values and the open steps into the agent's context, so the plan is made before the work and not after the first block.
+Rule 1 no longer includes a missing `keel.toml`: with an approved snapshot present, a missing file is a tamper (rule 2), because deleting the file would otherwise switch the gate off. Rule 1a precedes 1b and 2 so that a finished run is not re-checked or blocked by later edits. `keel.toml` with no approval is inactive.
 
-**Question to the human.** The heuristic is that the last non-empty line of `last_assistant_message` ends in `?`. It is labelled as such in the report. A false positive lets the agent stop once; a false negative blocks a question the human should have answered, which the continuation cap (8) bounds.
+**Coverage.** Each spec has to be linked from at least one open step (a dropped step, or one that was split into new steps, does not count). At the first Stop an agent that has not planned gets "S1, S2 have no step: run `keel plan add`". A session-start and prompt hook (`keel context`) puts the objectives, the KPIs with their last values and the open steps into the agent's context, so the plan is made before the work and not after the first block.
 
-**User interrupt.** The hooks reference states that Stop does not run when the stoppage is a user interrupt, which answers open question 1 and needs no handling. It reads that fact from a summary of the page, so it stays on the list to confirm by test.
+**Question to the human.** The heuristic is that the last non-empty line of `last_assistant_message`, after trailing `*`, `_`, quotes, backticks, `)` and spaces are trimmed, ends in `?` or `？`. It is labelled as such in the report. A false positive lets the agent stop once; a false negative blocks a question the human should have answered, which the continuation cap (8) bounds.
 
-**Block reason.** Capped at 1,500 characters and scrubbed. It lists KPIs with value, target and change since the last sample; failing specs with the last 15 lines of output; specs with no step; scope violations; the budget line; and the instruction that objectives, KPIs, specs and scope cannot be edited, and that a wrong one is raised with `keel blocker add --propose` before stopping.
+**User interrupt.** The hooks reference states that Stop does not run when the stoppage is a user interrupt, which answers open question 1 and needs no handling; v1 has no code for it. The fact comes from a summary of the page, and no test against a real Claude Code has confirmed it, so it stays on the list.
+
+**Block reason.** Capped at 1,500 characters and scrubbed. It lists specs with no step; KPIs with value, target and change since the last sample; each failing spec with its first failing check, the exit code and the last 15 non-empty lines of its output; up to five scope violations; the budget line; and the instruction that objectives, KPIs, specs and scope cannot be edited, and that a wrong one is raised with `keel blocker add --propose` before stopping. When the text exceeds the cap, Keel steps down through narrower shapes (10, 6, 4, 2, 1, 0 evidence lines, narrower lines, met KPIs omitted) and always keeps the instruction. A tamper reason has its own shorter form. Evidence is scrubbed before it is cut, and Keel's own hashes are shown as 8-digit prefixes because the scrubber would redact a full 64-digit hex string.
 
 ### Alignment signals
 
@@ -122,31 +125,43 @@ All are deterministic, and each is stored per iteration.
 
 | Signal | Source |
 | --- | --- |
-| Files changed outside `scope`, or inside `scope.deny` | `git diff --name-only <base>` plus untracked files, and the Write and Edit events |
-| Files changed that no open step declared | Step `files` against the events |
+| Files changed outside `scope`, or inside `scope.deny` | `git diff --name-only <base>` plus untracked files; the Write, Edit, MultiEdit and NotebookEdit events add git-ignored files and writes outside the project (see Scope below) |
+| Files changed that no open step declared | The files each open step lists (`--files`, as globs or directories) against the changed files. Computed only when at least one open step lists files |
 | A KPI that moved the wrong way | The KPI samples |
-| Plan churn | Amendment count per iteration |
+| Plan churn | Amendment count per iteration, stored as `amendments_this_iteration` |
 | The agent's own account of the iteration | The scrubbed `last_assistant_message`, stored with the iteration |
 
-The last row is the forensic record Keel keeps itself. The per-call reasons come from LORE's event log (`docs/plans/event-log.md`), which Keel can read once indexed; the gate does not need them to decide.
+The last row is the forensic record Keel keeps itself. The per-call reasons come from LORE's event log (`docs/plans/event-log.md`, drafted on its own branch and not in this tree), which Keel can read once indexed; the gate does not need them to decide. Signals other than scope and coverage never block in v1.
+
+### Scope
+
+Changed files are the union of `git diff --name-only <base commit>`, git's untracked files that are not ignored, and the paths of successful Write, Edit, MultiEdit and NotebookEdit events. `keel.toml`, `.keel/**` and `.git/**` are never counted. A violation is a changed file that matches `deny`, or does not match `allow` when `allow` is set. Globs use path semantics.
+
+Event paths need care because the event hook sees only the tool call:
+
+- The path is resolved when the event arrives (relative to the payload's `cwd`, `..` and symlinks followed) and stored in its own column, because the stored `target` is scrubbed and cut, and a scrubbed path can read as a token (`[REDACTED:base64]`). The resolved path is kept only if the scrubber leaves it unchanged; otherwise git alone covers that file.
+- At evaluation an event path counts only while the file exists. In a git work tree it counts only if git ignores it, because git already reports every other changed file, and a write that was reverted to the base content is not a change. Without git, an existing written file counts.
+- A resolved path outside the project root is a violation whenever `[scope]` is set, while the file exists.
+- With `[scope]` set and a base commit recorded, a failing git (a moved `.git`, an unreachable base) is a scope violation, not an empty change list.
+- Without a base commit (the project was not in git at approval) scope rests on events alone; approval warns.
 
 ### Commands
 
 | Command | Who | What it does |
 | --- | --- | --- |
-| `keel init` | Anyone | Writes a skeleton `keel.toml` |
-| `keel import REF` | Human, before approval | Copies a ticket into a spec stanza (`--print` after approval) |
+| `keel init [--force]` | Anyone | Writes a skeleton `keel.toml` with the default budgets |
+| `keel import REF [--objective O1,O2] [--id S5] [--print]` | Anyone, before approval | Copies a ticket into a spec stanza. After approval only `--print` works |
 | `keel review` | Anyone | Prints the contract, every command that will run, ticket hashes, and the diff against the last approved snapshot |
 | `keel approve` | Human terminal only | Validates, snapshots, records the base commit, takes the baseline KPI samples, opens a budget window |
 | `keel off`, `keel on`, `keel blocker close` | Human terminal only | Switch the gate, close a blocker with a note |
-| `keel status [--json]`, `keel check [--json]` | Anyone | Show state; run an evaluation without counting it |
-| `keel plan add\|split\|drop\|relink\|show` | The agent | Change the steps; each change appends an amendment, and `split`, `drop` and `relink` require `--reason` |
-| `keel blocker add [--propose TEXT]`, `keel blocker list` | The agent | Raise a blocker or a proposed change |
+| `keel status [--json]`, `keel check [--json]` | Anyone | Show state (runs nothing); run an evaluation without counting it. `check` exits 1 when it cannot run (no approval, or `keel.toml` differs from the approval), else 0 |
+| `keel plan add\|split\|drop\|relink\|show` | The agent | Change the steps; each change appends an amendment, and `split`, `drop` and `relink` require `--reason`. Plan commands need an approved contract |
+| `keel blocker add TEXT`, `keel blocker add --propose TEXT`, `keel blocker list` | The agent | Raise a blocker or a proposed change to a frozen item |
 | `keel restore` | Anyone | Rewrite `keel.toml` from the approved snapshot |
-| `keel stop`, `keel event`, `keel context` | Hooks | The gate, the per-call recorder, the context injection |
-| `keel install --claude` | Anyone | Prints the hooks JSON to add to settings; writes nothing |
+| `keel stop`, `keel event`, `keel context --hook prompt\|session-start` | Hooks | The gate, the per-call recorder, the context injection. They read one JSON payload on stdin and always exit 0 |
+| `keel install --claude` | Anyone | Prints the hooks JSON to add to a project's settings; writes nothing. Stop 180 s, PostToolUse and PostToolUseFailure 2 s with matcher `*`, UserPromptSubmit and SessionStart 10 s |
 
-"Human terminal only" means the caller classification of LORE's write gate (`docs/write-gate.md`) returns `terminal`, and stdout and stdin are terminals, and the user types the first 8 hex digits of the contract hash to confirm. There is no environment variable that skips the check; tests call the library function with an injected caller. The markers were measured on Claude Code 2.1.228 and are re-verified before release (open question 3).
+"Human terminal only" means the caller classification of LORE's write gate (`docs/write-gate.md`), `lore_core::standalone::authority()`, returns `terminal`, and stdout and stdin are terminals, and (for `approve`) the user types the first 8 hex digits of the contract hash to confirm. There is no environment variable that skips the check; tests call the library function with an injected caller. `authority()` can read `$HOME/.claude/settings.json` for `LORE_ENGINE` and `LORE_WRITE_GATE`; Keel calls it only from the four human-only commands, never from a hook. The check is advisory: it refuses a caller that looks like an agent and does not stop one that hides the markers. The markers were measured on Claude Code 2.1.228 in LORE; this implementation re-ran `AI_AGENT`, `CLAUDECODE` and `LORE_WRITE_GATE` under a pseudo-terminal but not against a running Claude Code (open question 3).
 
 ### Not in v1
 
@@ -154,10 +169,40 @@ The last row is the forensic record Keel keeps itself. The per-call reasons come
 - Outcome write-back to LORE and any LORE call: `KEEL_LORE` is not read. The gate works with no LORE installed, and the seam below stays a proposal.
 - Hook registration in LORE's shipped `hooks/hooks.json`. The gate is opt-in per project, because registering it would spawn a process on every tool call for every LORE user.
 - Harnesses other than Claude Code (open question 4).
+- Limits on plan churn or on undeclared files: both are recorded as signals and never block.
+- Any handling of a user interrupt, and Windows.
+
+### Decisions taken in v1
+
+Where the spec left a choice, the implementation took the one below. A change to any of them is a change to the spec.
+
+| Area | Decision | Why |
+| --- | --- | --- |
+| Project root | The nearest ancestor with an approved snapshot; only if none has one, the nearest with a `keel.toml` or `.keel/` | A stray `keel.toml` in a subdirectory must not turn the gate of the project around it off |
+| Tamper | A missing or unreadable `keel.toml` with an approval present is tamper. Tamper blocks count toward `max_blocks` but rule 4 is not consulted first | Deleting the file must not switch the gate off. The host's cap of 8 consecutive continuations bounds the loop |
+| `done` | Checked right after `inactive`, before `waiting` and `tamper` | A passed run stays passed |
+| Budget | Defaults 8 blocks, 90 minutes, 2 no-progress; `keel init` writes them. `max_minutes` counts from the first block of the window. A budget stop reports the last stored evaluation and runs nothing | A budget stop must not wait for another round of commands. (The original table said 6 blocks.) |
+| Cumulative blocks | A new window resets the window counters and keeps `total_blocks` | The report shows effort across re-approvals |
+| Progress fingerprint | The full `git diff <base>` plus untracked file contents, plus failing checks (spec, index, exit code, scrubbed-output hash), unmet KPIs and uncovered specs | A diff stat misses a change that keeps the same line counts |
+| Time | 150 s for all commands of one evaluation, inside the 180 s hook timeout; 60 s per command; a command that would start after the allowance is unmet ("not run"). A timed-out command's whole process group is killed. Watchdogs end `event` after 1.8 s, `context` after 8 s and `stop` after 176 s | The gate must answer before the host gives up |
+| Command failure | A command that fails, times out or cannot start is unmet, never `error` | A broken check must block, not silently allow |
+| KPI parse | A nonzero exit is accepted when stdout still parses. A baseline KPI that cannot be measured is a warning at approval | `grep -c` exits 1 on a count of 0 |
+| `no_regress` | The best earlier sample is the best counted sample of the current window; for `==` it is the distance to the target | A new window is a new contract |
+| Question and denial | The question heuristic and the denial pattern are defined under "The ladder in v1" and "Stops that never continue". A denial is a `PostToolUseFailure` that is not an interrupt, tracked with an event-id watermark advanced at every evaluation from rule 3 on, so each denial is consumed once | A denial must hand off once, not forever |
+| Corrupt state | A corrupt `.keel/keel.db` or `approved.db` fails open | A broken gate must not trap a session |
+| Steps | Ids `T1`, `T2`...; status `open`, `dropped` or `split`; "done" is derived from the latest spec results; steps survive re-approval, and a link to a spec missing from the new contract produces a warning | The agent's tick is not evidence |
+| Plan and import | Plan commands need an approved contract. `keel import` after approval only prints | Frozen items are frozen |
+| Review | `keel review` shows control characters as `\xNN` and prints each command line separately | A command must not hide in terminal escapes |
+| Approve | `keel approve` reads `keel.toml` once; the review, the confirmation prefix and the stored snapshot come from the same bytes | What the human reads is what is approved |
+| Evidence | Scrub before cutting. Tail-keeping output capped at 256 KiB per stream (the partial first line dropped); scrub input capped at 512 KiB; a scrubber error stores a placeholder | A secret straddling a cut must not survive half-visible |
+| Git calls | `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`, `-z`, `--untracked-files=all`, `--no-renames`. The base of a repository with no commit is the empty tree | Exact paths, no lock contention |
+| Scope | See "Scope" above | |
+| Databases | WAL; the busy timeout is set before the journal mode is switched, and creation retries on a busy error | Several processes may create the database at once |
+| Install | `keel install --claude` prints the absolute path of the running binary | The hooks work without `keel` on the host's `PATH`. The agent's own `keel plan` calls still need it on the shell's `PATH` |
 
 ## Original design
 
-The 2026-12-17 design follows. The file layout (PLAN.md), the check kinds and rules 5 and 6 of the ladder are superseded by the amendment above. The host contract, the progress fingerprint, the budgets and the validation plan still apply.
+The 2026-12-17 design follows. These parts are superseded by the amendment above: the file layout (PLAN.md and its front matter), the check kinds (`steps_done` and `judge` are gone), rules 1, 2, 5 and 6 of the ladder, the paragraph on state (three tables in one file), the plugin registration, the "diff stat" in the progress fingerprint, the default `max_blocks` of 6 and the "Amendments and approval" mechanics (a blocker row in the database, `keel approve`, and `keel blocker close` where the text says `keel reject`; nothing is a Markdown file). The host contract, the shape of the progress rule, the other budgets and the validation plan still apply.
 
 ## PLAN.md schema
 
@@ -264,7 +309,7 @@ Rules 2 and 6 are the only ones that keep the agent working; every other match l
 
 **Check order.** Deterministic checks (`run`, `files`, `steps_done`) run first. A `judge` check runs only when all of them pass, and at most once per progress fingerprint. Each `run` check has a 60 s timeout (`timeout_s` overrides it) inside a 180 s hook timeout; a timeout counts as unmet.
 
-**Progress fingerprint.** A hash of the diff stat since the base commit plus the ids and output hashes of the failing checks. If it is unchanged at two consecutive blocks, `no_progress` goes up by one. `stop_hook_active` alone cannot tell this: it says the agent is looping, not whether the loop moves.
+**Progress fingerprint.** A hash of the full diff since the base commit and the untracked files, plus the ids, exit codes and output hashes of the failing checks (v1: see Decisions taken in v1). If it is unchanged at two consecutive blocks, `no_progress` goes up by one. `stop_hook_active` alone cannot tell this: it says the agent is looping, not whether the loop moves.
 
 **Block reason.** The agent reads this text as its next instruction. Evidence passes through the scrubber and is capped at 1,500 characters.
 
@@ -350,12 +395,12 @@ The gate ends its own loop on three plan-level limits, and Claude Code adds a fo
 
 | Limit | Default | Counted by | Effect |
 | --- | --- | --- | --- |
-| `max_blocks` | 6 | Gate, across the whole plan | Allow the stop (`budget`) |
+| `max_blocks` | 6 (v1: 8) | Gate, per approval window; the cumulative count is kept | Allow the stop (`budget`) |
 | `max_minutes` | 90 | Gate, from the first block of the window | Allow the stop (`budget`) |
 | `max_no_progress` | 2 | Gate, consecutive identical fingerprints | Allow the stop (`budget`) |
 | Consecutive continuations | 8 | Claude Code; resets when Claude calls a tool | The run ends whatever the gate says |
-| Hook timeout | 180 s, 60 s per `run` check | Gate | The check counts as unmet |
-| Judge calls | 1 per fingerprint | Gate | No second opinion on unchanged work |
+| Hook timeout | 180 s; v1 allows 150 s for all commands of one evaluation and 60 s per command | Gate | The check counts as unmet |
+| Judge calls | 1 per fingerprint (not in v1) | Gate | No second opinion on unchanged work |
 
 **Stops that never continue.** These produce `handoff`, which allows the stop:
 
@@ -365,7 +410,7 @@ The gate ends its own loop on three plan-level limits, and Claude Code adds a fo
 
 The agent can use Blockers to leave the loop early. That costs nothing but the gate’s pressure to continue, and the report lists every blocker, so the human sees it.
 
-**Kill switch.** `KEEL=0` in the environment, or `keel off`, makes rule 1 match (`inactive`). A project with no approved PLAN.md is never gated.
+**Kill switch.** `KEEL=0` in the environment, or `keel off`, makes rule 1 match (`inactive`). A project with no approved snapshot is never gated.
 
 **Cost.** The Stop payload carries no token counts, so `max_minutes` is the cost proxy. The report prints blocks used, minutes used and the number of model calls the judge made.
 
@@ -426,17 +471,22 @@ Nothing below is settled. The first four are facts to check before building; the
 
 | # | Question or risk | Why it matters | Next step |
 | --- | --- | --- | --- |
-| 1 | Does Stop fire when the user interrupts? | An interrupt must not trigger a block | The hooks reference says it does not run on a user interrupt (read from a summary of the page, 2026-12-19); confirm by test |
+| 1 | Does Stop fire when the user interrupts? | An interrupt must not trigger a block | The hooks reference says it does not run on a user interrupt (read from a summary of the page, 2026-12-19). v1 has no code for it. Confirm by a test against a real Claude Code |
 | 2 | Does LORE expose a recipe-outcome entry point? | The outcome write-back in the LORE seam assumes one | Check the CLI and manual |
-| 3 | Do the approval-terminal signals still hold? | `approve` relies on environment markers measured on 2.1.228 | Re-run the probe in `docs/write-gate.md` |
+| 3 | Do the approval-terminal signals still hold? | `approve` relies on environment markers measured on 2.1.228 | Re-run the probe in `docs/write-gate.md` against a running Claude Code. v1 re-ran `AI_AGENT`, `CLAUDECODE` and `LORE_WRITE_GATE` under a pseudo-terminal only. The check stays advisory |
 | 4 | Which harnesses can block a stop? | v1 targets Claude Code; Codex, Antigravity and oh-my-pi are unchecked | Read each harness’s hook reference |
 | 5 | One file or two? | A separate lock file for criteria, scope and budget would let a permission rule deny agent writes outright, instead of relying on the hash check | Settled in v1: `keel.toml` holds the contract, the mutable state is in `.keel/keel.db`, the approved copy is outside the repository |
 | 6 | Judge as a command or as an `agent` hook? | The agent hook type has `impossible: true`, but a command keeps the budget state in one place | Deferred: no judge in v1 |
-| 7 | Heavy replanning as a drift signal | A plan amended many times may have lost its spec. A `max_amendments` limit is not in the v1 ladder | Measure amendment counts in the first runs |
+| 7 | Heavy replanning as a drift signal | A plan amended many times may have lost its spec. A `max_amendments` limit is not in the v1 ladder | v1 stores the amendment count per iteration as a signal. Measure it in the first runs |
 | 8 | Criteria the agent can satisfy by editing the check’s own inputs | A `run` check on a test suite passes if the agent weakens the tests | Put test files in `scope.deny`, and show `run` commands in the approval diff |
-| 9 | Commands in PLAN.md run with the user’s privileges | A tampered criterion is code execution | The hash check runs before any `run` check |
+| 9 | Commands in `keel.toml` run with the user’s privileges | A tampered criterion is code execution | The hash check runs before any command; a test with a marker file shows that none from a modified contract ran. `keel review` lists every command |
 | 10 | Where the loop finally lives | DOXA owns the turn loop and can enforce budgets without hook workarounds | Revisit after the validation results |
 | 11 | Can permission rules keep the agent out of the SQLite file? | Deny rules on the file tools do not cover sqlite3 run through Bash, and Bash patterns can be bypassed by indirection | Settled in v1: the approved snapshot is under the user’s state directory, outside the repo, and the rule 2 hash check is the control |
+| 12 | `.keel/keel.db` and `approved.db` are files the agent's shell can reach | Deleting `.keel/keel.db` resets the window and the cumulative block count; deleting `approved.db` makes the gate inactive; a corrupt database fails open | A documented limit in v1. Counters could move into the approved store, or be signed |
+| 13 | The agent can hand off at will | A trailing `?`, a blocker, or any failing call whose error mentions permission, denial or policy allows the stop | Every handoff is logged. Measure handoff precision (a validation metric) |
+| 14 | A background task that never ends | While `background_tasks` is non-empty every Stop is `waiting` and nothing is checked | A documented limit in v1 |
+| 15 | Non-deterministic check output | A timestamp in a failing check's output changes the fingerprint every time, so `max_no_progress` never fires | `max_blocks` and `max_minutes` still bound the loop. Normalise the output in the check |
+| 16 | No run under a real Claude Code | The hook payload shapes follow the reference, not a captured session | Capture payloads from a real session and replay them in the tests |
 
 ## Sources
 
