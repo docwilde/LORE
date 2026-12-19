@@ -226,7 +226,7 @@ pub enum Parse {
 }
 
 impl Parse {
-    pub fn parse(s: &str) -> Result<Parse, String> {
+    pub fn from_spec(s: &str) -> Result<Parse, String> {
         let s = s.trim();
         if s == "number" {
             Ok(Parse::Number)
@@ -305,7 +305,7 @@ pub fn validate(c: &Contract) -> Vec<String> {
             if k.measure.run.trim().is_empty() {
                 e.push(format!("KPI {}: measure.run is empty", k.id));
             }
-            if let Err(m) = Parse::parse(&k.measure.parse) {
+            if let Err(m) = Parse::from_spec(&k.measure.parse) {
                 e.push(format!("KPI {}: {m}", k.id));
             }
             if k.measure.timeout_s == Some(0) {
@@ -631,14 +631,17 @@ check = [{ run = "true" }]
 
     #[test]
     fn parse_specs() {
-        assert_eq!(Parse::parse("number"), Ok(Parse::Number));
-        assert_eq!(Parse::parse("exit"), Ok(Parse::Exit));
-        assert_eq!(Parse::parse("json:/a/b"), Ok(Parse::Json("/a/b".into())));
-        assert!(Parse::parse("json:a").is_err());
-        assert!(Parse::parse("regex:(\\d+) passed").is_ok());
-        assert!(Parse::parse("regex:\\d+").is_err());
-        assert!(Parse::parse("regex:(").is_err());
-        assert!(Parse::parse("lines").is_err());
+        assert_eq!(Parse::from_spec("number"), Ok(Parse::Number));
+        assert_eq!(Parse::from_spec("exit"), Ok(Parse::Exit));
+        assert_eq!(
+            Parse::from_spec("json:/a/b"),
+            Ok(Parse::Json("/a/b".into()))
+        );
+        assert!(Parse::from_spec("json:a").is_err());
+        assert!(Parse::from_spec("regex:(\\d+) passed").is_ok());
+        assert!(Parse::from_spec("regex:\\d+").is_err());
+        assert!(Parse::from_spec("regex:(").is_err());
+        assert!(Parse::from_spec("lines").is_err());
     }
 
     #[test]

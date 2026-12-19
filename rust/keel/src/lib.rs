@@ -9,11 +9,15 @@ pub mod approve;
 pub mod checks;
 pub mod contract;
 pub mod gate;
+pub mod hooks;
 pub mod plan;
 pub mod report;
+pub mod review;
 pub mod scope;
 pub mod state;
+pub mod status;
 pub mod testing;
+pub mod ticket;
 pub mod util;
 
 use std::fmt;

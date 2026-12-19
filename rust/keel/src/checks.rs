@@ -338,7 +338,7 @@ pub fn measure_kpi(
     timeout: Duration,
 ) -> KpiResult {
     let op = Op::parse(&kpi.target.op).unwrap_or(Op::Ge);
-    let parse = Parse::parse(&kpi.measure.parse).unwrap_or(Parse::Number);
+    let parse = Parse::from_spec(&kpi.measure.parse).unwrap_or(Parse::Number);
     let out = if timeout.is_zero() {
         RunOutput {
             spawn_error: Some("not run: the gate time budget is used up".into()),
@@ -907,17 +907,10 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        // The grandchild must be gone (reaped by init or dead): kill(pid, 0) fails.
-        std::thread::sleep(Duration::from_millis(200));
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        if alive {
-            // A zombie still answers kill(0); confirm through /proc where it exists.
-            let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            assert!(
-                state.contains(") Z"),
-                "grandchild {pid} survived the timeout"
-            );
-        }
+        assert!(
+            crate::testing::process_gone(pid),
+            "grandchild {pid} survived the timeout"
+        );
     }
 
     #[test]

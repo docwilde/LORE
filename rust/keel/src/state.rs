@@ -10,7 +10,7 @@ use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------------ paths
 
@@ -87,7 +87,7 @@ pub fn find_root(start: &Path, state_base: &Path) -> Option<PathBuf> {
 
 // -------------------------------------------------------------- connection
 
-fn configure(conn: &Connection, busy_ms: u64) -> Result<()> {
+fn configure(conn: &Connection, busy_ms: u64) -> rusqlite::Result<()> {
     // The busy handler first: switching to WAL needs a lock too.
     conn.busy_timeout(Duration::from_millis(busy_ms))?;
     let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
@@ -95,13 +95,13 @@ fn configure(conn: &Connection, busy_ms: u64) -> Result<()> {
     Ok(())
 }
 
-fn ensure_schema(conn: &Connection, version: i64, ddl: &str) -> Result<()> {
+fn ensure_schema(conn: &Connection, version: i64, ddl: &str) -> rusqlite::Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if current >= version {
         return Ok(());
     }
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let res: Result<()> = (|| {
+    let res: rusqlite::Result<()> = (|| {
         let again: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if again < version {
             conn.execute_batch(ddl)?;
@@ -110,13 +110,43 @@ fn ensure_schema(conn: &Connection, version: i64, ddl: &str) -> Result<()> {
         Ok(())
     })();
     match res {
-        Ok(()) => {
-            conn.execute_batch("COMMIT")?;
-            Ok(())
-        }
+        Ok(()) => conn.execute_batch("COMMIT"),
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
+        }
+    }
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+/// Open, configure and migrate a database. SQLite does not always call the
+/// busy handler when several processes create a database at once (the switch
+/// to WAL can fail at once with "database is locked"), so the whole sequence
+/// is retried on a busy error until the deadline.
+fn connect(path: &Path, busy_ms: u64, version: i64, ddl: &str) -> Result<Connection> {
+    let deadline = Instant::now() + Duration::from_millis(busy_ms.max(100));
+    let mut pause = 5u64;
+    loop {
+        let attempt = (|| -> rusqlite::Result<Connection> {
+            let conn = Connection::open(path)?;
+            configure(&conn, busy_ms)?;
+            ensure_schema(&conn, version, ddl)?;
+            Ok(conn)
+        })();
+        match attempt {
+            Ok(c) => return Ok(c),
+            Err(e) if is_busy(&e) && Instant::now() < deadline => {
+                let jitter = (std::process::id() as u64 ^ pause.wrapping_mul(2654435761)) % 7;
+                std::thread::sleep(Duration::from_millis(pause + jitter));
+                pause = (pause * 2).min(50);
+            }
+            Err(e) => return Err(e.into()),
         }
     }
 }
@@ -154,9 +184,7 @@ impl ApprovedStore {
     /// Create the store (and its directory) if needed.
     pub fn open(paths: &Paths, busy_ms: u64) -> Result<Self> {
         std::fs::create_dir_all(paths.approved_dir())?;
-        let conn = Connection::open(paths.approved_db())?;
-        configure(&conn, busy_ms)?;
-        ensure_schema(&conn, 1, APPROVED_DDL)?;
+        let conn = connect(&paths.approved_db(), busy_ms, 1, APPROVED_DDL)?;
         Ok(Self { conn })
     }
 
@@ -165,9 +193,7 @@ impl ApprovedStore {
         if !paths.approved_db().is_file() {
             return Ok(None);
         }
-        let conn = Connection::open(paths.approved_db())?;
-        configure(&conn, busy_ms)?;
-        ensure_schema(&conn, 1, APPROVED_DDL)?;
+        let conn = connect(&paths.approved_db(), busy_ms, 1, APPROVED_DDL)?;
         Ok(Some(Self { conn }))
     }
 
@@ -302,6 +328,15 @@ pub struct Blocker {
     pub text: String,
     pub status: String,
     pub note: String,
+}
+
+/// The newest stored sample of a KPI.
+#[derive(Debug, Clone)]
+pub struct LastSample {
+    pub value: Option<f64>,
+    /// Taken by `keel check` rather than by a Stop.
+    pub manual: bool,
+    pub n: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -502,9 +537,7 @@ fn step_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Step> {
 impl Db {
     pub fn open(paths: &Paths, busy_ms: u64) -> Result<Db> {
         std::fs::create_dir_all(paths.keel_dir())?;
-        let conn = Connection::open(paths.keel_db())?;
-        configure(&conn, busy_ms)?;
-        ensure_schema(&conn, 1, KEEL_DDL)?;
+        let conn = connect(&paths.keel_db(), busy_ms, 1, KEEL_DDL)?;
         Ok(Db { conn })
     }
 
@@ -513,9 +546,7 @@ impl Db {
         if !paths.keel_db().is_file() {
             return Ok(None);
         }
-        let conn = Connection::open(paths.keel_db())?;
-        configure(&conn, busy_ms)?;
-        ensure_schema(&conn, 1, KEEL_DDL)?;
+        let conn = connect(&paths.keel_db(), busy_ms, 1, KEEL_DDL)?;
         Ok(Some(Db { conn }))
     }
 
@@ -685,7 +716,7 @@ impl Db {
     }
 
     /// Latest stored sample per KPI (manual ones included) for display.
-    pub fn last_samples(&self, run_id: i64) -> Result<HashMap<String, (Option<f64>, bool, i64)>> {
+    pub fn last_samples(&self, run_id: i64) -> Result<HashMap<String, LastSample>> {
         let mut stmt = self.conn.prepare(
             "SELECT kpi_id, value, manual, n FROM kpi_samples WHERE run_id=?1 ORDER BY id",
         )?;
@@ -700,7 +731,14 @@ impl Db {
         let mut map = HashMap::new();
         for row in rows {
             let (k, v, manual, n) = row?;
-            map.insert(k, (v, manual, n));
+            map.insert(
+                k,
+                LastSample {
+                    value: v,
+                    manual,
+                    n,
+                },
+            );
         }
         Ok(map)
     }
@@ -756,7 +794,7 @@ impl Db {
 
     pub fn iteration_count(&self, run_id: i64, manual: bool) -> Result<i64> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM iterations WHERE run_id=?1 AND manual=?2 AND n>0",
+            "SELECT COUNT(*) FROM iterations WHERE run_id=?1 AND manual=?2 AND (manual=1 OR n>0)",
             params![run_id, manual as i64],
             |r| r.get(0),
         )?)

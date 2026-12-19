@@ -62,3 +62,25 @@ impl CheckRunner for FakeRunner {
             })
     }
 }
+
+/// True once `pid` no longer runs. Waits up to three seconds. A zombie still
+/// answers `kill(pid, 0)`, so on Linux `/proc` is consulted as well.
+pub fn process_gone(pid: i32) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        // SAFETY: signal 0 only probes for existence.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        if !alive {
+            return true;
+        }
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if stat.contains(") Z") {
+                return true;
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

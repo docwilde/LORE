@@ -82,6 +82,7 @@ pub fn prepare(paths: &Paths) -> Result<Prepared> {
     })
 }
 
+#[derive(Debug)]
 pub struct Approved {
     pub approval_id: i64,
     pub sha256: String,
