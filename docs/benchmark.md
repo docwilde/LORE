@@ -219,7 +219,7 @@ additions came after the tests and are descriptive: a 400,000-token size,
 [LORE 0.62.45](#lore-06245), whose change was designed from this run's
 misses, three more models (Opus 5.5, DeepSeek V4 Pro and DeepSeek V4.1
 Flash), the Gemini models' answers above 10,000 tokens without the full
-history, and [Mem0](#mem0-on-padded-histories) for the DeepSeek models. The
+history, and [Mem0](#mem0-on-padded-histories) for six models. The
 numbers are in
 [`benchmark/2026-12-long-context.json`](benchmark/2026-12-long-context.json).
 
@@ -249,7 +249,7 @@ numbers are in
 | No memory | none |
 | LORE 0.62.44 | matching beliefs and session hits from `lore ask`, at most 2,000 tokens |
 | LORE 0.62.45 | the same, with up to 24 message and 12 call hits and a repeated line once |
-| Mem0 | the 10 memories closest to the question from Mem0 with the coding prompt; DeepSeek models, see [below](#mem0-on-padded-histories) |
+| Mem0 | the 10 memories closest to the question from Mem0 with the coding prompt; Opus, Sonnet, Haiku, GPT-6-Luna and the DeepSeek models, see [below](#mem0-on-padded-histories) |
 | Full history | the whole padded history, oldest first, where it fits the CLI's input |
 
 LORE indexed and reviewed each padded history once per size, with Haiku 5.5
@@ -407,30 +407,70 @@ Tried and not shipped:
 
 ### Mem0 on padded histories
 
-Added on 14 December 2026, after the tests were fixed, and descriptive. Mem0
-1.0.11 with the coding prompt of the [comparison above](#mem0-and-mem0g)
-stored each padded history once per size: gpt-4.1-mini extracted the facts
-and text-embedding-3-small embedded them. Every session message went in, the
-filler as user messages marked `[document]`, as documents are in that
-comparison. DeepSeek V4 Pro and V4.1 Flash answered from the 10 memories
-closest to the question, so both read the same memories. Mem0g and Mem0's
+Added after the tests were fixed, and descriptive: on 14 December 2026 for the
+DeepSeek models and on 19 December 2026 for Opus, Sonnet and Haiku 5.5 and
+GPT-6-Luna. Mem0 1.0.11 with the coding prompt of the [comparison
+above](#mem0-and-mem0g) stored each padded history once per size:
+gpt-4.1-mini extracted the facts and text-embedding-3-small embedded them.
+Every session message went in, the filler as user messages marked `[document]`,
+as documents are in that comparison. Each model answered from the 10 memories
+closest to the question, so all read the same memories. The runner calls the
+installed `claude` and `codex` and records no version per answer; by their
+install dates the 19 December answers came from Claude Code 2.1.353 and Codex
+0.179.0, not the 2.1.346 and 0.177.4 named above. Opus and GPT-6-Luna stop at
+200,000 tokens in the tables: Opus answered the 400,000-token memories too, but
+its other conditions end at 200,000, so the analysis leaves them out, and
+Luna's 400,000-token answers have not been run. GPT-6.1-Terra and GPT-6.2-Sol
+have answered the 10,000- and 100,000-token memories so far and are not
+reported, as they have no padded-history conditions to compare with. Every
+answer in the data is valid and none was lost to an infrastructure failure;
+one Sonnet 5.5 prompt at 200,000 tokens returned text after its JSON on 19
+attempts over seven passes before it returned a valid reply. Mem0g and Mem0's
 shipped prompt were not run on these histories.
 
 | Model | Measure | 10,000 | 100,000 | 200,000 | 400,000 |
 |---|---|---:|---:|---:|---:|
+| Opus 5.5 | Accuracy | 63.5 | 61.5 | 59.4 | — |
+| Opus 5.5 | Recall | 56.0 | 50.7 | 48.0 | — |
+| Opus 5.5 | Precision | 85.7 | 84.4 | 80.0 | — |
+| Sonnet 5.5 | Accuracy | 65.6 | 62.5 | 59.4 | 53.1 |
+| Sonnet 5.5 | Recall | 57.3 | 52.0 | 48.0 | 41.3 |
+| Sonnet 5.5 | Precision | 81.1 | 79.6 | 75.0 | 67.4 |
+| Haiku 5.5 | Accuracy | 62.5 | 60.4 | 58.3 | 52.1 |
+| Haiku 5.5 | Recall | 53.3 | 49.3 | 46.7 | 41.3 |
+| Haiku 5.5 | Precision | 83.3 | 82.2 | 77.8 | 67.4 |
+| GPT-6-Luna | Accuracy | 64.6 | 60.4 | 59.4 | — |
+| GPT-6-Luna | Recall | 54.7 | 49.3 | 48.0 | — |
+| GPT-6-Luna | Precision | 83.7 | 82.2 | 78.3 | — |
 | DeepSeek V4 Pro 0813 | Accuracy | 65.6 | 61.5 | 58.3 | 54.2 |
 | DeepSeek V4 Pro 0813 | Recall | 56.0 | 50.7 | 46.7 | 42.7 |
 | DeepSeek V4 Pro 0813 | Precision | 85.7 | 80.9 | 77.8 | 71.1 |
 | DeepSeek V4.1 Flash 1017 | Accuracy | 63.5 | 63.5 | 58.3 | 53.1 |
 | DeepSeek V4.1 Flash 1017 | Recall | 54.7 | 53.3 | 46.7 | 41.3 |
 | DeepSeek V4.1 Flash 1017 | Precision | 83.7 | 83.3 | 76.1 | 67.4 |
-| Both | Mem0 evidence, tokens | 177 | 184 | 185 | 187 |
+| Every model | Mem0 evidence, tokens | 177 | 184 | 185 | 187 |
 
 Mem0 against the other conditions, accuracy points with 95% intervals, the 21
 histories weighted equally:
 
 | Model | Against | 10,000 | 100,000 | 200,000 | 400,000 |
 |---|---|---|---|---|---|
+| Opus 5.5 | LORE 0.62.44 | −22.1 (−33.1 to −11.2) | −21.0 (−32.6 to −9.3) | −24.0 (−36.1 to −12.0) | — |
+| Opus 5.5 | LORE 0.62.45 | −26.4 (−36.4 to −16.4) | −28.1 (−37.3 to −18.9) | −31.2 (−39.9 to −22.4) | — |
+| Opus 5.5 | Full history | −30.7 (−40.6 to −20.8) | −37.4 (−44.0 to −30.8) | −39.0 (−48.7 to −29.4) | — |
+| Opus 5.5 | Mem0 at 10,000 | — | −1.9 (−12.1 to 8.3) | −3.8 (−13.1 to 5.4) | — |
+| Sonnet 5.5 | LORE 0.62.44 | −21.9 (−31.8 to −12.0) | −20.0 (−30.7 to −9.3) | −23.8 (−36.0 to −11.6) | −27.6 (−40.1 to −15.1) |
+| Sonnet 5.5 | LORE 0.62.45 | −24.3 (−33.2 to −15.4) | −27.4 (−35.6 to −19.2) | −31.9 (−40.9 to −22.9) | −37.9 (−47.0 to −28.7) |
+| Sonnet 5.5 | Full history | −30.2 (−38.0 to −22.5) | −34.3 (−40.9 to −27.7) | −36.9 (−45.6 to −28.3) | −40.2 (−47.2 to −33.2) |
+| Sonnet 5.5 | Mem0 at 10,000 | — | −3.1 (−10.8 to 4.6) | −5.7 (−13.2 to 1.7) | −12.6 (−22.4 to −2.9) |
+| Haiku 5.5 | LORE 0.62.44 | −22.9 (−34.1 to −11.6) | −21.0 (−30.2 to −11.7) | −21.0 (−33.1 to −8.8) | −27.4 (−40.4 to −14.4) |
+| Haiku 5.5 | LORE 0.62.45 | −29.0 (−37.9 to −20.2) | −30.2 (−36.9 to −23.6) | −29.0 (−38.5 to −19.6) | −38.8 (−47.3 to −30.3) |
+| Haiku 5.5 | Full history | −29.5 (−38.0 to −21.0) | −24.3 (−31.0 to −17.5) | −10.5 (−18.7 to −2.2) | 1.2 (−11.0 to 13.4) |
+| Haiku 5.5 | Mem0 at 10,000 | — | −2.1 (−10.1 to 5.9) | −4.0 (−11.3 to 3.2) | −11.0 (−21.6 to −0.3) |
+| GPT-6-Luna | LORE 0.62.44 | −18.1 (−28.0 to −8.2) | −16.0 (−27.6 to −4.3) | −19.3 (−31.5 to −7.1) | — |
+| GPT-6-Luna | LORE 0.62.45 | −23.1 (−31.6 to −14.6) | −24.3 (−33.4 to −15.2) | −25.2 (−35.9 to −14.6) | — |
+| GPT-6-Luna | Full history | −16.4 (−25.4 to −7.5) | −21.2 (−31.1 to −11.3) | −12.6 (−26.6 to 1.4) | — |
+| GPT-6-Luna | Mem0 at 10,000 | — | −4.0 (−10.7 to 2.7) | −5.0 (−11.9 to 1.9) | — |
 | DeepSeek V4 Pro 0813 | LORE 0.62.44 | −21.9 (−31.4 to −12.4) | −21.0 (−31.1 to −10.8) | −25.0 (−37.5 to −12.5) | −28.6 (−41.7 to −15.4) |
 | DeepSeek V4 Pro 0813 | LORE 0.62.45 | −25.0 (−32.2 to −17.8) | −28.1 (−35.3 to −20.9) | −33.1 (−41.7 to −24.4) | −37.9 (−47.4 to −28.3) |
 | DeepSeek V4 Pro 0813 | Full history | −23.3 (−30.8 to −15.9) | −29.5 (−36.4 to −22.6) | −29.5 (−39.2 to −19.9) | −37.1 (−46.6 to −27.7) |
@@ -439,16 +479,19 @@ histories weighted equally:
 | DeepSeek V4.1 Flash 1017 | LORE 0.62.45 | −28.1 (−35.9 to −20.3) | −26.2 (−34.3 to −18.1) | −31.0 (−39.8 to −22.1) | −38.6 (−46.6 to −30.6) |
 | DeepSeek V4.1 Flash 1017 | Full history | −27.6 (−36.1 to −19.2) | −26.7 (−34.5 to −18.8) | −28.6 (−39.4 to −17.7) | −34.3 (−44.8 to −23.8) |
 | DeepSeek V4.1 Flash 1017 | Mem0 at 10,000 | — | −0.2 (−8.8 to 8.3) | −5.0 (−11.9 to 1.9) | −10.7 (−21.0 to −0.5) |
+{"R1": {"lore": 489, "full": 9651, "ask24d": 745, "ask24dreads": 915, "loreapproved": 639, "loreapprovednomem": 500, "mem0c": 177}, "R3": {"lore": 611, "full": 99229, "ask24d": 1200, "ask24dreads": 1186, "loreapproved": 879, "loreapprovednomem": 617, "mem0c": 184}, "R4": {"lore": 641, "full": 199372
 
-- **Every gap to LORE and the full history is outside the noise.** LORE
-  0.62.44, whose search these questions did not shape, leads Mem0 by 19–30
-  points at every size.
+- **Every gap to LORE is outside the noise, and so is every gap to the full
+  history except two:** Haiku 5.5 at 400,000 tokens, where its full history has
+  fallen to Mem0's level (+1.2, −11.0 to 13.4), and GPT-6-Luna at 200,000
+  tokens (−12.6, −26.6 to 1.4). LORE 0.62.44, whose search these questions did
+  not shape, leads Mem0 by 16–30 points at every size.
 - **Mem0's own drop is small next to those gaps.** Only 400,000 tokens differs
-  from 10,000 outside the noise, uncorrected. By a plain text match, the
-  memories Mem0 returned contained the expected value for 45, 46, 44 and 37 of
-  the 75 questions that have one,
-  and its answers stated a wrong value 7–8 times at 10,000 tokens and 13–15
-  times at 400,000.
+  from 10,000 outside the noise, uncorrected, for the four models that have it
+  (−10.7 to −12.6 points). By a plain text match, the memories Mem0 returned
+  contained the expected value for 45, 46, 44 and 37 of the 75 questions that
+  have one, and the answers stated a wrong value 7–10 times at 10,000 tokens
+  and 13–15 times at 400,000.
 - **Storing grows with the filler.** Mem0 made 712–754 model calls for the
   336 sessions at every size, but its extraction read 1.0 million input tokens
   at 10,000 and 9.1 million at 400,000. Storing the 21 histories cost $0.56,
