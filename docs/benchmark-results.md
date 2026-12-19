@@ -25,7 +25,7 @@ generator; some have no answer, and "don't know" is then right.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/quality-dark.svg">
-  <img src="../assets/benchmark/quality.svg" width="960" alt="Dot charts of accuracy, recall and precision for ten models on an axis from 40%, short and long histories: LORE 0.62.44, and for the Claude and DeepSeek models LORE 0.62.45, Mem0 and Mem0g, against the full history. On long histories LORE 0.62.44 trails the full history by 7 to 13 accuracy points and LORE 0.62.45 by 1 to 7; Mem0 and Mem0g score 64 to 67%. A third group shows six models on histories padded to 200,000 tokens: the full history falls to 69% for Haiku and 72% for GPT-6-Luna, LORE 0.62.45, whose change came from these questions, scores 84 to 92%, and Mem0 58% for the DeepSeek models.">
+  <img src="../assets/benchmark/quality.svg" width="960" alt="Dot charts of accuracy, recall and precision for ten models on an axis from 40%, short and long histories: LORE 0.62.44, and for the Claude and DeepSeek models LORE 0.62.45, Mem0 and Mem0g, against the full history. On long histories LORE 0.62.44 trails the full history by 7 to 13 accuracy points and LORE 0.62.45 by 1 to 7; Mem0 and Mem0g score 64 to 67%. A third group shows six models on histories padded to 200,000 tokens: the full history falls to 69% for Haiku and 72% for GPT-6-Luna, LORE 0.62.45, whose change came from these questions, scores 84 to 92%, and Mem0 58 to 59% for all six models.">
 </picture>
 
 - **Short histories.** LORE 0.62.44 scores at least as high as the full history
@@ -37,7 +37,7 @@ generator; some have no answer, and "don't know" is then right.
   against 90.0% and V4 Pro 87.3% against 90.7%.
 - **At 200,000 tokens**, on the 96 padded questions of the run
   [below](#long-histories), LORE 0.62.45 scores 87.5–91.7% on the Claude and
-  DeepSeek models and 84.4% on GPT-6-Luna; Mem0 scores 58.3% for both DeepSeek
+  DeepSeek models and 84.4% on GPT-6-Luna; Mem0 scores 58.3–59.4% for all six
   models. The full history scores 99.0% for Opus and 68.8% for Haiku 5.5; with
   the 21 histories weighted equally it is 7.9 points ahead for Opus (95%
   interval 0.7 to 15.0), 18.6 behind for Haiku (7.7 to 29.4) and 12.6 behind
@@ -90,6 +90,10 @@ questions played no part in designing 0.62.45.
 | GPT-6-Luna | 78.1 / 84.4 / 71.9 | 72.0 / 80.0 / 66.7 | 83.1 / 89.6 / 80.6 |
 | DeepSeek V4 Pro 0813 | 83.3 / 91.7 / 87.5 | 78.7 / 89.3 / 84.0 | 89.4 / 94.4 / 86.3 |
 | DeepSeek V4.1 Flash 1017 | 83.3 / 89.6 / 86.5 | 78.7 / 86.7 / 84.0 | 89.4 / 91.5 / 85.1 |
+| Opus 5.5, Mem0 | 59.4 | 48.0 | 80.0 |
+| Sonnet 5.5, Mem0 | 59.4 | 48.0 | 75.0 |
+| Haiku 5.5, Mem0 | 58.3 | 46.7 | 77.8 |
+| GPT-6-Luna, Mem0 | 59.4 | 48.0 | 78.3 |
 | DeepSeek V4 Pro 0813, Mem0 | 58.3 | 46.7 | 77.8 |
 | DeepSeek V4.1 Flash 1017, Mem0 | 58.3 | 46.7 | 76.1 |
 
@@ -129,8 +133,8 @@ seen; the charts show it.
   Storing 1,000 sessions costs Mem0 $1.75 and Mem0g $3.25 at gpt-4.1-mini
   prices; LORE's session index makes no model call.
 - **On padded histories** of 10,000 to 400,000 tokens, Mem0 with the coding
-  prompt scored 53.1–65.6% for the DeepSeek models, 19–30 points below LORE
-  0.62.44 at every size. [Long histories](#long-histories)
+  prompt scored 52.1–65.6% for the six models that answered it (Opus and
+  GPT-6-Luna to 200,000 tokens), 16–30 points below LORE 0.62.44 at every size. [Long histories](#long-histories)
 
 <details>
 <summary>Numbers behind the comparison</summary>
@@ -183,13 +187,13 @@ The padding is neutral filler: Python standard-library files, command output
 and edits that state no fact. Facts, changes and questions stay the same at
 every size. LORE indexed and reviewed each padded history and answered with
 the beliefs and session hits of `lore ask`; the full-history condition pasted
-all of it. For the DeepSeek models, Mem0 with the coding prompt stored the
-same padded histories. [Method, tests and
+all of it. Mem0 with the coding prompt stored the same padded histories,
+and six models answered from it. [Method, tests and
 limits](benchmark.md#long-histories)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/long-dark.svg">
-  <img src="../assets/benchmark/long.svg" width="960" alt="Line charts of accuracy against history size for Opus 5.5, Sonnet 5.5, Haiku 5.5, GPT-6-Luna, Gemini 4 Neon, Gemini 4 Hydrogen, DeepSeek V4 Pro and DeepSeek V4.1 Flash. With the full history, Haiku falls from 92% to 51% between 10,000 and 400,000 tokens and Luna from 80% to 72% at 200,000; Opus reaches 99% and the DeepSeek models stay at 86 to 91%. LORE 0.62.45 holds the Claude, Gemini and DeepSeek models at 87.5 to 93.8% and GPT-6-Luna at 82 to 88%; LORE 0.62.44 at 73 to 89%. Mem0 scores 64 to 66% at 10,000 tokens and 53 to 54% at 400,000 for the DeepSeek models. The Gemini models have the full history at 10,000 tokens only, GPT-6-Luna up to 200,000.">
+  <img src="../assets/benchmark/long.svg" width="960" alt="Line charts of accuracy against history size for Opus 5.5, Sonnet 5.5, Haiku 5.5, GPT-6-Luna, Gemini 4 Neon, Gemini 4 Hydrogen, DeepSeek V4 Pro and DeepSeek V4.1 Flash. With the full history, Haiku falls from 92% to 51% between 10,000 and 400,000 tokens and Luna from 80% to 72% at 200,000; Opus reaches 99% and the DeepSeek models stay at 86 to 91%. LORE 0.62.45 holds the Claude, Gemini and DeepSeek models at 87.5 to 93.8% and GPT-6-Luna at 82 to 88%; LORE 0.62.44 at 73 to 89%. Mem0 scores 62 to 66% at 10,000 tokens and 52 to 54% at 400,000 for the four models that have that size, and 59% at 200,000 for Opus and Luna. The Gemini models have the full history at 10,000 tokens only, GPT-6-Luna up to 200,000.">
 </picture>
 
 - **The full history degrades, but not for every model.** From 10,000 to
@@ -202,12 +206,15 @@ limits](benchmark.md#long-histories)
   match the full history at every size, within noise, on 0.3% of its tokens at
   400,000. Sonnet 5.5 trails it by 2–7 points and Opus 5.5 by 8–9 points at
   100,000 and 200,000 tokens, outside the noise.
-- **Mem0 trails LORE and the full history at every size.** For the DeepSeek
-  models it scored 63.5–65.6% at 10,000 tokens and 53.1–54.2% at 400,000:
-  19–30 points below LORE 0.62.44 and 23–37 below the full history. Only its
-  drop at 400,000 is outside the noise (−11.7 and −10.7 points, 95% intervals
-  ending at −1.1 and −0.5, uncorrected). Both models read the same memories,
-  stored once per size after the tests were fixed.
+- **Mem0 trails LORE at every size, and the full history except where that
+  degrades.** It scored 62.5–65.6% at 10,000 tokens and 52.1–54.2% at 400,000
+  (four models), 16–30 points below LORE 0.62.44 at every size. Against the
+  full history the gap is 10–40 points, except for Haiku 5.5 at 400,000 tokens, where the full
+  history has fallen to Mem0's level (+1.2 points, interval −11.0 to 13.4), and
+  GPT-6-Luna at 200,000 (−12.6, −26.6 to 1.4). Only Mem0's own drop at 400,000
+  is outside the noise (−10.7 to −12.6 points, 95% intervals ending at −0.3 to
+  −2.9, uncorrected). Every model read the same memories, stored once per size
+  after the tests were fixed.
 - **These questions shaped 0.62.45.** Repeated filler lines had pushed the
   hits that held the answer out of 0.62.44's 12 + 6 slots. Its gain of 7–9
   points here is therefore exploratory. On 1,187 questions not used to design
@@ -232,15 +239,19 @@ limits](benchmark.md#long-histories)
 |---|---|---:|---:|---:|---:|
 | Opus 5.5 | LORE 0.62.45 | 89.6 | 89.6 | 90.6 | — |
 | Opus 5.5 | LORE 0.62.44 | 85.4 | 82.3 | 83.3 | — |
+| Opus 5.5 | Mem0, coding prompt | 63.5 | 61.5 | 59.4 | — |
 | Opus 5.5 | Full history | 93.8 | 99.0 | 99.0 | — |
 | Sonnet 5.5 | LORE 0.62.45 | 89.6 | 89.6 | 91.7 | 90.6 |
 | Sonnet 5.5 | LORE 0.62.44 | 87.5 | 82.3 | 83.3 | 80.2 |
+| Sonnet 5.5 | Mem0, coding prompt | 65.6 | 62.5 | 59.4 | 53.1 |
 | Sonnet 5.5 | Full history | 95.8 | 96.9 | 96.9 | 92.7 |
 | Haiku 5.5 | LORE 0.62.45 | 91.7 | 90.6 | 87.5 | 90.6 |
 | Haiku 5.5 | LORE 0.62.44 | 85.4 | 81.2 | 79.2 | 79.2 |
+| Haiku 5.5 | Mem0, coding prompt | 62.5 | 60.4 | 58.3 | 52.1 |
 | Haiku 5.5 | Full history | 91.7 | 84.4 | 68.8 | 51.0 |
 | GPT-6-Luna | LORE 0.62.45 | 87.5 | 84.4 | 84.4 | 82.3 |
 | GPT-6-Luna | LORE 0.62.44 | 82.3 | 76.0 | 78.1 | 72.9 |
+| GPT-6-Luna | Mem0, coding prompt | 64.6 | 60.4 | 59.4 | — |
 | GPT-6-Luna | Full history | 80.2 | 81.2 | 71.9 | — |
 | Gemini 4 Neon | LORE 0.62.45 | 92.7 | 91.7 | 93.8 | 93.8 |
 | Gemini 4 Neon | LORE 0.62.44 | 88.5 | 82.3 | 84.4 | 83.3 |
