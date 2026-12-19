@@ -1,0 +1,472 @@
+[
+ {
+  "name": "flag token space",
+  "input": "run tool --token abc123 now",
+  "expected": "run tool --token [REDACTED:value] now"
+ },
+ {
+  "name": "flag token equals",
+  "input": "--token=abcdefgh1234",
+  "expected": "--token=[REDACTED:value]"
+ },
+ {
+  "name": "flag token equals, short value",
+  "input": "--token=abc",
+  "expected": "--token=[REDACTED:value]"
+ },
+ {
+  "name": "flag password",
+  "input": "mysql --password hunter2 -u root",
+  "expected": "mysql --password [REDACTED:value] -u root"
+ },
+ {
+  "name": "flag secret",
+  "input": "app --secret s3cr3t",
+  "expected": "app --secret [REDACTED:value]"
+ },
+ {
+  "name": "flag api-key",
+  "input": "x --api-key AbCdEf",
+  "expected": "x --api-key [REDACTED:value]"
+ },
+ {
+  "name": "flag api-key equals",
+  "input": "x --api-key=AbCdEf",
+  "expected": "x --api-key=[REDACTED:value]"
+ },
+ {
+  "name": "flag api_key underscore",
+  "input": "x --api_key AbCdEf",
+  "expected": "x --api_key [REDACTED:value]"
+ },
+ {
+  "name": "flag apikey",
+  "input": "x --apikey AbCdEf",
+  "expected": "x --apikey [REDACTED:value]"
+ },
+ {
+  "name": "flag access-token",
+  "input": "x --access-token AbCdEf",
+  "expected": "x --access-token [REDACTED:value]"
+ },
+ {
+  "name": "flag auth-token",
+  "input": "x --auth-token AbCdEf",
+  "expected": "x --auth-token [REDACTED:value]"
+ },
+ {
+  "name": "flag client-secret",
+  "input": "x --client-secret AbCdEf",
+  "expected": "x --client-secret [REDACTED:value]"
+ },
+ {
+  "name": "flag private-key",
+  "input": "x --private-key AbCdEf",
+  "expected": "x --private-key [REDACTED:value]"
+ },
+ {
+  "name": "flag private-key equals",
+  "input": "x --private-key=/home/u/k",
+  "expected": "x --private-key=[REDACTED:value]"
+ },
+ {
+  "name": "flag name is case-insensitive",
+  "input": "x --TOKEN Abc123",
+  "expected": "x --TOKEN [REDACTED:value]"
+ },
+ {
+  "name": "flag several in one line",
+  "input": "x --token a1 --password b2 --secret c3",
+  "expected": "x --token [REDACTED:value] --password [REDACTED:value] --secret [REDACTED:value]"
+ },
+ {
+  "name": "flag double-quoted value with spaces",
+  "input": "x --password \"long secret phrase\" y",
+  "expected": "x --password \"[REDACTED:value]\" y"
+ },
+ {
+  "name": "flag single-quoted value with spaces",
+  "input": "x --password 'long secret phrase' y",
+  "expected": "x --password '[REDACTED:value]' y"
+ },
+ {
+  "name": "flag short quoted value",
+  "input": "x --token \"ab\" y",
+  "expected": "x --token \"[REDACTED:value]\" y"
+ },
+ {
+  "name": "flag quoted equals",
+  "input": "x --token=\"ab cd\" y",
+  "expected": "x --token=\"[REDACTED:value]\" y"
+ },
+ {
+  "name": "flag trailing punctuation kept",
+  "input": "(run --token abc123)",
+  "expected": "(run --token [REDACTED:value])"
+ },
+ {
+  "name": "flag value on a continuation line",
+  "input": "curl --token \\\n  ABCDEF",
+  "expected": "curl --token \\\n  [REDACTED:value]"
+ },
+ {
+  "name": "flag with pointer value: variable",
+  "input": "x --token $GITHUB_TOKEN",
+  "expected": "x --token $GITHUB_TOKEN"
+ },
+ {
+  "name": "flag with pointer value: braces",
+  "input": "x --token \"${TOKEN}\"",
+  "expected": "x --token \"${TOKEN}\""
+ },
+ {
+  "name": "flag with pointer value: op",
+  "input": "x --password op://vault/item/field",
+  "expected": "x --password op://vault/item/field"
+ },
+ {
+  "name": "flag with pointer value: placeholder",
+  "input": "x --token <your-token>",
+  "expected": "x --token <your-token>"
+ },
+ {
+  "name": "flag followed by another flag",
+  "input": "x --token --verbose",
+  "expected": "x --token --verbose"
+ },
+ {
+  "name": "flag at end of line",
+  "input": "x --token\nnext line",
+  "expected": "x --token\nnext line"
+ },
+ {
+  "name": "flag at end of text",
+  "input": "x --token",
+  "expected": "x --token"
+ },
+ {
+  "name": "flag with empty quotes",
+  "input": "x --token \"\" y",
+  "expected": "x --token \"\" y"
+ },
+ {
+  "name": "flag token-count is another flag",
+  "input": "x --token-count 5",
+  "expected": "x --token-count 5"
+ },
+ {
+  "name": "flag tokenizer is another flag",
+  "input": "x --tokenizer whitespace",
+  "expected": "x --tokenizer whitespace"
+ },
+ {
+  "name": "flag secrets-file is another flag",
+  "input": "x --secrets-file path",
+  "expected": "x --secrets-file path"
+ },
+ {
+  "name": "flag passwords is another flag",
+  "input": "x --passwords abc",
+  "expected": "x --passwords abc"
+ },
+ {
+  "name": "flag password-stdin is another flag",
+  "input": "docker login --password-stdin",
+  "expected": "docker login --password-stdin"
+ },
+ {
+  "name": "flag with-token is another flag",
+  "input": "gh auth login --with-token",
+  "expected": "gh auth login --with-token"
+ },
+ {
+  "name": "flag api-keys is another flag",
+  "input": "x --api-keys a",
+  "expected": "x --api-keys a"
+ },
+ {
+  "name": "single dash is not a long flag",
+  "input": "x -token abc",
+  "expected": "x -token abc"
+ },
+ {
+  "name": "flag preceded by a word character",
+  "input": "x foo--token bar",
+  "expected": "x foo--token bar"
+ },
+ {
+  "name": "flag name in prose is a known false positive",
+  "input": "the --token flag is required",
+  "expected": "the --token [REDACTED:value] is required"
+ },
+ {
+  "name": "header x-api-key",
+  "input": "x-api-key: abc123",
+  "expected": "x-api-key: [REDACTED:value]"
+ },
+ {
+  "name": "header X-Auth-Token",
+  "input": "X-Auth-Token: t0k",
+  "expected": "X-Auth-Token: [REDACTED:value]"
+ },
+ {
+  "name": "header X-Api-Token",
+  "input": "X-Api-Token: abcdefgh12",
+  "expected": "X-Api-Token: [REDACTED:value]"
+ },
+ {
+  "name": "header Api-Key",
+  "input": "Api-Key: k1",
+  "expected": "Api-Key: [REDACTED:value]"
+ },
+ {
+  "name": "header name is case-insensitive",
+  "input": "X-API-KEY: K1",
+  "expected": "X-API-KEY: [REDACTED:value]"
+ },
+ {
+  "name": "header in single quotes",
+  "input": "curl -H 'x-api-key: abcdef123' https://h/x",
+  "expected": "curl -H 'x-api-key: [REDACTED:value]' https://h/x"
+ },
+ {
+  "name": "header in double quotes",
+  "input": "curl -H \"X-Auth-Token: abcdef123\" https://h/x",
+  "expected": "curl -H \"X-Auth-Token: [REDACTED:value]\" https://h/x"
+ },
+ {
+  "name": "header as JSON key",
+  "input": "{\"x-api-key\": \"abc123def\", \"n\": 1}",
+  "expected": "{\"x-api-key\": \"[REDACTED:value]\", \"n\": 1}"
+ },
+ {
+  "name": "header without space after colon",
+  "input": "x-api-key:abc123",
+  "expected": "x-api-key:[REDACTED:value]"
+ },
+ {
+  "name": "header pointer value: variable",
+  "input": "x-api-key: $API_KEY",
+  "expected": "x-api-key: $API_KEY"
+ },
+ {
+  "name": "header pointer value: placeholder",
+  "input": "x-api-key: <your-key>",
+  "expected": "x-api-key: <your-key>"
+ },
+ {
+  "name": "header name inside a longer name",
+  "input": "my-api-key: v",
+  "expected": "my-api-key: v"
+ },
+ {
+  "name": "header name with a longer tail",
+  "input": "x-api-keys: v",
+  "expected": "x-api-keys: v"
+ },
+ {
+  "name": "header named in prose",
+  "input": "send the x-api-key header",
+  "expected": "send the x-api-key header"
+ },
+ {
+  "name": "cookie header",
+  "input": "Cookie: a=b; c=d e\nnext line",
+  "expected": "Cookie: [REDACTED:cookie]\nnext line"
+ },
+ {
+  "name": "set-cookie header",
+  "input": "Set-Cookie: sid=1; Path=/; HttpOnly\n",
+  "expected": "Set-Cookie: [REDACTED:cookie]\n"
+ },
+ {
+  "name": "cookie name is case-insensitive",
+  "input": "COOKIE: x",
+  "expected": "COOKIE: [REDACTED:cookie]"
+ },
+ {
+  "name": "cookie on the last line",
+  "input": "GET / HTTP/1.1\r\nCookie: a=b",
+  "expected": "GET / HTTP/1.1\r\nCookie: [REDACTED:cookie]"
+ },
+ {
+  "name": "cookie value ends at the CRLF",
+  "input": "Cookie: a=b\r\nHost: h",
+  "expected": "Cookie: [REDACTED:cookie]\r\nHost: h"
+ },
+ {
+  "name": "cookie inside curl takes the rest of the line",
+  "input": "curl -H \"Cookie: a=b\" https://u/x",
+  "expected": "curl -H \"Cookie: [REDACTED:cookie]"
+ },
+ {
+  "name": "cookie as JSON key",
+  "input": "{\"Cookie\": \"a=b\"}",
+  "expected": "{\"Cookie\": [REDACTED:cookie]"
+ },
+ {
+  "name": "x-cookie is another header",
+  "input": "X-Cookie: a",
+  "expected": "X-Cookie: a"
+ },
+ {
+  "name": "cookies is another word",
+  "input": "cookies: 3",
+  "expected": "cookies: 3"
+ },
+ {
+  "name": "cookie in prose without a colon",
+  "input": "accept the Cookie banner",
+  "expected": "accept the Cookie banner"
+ },
+ {
+  "name": "cookie with nothing after it",
+  "input": "Cookie:\nnext",
+  "expected": "Cookie:\nnext"
+ },
+ {
+  "name": "hex32 standalone",
+  "input": "md5 d41d8cd98f00b204e9800998ecf8427e ok",
+  "expected": "md5 [REDACTED:hex] ok"
+ },
+ {
+  "name": "hex32 uppercase",
+  "input": "md5 D41D8CD98F00B204E9800998ECF8427E ok",
+  "expected": "md5 [REDACTED:hex] ok"
+ },
+ {
+  "name": "hex32 after equals",
+  "input": "key=d41d8cd98f00b204e9800998ecf8427e",
+  "expected": "key=[REDACTED:hex]"
+ },
+ {
+  "name": "hex32 at both ends of the text",
+  "input": "d41d8cd98f00b204e9800998ecf8427e",
+  "expected": "[REDACTED:hex]"
+ },
+ {
+  "name": "hex31 is left alone",
+  "input": "d41d8cd98f00b204e9800998ecf8427",
+  "expected": "d41d8cd98f00b204e9800998ecf8427"
+ },
+ {
+  "name": "hex33 is left alone",
+  "input": "d41d8cd98f00b204e9800998ecf8427ea",
+  "expected": "d41d8cd98f00b204e9800998ecf8427ea"
+ },
+ {
+  "name": "hex39 is left alone",
+  "input": "d41d8cd98f00b204e9800998ecf8427eabcdef0",
+  "expected": "d41d8cd98f00b204e9800998ecf8427eabcdef0"
+ },
+ {
+  "name": "hex40 keeps its own rule",
+  "input": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+  "expected": "[REDACTED:hex]"
+ },
+ {
+  "name": "hex64 is one replacement",
+  "input": "abababababababababababababababababababababababababababababababab",
+  "expected": "[REDACTED:hex]"
+ },
+ {
+  "name": "hex32 inside a word",
+  "input": "abc_d41d8cd98f00b204e9800998ecf8427e_def",
+  "expected": "abc_d41d8cd98f00b204e9800998ecf8427e_def"
+ },
+ {
+  "name": "hex32 with a non-hex letter",
+  "input": "g41d8cd98f00b204e9800998ecf8427e",
+  "expected": "g41d8cd98f00b204e9800998ecf8427e"
+ },
+ {
+  "name": "uuid with hyphens",
+  "input": "550e8400-e29b-41d4-a716-446655440000",
+  "expected": "550e8400-e29b-41d4-a716-446655440000"
+ },
+ {
+  "name": "omp call id stays readable",
+  "input": "omp-d41d8cd98f00b204e9800998ecf8427e",
+  "expected": "omp-d41d8cd98f00b204e9800998ecf8427e"
+ },
+ {
+  "name": "omp prefix does not exempt 40 hex",
+  "input": "omp-deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+  "expected": "omp-[REDACTED:hex]"
+ },
+ {
+  "name": "hex32 after another prefix",
+  "input": "abc-d41d8cd98f00b204e9800998ecf8427e",
+  "expected": "abc-[REDACTED:hex]"
+ },
+ {
+  "name": "replay kv marker",
+  "input": "token=[REDACTED:value]]",
+  "expected": "token=[REDACTED:value]]"
+ },
+ {
+  "name": "replay kv marker plain",
+  "input": "token=[REDACTED:value]",
+  "expected": "token=[REDACTED:value]"
+ },
+ {
+  "name": "replay flag marker",
+  "input": "x --token [REDACTED:value]",
+  "expected": "x --token [REDACTED:value]"
+ },
+ {
+  "name": "replay flag marker equals",
+  "input": "x --token=[REDACTED:value]",
+  "expected": "x --token=[REDACTED:value]"
+ },
+ {
+  "name": "replay quoted flag marker",
+  "input": "x --token \"[REDACTED:value]\"",
+  "expected": "x --token \"[REDACTED:value]\""
+ },
+ {
+  "name": "replay header marker",
+  "input": "x-api-key: [REDACTED:value]",
+  "expected": "x-api-key: [REDACTED:value]"
+ },
+ {
+  "name": "replay cookie marker",
+  "input": "Cookie: [REDACTED:cookie]",
+  "expected": "Cookie: [REDACTED:cookie]"
+ },
+ {
+  "name": "replay hex marker",
+  "input": "md5 [REDACTED:hex] ok",
+  "expected": "md5 [REDACTED:hex] ok"
+ },
+ {
+  "name": "replay flag with another rule's marker",
+  "input": "x --token [REDACTED:api-key]",
+  "expected": "x --token [REDACTED:api-key]"
+ },
+ {
+  "name": "a flag value that is a known secret",
+  "input": "x --token sk-A1b2A1b2A1b2A1b2A1b2A1b2",
+  "expected": "x --token [REDACTED:api-key]"
+ },
+ {
+  "name": "plain prose",
+  "input": "The resolver caps workers at 15; run lore search foo_bar and check state.db counts.",
+  "expected": "The resolver caps workers at 15; run lore search foo_bar and check state.db counts."
+ },
+ {
+  "name": "kv still redacted",
+  "input": "API_KEY=abcdefgh12345678",
+  "expected": "API_KEY=[REDACTED:value]"
+ },
+ {
+  "name": "bearer still redacted",
+  "input": "Authorization: Bearer abcDEF123456789012345678._~",
+  "expected": "Authorization: [REDACTED:bearer]"
+ },
+ {
+  "name": "git sha is still redacted",
+  "input": "commit deadbeefdeadbeefdeadbeefdeadbeefdeadbeef pushed",
+  "expected": "commit [REDACTED:hex] pushed"
+ }
+]

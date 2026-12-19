@@ -85,6 +85,26 @@
     "flags": 32
   },
   {
+    "kind": "COOKIE_HEADER",
+    "pattern": "(?<![\\w-])((?:set-)?cookie)([\\\"']?[ \\t]*:[ \\t]*)([^\\r\\n]+)",
+    "flags": 34
+  },
+  {
+    "kind": "HEADER_SECRET",
+    "pattern": "(?<![\\w-])((?:x-)?(?:api-key|api-token|auth-token))([\\\"']?[ \\t]*:[ \\t]*[\\\"']?)([^\\s\\\"'`]+)",
+    "flags": 34
+  },
+  {
+    "kind": "FLAG_SECRET_QUOTED",
+    "pattern": "(?<![\\w-])(--(?:token|password|secret|api[-_]key|apikey|access[-_]token|auth[-_]token|client[-_]secret|private[-_]key))((?:[ \\t]+(?:\\\\\\r?\\n[ \\t]*)?|=))([\\\"'])((?:\\\\.|(?!\\3)[^\\\\])*)\\3",
+    "flags": 50
+  },
+  {
+    "kind": "FLAG_SECRET",
+    "pattern": "(?<![\\w-])(--(?:token|password|secret|api[-_]key|apikey|access[-_]token|auth[-_]token|client[-_]secret|private[-_]key))((?:[ \\t]+(?:\\\\\\r?\\n[ \\t]*)?|=))(?![\\\"'])(?!--)(\\S+)",
+    "flags": 34
+  },
+  {
     "kind": "KV_SECRET_QUOTED",
     "pattern": "\\b(\\w*(?:password|passwd|secret|token|credential|api_key|apikey|_key)\\w*)([\\\"']?\\s*[=:]\\s*)([\\\"'])((?:\\\\.|(?!\\3)[^\\\\])*)\\3",
     "flags": 50
@@ -97,6 +117,11 @@
   {
     "kind": "HEX_RUN",
     "pattern": "\\b[a-fA-F0-9]{40,}\\b",
+    "flags": 32
+  },
+  {
+    "kind": "HEX_KEY",
+    "pattern": "(?<!omp-)\\b[a-fA-F0-9]{32}\\b",
     "flags": 32
   },
   {

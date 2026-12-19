@@ -764,7 +764,9 @@ mod tests {
             1000,
         )
         .unwrap();
-        let other = format!("other-{}", uuid::Uuid::new_v4().simple());
+        // Twelve hex digits, not the whole 32: a standalone run of 32 is a key
+        // shape to the scrubber and would be redacted out of the name.
+        let other = format!("other-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         memory::write_entries(
             &Scope::Machine.path(&cfg, &other).unwrap(),
             &["foreign-only fact".into()],

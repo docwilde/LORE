@@ -13,6 +13,11 @@ Ordering inside SECRET_PATTERNS is load-bearing: PEM before the base64 run (a
 key body IS one long base64 run), sk-or-v1 before the generic sk- prefix
 (which would eat it under the wrong label), hex before base64 (hex is a
 subset of the base64 alphabet). See scrub_secrets() below for the rest.
+
+The Rust scrubber (rust/lore-core/src/scrub.rs) runs the same patterns from
+rust/lore-core/src/scrub_patterns.json, in the same order. tests/
+test_scrub_gaps.py fails when a pattern's source, flags or position differs
+between the two, so a change here is a change in both files.
 """
 
 import re
@@ -20,9 +25,15 @@ import re
 
 __all__ = [
     'SECRET_PATTERNS',
+    'COOKIE_HEADER',
+    'HEADER_SECRET',
+    'FLAG_SECRET_QUOTED',
+    'FLAG_SECRET',
+    'KV_SECRET_QUOTED',
     'KV_SECRET',
     'REFERENCE_SHAPES',
     'HEX_RUN',
+    'HEX_KEY',
     'BASE64_RUN',
     'scrub_secrets',
 ]
@@ -61,6 +72,62 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("basic-auth", re.compile(r"Basic\s+[A-Za-z0-9+/]{16,}={0,2}")),
 ]
 
+
+# Secrets that arrive as part of a command line or an HTTP exchange rather than
+# as `NAME=value`. Each shape below was a gap the KV rules below cannot close,
+# because they key on an underscored or concatenated name and a separator
+# that is `=` or `:` right after it.
+#
+#   * COOKIE_HEADER. A `Cookie:` request header or `Set-Cookie:` response
+#     header carries session ids and tokens under names no list can predict.
+#     The whole value is redacted, to the end of the line. That includes any
+#     text after the header on the same line (`curl -H "Cookie: a=b" URL`
+#     loses its URL); a cookie value can hold `;`, `=` and spaces, so no
+#     shorter delimiter is safe.
+#   * HEADER_SECRET. `x-api-key: V`, `X-Auth-Token: V`, `X-Api-Token: V`,
+#     `Api-Key: V`. KV_SECRET sees none of the `-key` names (`_key` needs the
+#     underscore) and skips values under eight characters for the `-token`
+#     names. The name must stand alone: `my-api-key:` is not a header.
+#   * FLAG_SECRET[_QUOTED]. `--token VALUE`, `--password VALUE` and the rest
+#     of _FLAG_NAMES, with the value after whitespace or `=`. The name has to
+#     END at the separator: `--token-count 5` and `--tokenizer x` are other
+#     flags, and a name that is merely a prefix of a longer word never
+#     matches. `--api-key=V` and `--private-key=V` were not covered either.
+#     A value that starts with `--` is the next flag, not a value.
+#
+# None of the three has the eight-character floor KV_SECRET has. That floor
+# keeps `token: yes` in prose; here the name is a hyphenated flag or a header
+# name that is only ever followed by its value.
+_FLAG_NAMES = (
+    r"(?:token|password|secret|api[-_]key|apikey|access[-_]token|auth[-_]token"
+    r"|client[-_]secret|private[-_]key)"
+)
+# Whitespace on the same line (a `\`-newline continuation included) or `=`.
+_FLAG_SEP = r"((?:[ \t]+(?:\\\r?\n[ \t]*)?|=))"
+
+COOKIE_HEADER = re.compile(
+    r"(?<![\w-])((?:set-)?cookie)([\"']?[ \t]*:[ \t]*)([^\r\n]+)",
+    re.IGNORECASE,
+)
+
+HEADER_SECRET = re.compile(
+    r"(?<![\w-])((?:x-)?(?:api-key|api-token|auth-token))"
+    r"([\"']?[ \t]*:[ \t]*[\"']?)"
+    r"([^\s\"'`]+)",
+    re.IGNORECASE,
+)
+
+FLAG_SECRET_QUOTED = re.compile(
+    r"(?<![\w-])(--" + _FLAG_NAMES + r")" + _FLAG_SEP +
+    r"([\"'])((?:\\.|(?!\3)[^\\])*)\3",
+    re.IGNORECASE | re.DOTALL,
+)
+
+FLAG_SECRET = re.compile(
+    r"(?<![\w-])(--" + _FLAG_NAMES + r")" + _FLAG_SEP +
+    r"(?![\"'])(?!--)(\S+)",
+    re.IGNORECASE,
+)
 
 # `<key-ish name> = <value>` in any of the spellings a transcript actually
 # carries. Three things this has to get right, each of which it used to get
@@ -134,6 +201,16 @@ REFERENCE_SHAPES: list[re.Pattern] = [
 _PATH_SEGMENT_MAX = 16
 
 HEX_RUN = re.compile(r"\b[a-fA-F0-9]{40,}\b")
+# A standalone run of exactly 32 hex digits: an MD5-shaped digest, and the shape
+# of many service API keys. HEX_RUN's floor of 40 let it through. `\b` on both
+# sides means a longer run is not touched here (HEX_RUN keeps those) and a
+# 32-digit run inside a word (`abc_<32 hex>_def`) is not standalone.
+#
+# The one exemption is `omp-`: LORE names an oh-my-pi call id it cannot store
+# verbatim `omp-` plus the first 32 hex digits of its SHA-256 (tool_actions.rs,
+# `omp_call_id`), picked to pass this scrubber. The id is public, derived from a
+# hash, and every reader of the index must see it unchanged.
+HEX_KEY = re.compile(r"(?<!omp-)\b[a-fA-F0-9]{32}\b")
 # The lookbehind no longer excludes `=`. It did, and so `AWS_KEY=<40 chars of
 # base64>` -- the single most ordinary way a key appears in a shell line --
 # was skipped for being preceded by the very character that introduced it.
@@ -167,12 +244,37 @@ def _is_ssh_fingerprint(m: re.Match) -> bool:
     return start >= 0 and m.string[start:m.start()] == _SSH_FINGERPRINT_PREFIX
 
 
+# Every kind name the Rust table carries (scrub_patterns.json) plus the three
+# fixed placeholders the key-value, hex and base64 rules write: the
+# `[REDACTED:<kind>]` markers this scrubber can have produced itself.
+_MARKER_KINDS = frozenset(
+    {kind for kind, _ in SECRET_PATTERNS}
+    | {"KV_SECRET_QUOTED", "KV_SECRET", "COOKIE_HEADER", "HEADER_SECRET",
+       "FLAG_SECRET_QUOTED", "FLAG_SECRET", "HEX_RUN", "HEX_KEY", "BASE64_RUN",
+       "value", "hex", "base64", "cookie"}
+)
+
+
+def _is_replayed_marker(value: str) -> bool:
+    """`[REDACTED:<known kind>]` followed only by punctuation a value picks up
+    from its surroundings. A note that already went through this scrubber
+    comes back through it on every replay; without this guard each pass
+    appended one more closing bracket (`[REDACTED:value]]`, then `]]]`).
+    """
+    if not value.startswith("[REDACTED:"):
+        return False
+    kind, close, tail = value[len("[REDACTED:"):].partition("]")
+    return bool(close) and kind in _MARKER_KINDS and all(c in _VALUE_TRAILERS for c in tail)
+
+
 def _kv_sub(m: re.Match) -> str:
     key, sep, value = m.group(1), m.group(2), m.group(3)
     # The WHOLE value first: `${MY_TOKEN}` and `<your-key-here>` end in a
     # character `_VALUE_TRAILERS` would otherwise eat, and a pointer with its
     # closing brace removed is no longer a recognisable pointer.
     if any(pat.match(value) for pat in REFERENCE_SHAPES):
+        return m.group(0)
+    if _is_replayed_marker(value):
         return m.group(0)
     trail = ""
     while value and value[-1] in _VALUE_TRAILERS:
@@ -187,6 +289,19 @@ def _quoted_kv_sub(m: re.Match) -> str:
     if len(value.strip()) < 8 or any(pat.fullmatch(value) for pat in REFERENCE_SHAPES):
         return m.group(0)
     return f"{key}{sep}{quote}[REDACTED:value]{quote}"
+
+
+def _flag_quoted_sub(m: re.Match) -> str:
+    key, sep, quote, value = m.groups()
+    # No eight-character floor (see FLAG_SECRET), but an empty value and a
+    # pointer are not secrets.
+    if not value.strip() or any(pat.fullmatch(value) for pat in REFERENCE_SHAPES):
+        return m.group(0)
+    return f"{key}{sep}{quote}[REDACTED:value]{quote}"
+
+
+def _cookie_sub(m: re.Match) -> str:
+    return f"{m.group(1)}{m.group(2)}[REDACTED:cookie]"
 
 
 def _base64_sub(m: re.Match) -> str:
@@ -233,7 +348,12 @@ def scrub_secrets(text: str) -> str:
     """
     for kind, pat in SECRET_PATTERNS:
         text = pat.sub(f"[REDACTED:{kind}]", text)
+    text = COOKIE_HEADER.sub(_cookie_sub, text)
+    text = HEADER_SECRET.sub(_kv_sub, text)
+    text = FLAG_SECRET_QUOTED.sub(_flag_quoted_sub, text)
+    text = FLAG_SECRET.sub(_kv_sub, text)
     text = KV_SECRET_QUOTED.sub(_quoted_kv_sub, text)
     text = KV_SECRET.sub(_kv_sub, text)
     text = HEX_RUN.sub("[REDACTED:hex]", text)
+    text = HEX_KEY.sub("[REDACTED:hex]", text)
     return BASE64_RUN.sub(_base64_sub, text)
