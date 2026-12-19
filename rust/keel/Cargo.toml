@@ -1,0 +1,30 @@
+[package]
+name = "keel"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Keel: a Stop-hook gate that checks a coding agent's work against approved objectives, KPIs and specs"
+repository = "https://github.com/docwilde/LORE"
+publish = false
+
+[lib]
+name = "keel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "keel"
+path = "src/bin/keel.rs"
+
+[dependencies]
+lore-core = { path = "../lore-core" }
+globset = "0.4"
+libc = "0.2"
+regex = "1"
+rusqlite = { version = "0.40.2", features = ["bundled", "functions", "limits", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+toml = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
