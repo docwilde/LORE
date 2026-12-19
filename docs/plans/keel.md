@@ -111,7 +111,7 @@ The ladder keeps rules 0 to 4 of the original, adds rule 1a, and changes 5 and 6
 
 Rule 1 no longer includes a missing `keel.toml`: with an approved snapshot present, a missing file is a tamper (rule 2), because deleting the file would otherwise switch the gate off. Rule 1a precedes 1b and 2 so that a finished run is not re-checked or blocked by later edits. `keel.toml` with no approval is inactive.
 
-**Coverage.** Each spec has to be linked from at least one open step (a dropped step, or one that was split into new steps, does not count). At the first Stop an agent that has not planned gets "S1, S2 have no step: run `keel plan add`". A session-start and prompt hook (`keel context`) puts the objectives, the KPIs with their last values and the open steps into the agent's context, so the plan is made before the work and not after the first block.
+**Coverage.** Each spec has to be linked from at least one open step (a dropped step, or one that was split into new steps, does not count). At the first Stop an agent that has not planned gets "Plan: no step for S1, S2. Run `keel plan add --title T --spec S1`.". A session-start and prompt hook (`keel context`) puts the objectives, the KPIs with their last values and the open steps into the agent's context, so the plan is made before the work and not after the first block.
 
 **Question to the human.** The heuristic is that the last non-empty line of `last_assistant_message`, after trailing `*`, `_`, quotes, backticks, `)` and spaces are trimmed, ends in `?` or `？`. It is labelled as such in the report. A false positive lets the agent stop once; a false negative blocks a question the human should have answered, which the continuation cap (8) bounds.
 
