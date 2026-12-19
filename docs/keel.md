@@ -422,7 +422,16 @@ The scrubber is pattern-based. It is not a guarantee that no secret survives; a 
 
 Covered by automated tests, using the built binary with a cleared environment, a temporary `HOME` and state directory, and real temporary git repositories: every rung of the ladder; iteration accounting and the baseline; steps and coverage; approval refusals and validation; ticket import including a stub `gh`; evidence hygiene with planted secrets in checks, KPIs, events, the block reason and the stored rows; tamper with a marker file proving that no command from a modified contract ran; scope from git, ignored files, reverted writes, symlinked project directories and a failing git; nested `keel.toml` shadowing; concurrent creation of the databases and eight concurrent `keel event` processes; and an end-to-end scenario.
 
-Not verified: a run under a real Claude Code (the hook payload shapes follow its reference, not a captured session); Stop on a user interrupt; the caller markers on Claude Code 2.1.228, which were not re-measured; macOS; concurrent Stops in one project.
+Run under a real Claude Code (2.1.353, model claude-haiku-5-5, headless `claude -p`, project-level settings only, a scratch git project with the hooks from `keel install --claude`, 2026-12-19). Two runs against the one-spec contract of the worked example's kind (a KPI that counts lines, a spec that needs a line `banana`):
+
+| Run | Prompt | What happened |
+| --- | --- | --- |
+| 1 | Put three fruit names in `out/result.txt` | `SessionStart` injected the contract. The agent wrote the file, ran `keel plan add --title ... --spec S1`, ran `keel check`, and stopped. The one Stop evaluation was `pass` (1 KPI met, 1 spec pass); the run is `done` and the step shows done |
+| 2 | Put exactly one line `apple` in `out/result.txt`, which contradicts the contract | The first Stop was blocked (`unmet`, block 1 of 6) with the reason printed in [The block reason](#the-block-reason); the agent received it as Stop-hook feedback. It left the file as the user asked, explained the conflict, offered three ways out (follow the contract, propose a change with `keel blocker add --propose`, accept the blocked stop) and asked which to take. The next Stop was `handoff` (the last line ended with a question). The run stays active at block 1 of 6 |
+
+Markers on that version, which `keel approve` depends on: a hook command carries `AI_AGENT=claude-code_2-1-353_harness`, `CLAUDECODE=1` and `CLAUDE_PROJECT_DIR`; the agent's own shell carries `AI_AGENT=claude-code_2-1-353_agent` and `CLAUDECODE=1` and no `CLAUDE_PROJECT_DIR`. The version in the value is written with hyphens. `keel approve` and `keel off` run from that agent shell were refused (`caller class: interactive`). The Stop payload had the fields `background_tasks`, `context_window`, `cwd`, `effort`, `hook_event_name`, `last_assistant_message`, `model`, `permission_mode`, `prompt_id`, `session_crons`, `session_id`, `stop_hook_active` and `transcript_path`; `context_window` holds only the window size, so the payload still carries no token counts.
+
+Not verified: Stop on a user interrupt (the hooks reference says it does not run; not tested); the 8-continuation cap (neither run came near it); runs with `[scope]` set or with a ticket spec under a real Claude Code; macOS; concurrent Stops in one project.
 
 ## Troubleshooting
 
