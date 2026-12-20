@@ -7,6 +7,11 @@
 //! `tool_observations` (the outcome a hook or a finished transcript reported).
 //! The view is local and read-only: no event is written to the sync log, to
 //! `msg` or to the search index.
+//!
+//! A `decision` also lists the `action` events it explains: the calls that
+//! share its stored reason (a parallel batch after one text block). The links
+//! are computed over the whole session before any filter, so they name events a
+//! filtered page may not hold.
 use crate::{
     beliefs::{crop, one_line},
     config::{self, Config},
@@ -83,6 +88,11 @@ struct Event {
     transcript: String,
     /// The call's outcome, for `--failed`.
     failed: bool,
+    /// Decisions only: the ids of the action events of every call that shares
+    /// this call's stored reason, in call order.
+    explains: Vec<String>,
+    /// Actions only: the id of the decision event of the same call.
+    decision_id: Option<String>,
 }
 
 /// What the call reported, the source that said so and whether it is hook
@@ -280,6 +290,23 @@ fn build(conn: &Connection, sid: &str) -> Result<(Vec<Event>, Option<String>)> {
         .query_map([sid], |r| r.get(0))?
         .collect::<std::result::Result<_, _>>()?;
 
+    // Calls issued after one text block share it: same line, same digest. A
+    // call whose text has no complete pointer is grouped with no other call.
+    let ref_of = |call_id: &str, call_ref: &Option<String>| {
+        call_ref
+            .clone()
+            .unwrap_or_else(|| tool_actions::call_ref(call_id))
+    };
+    let mut batches: HashMap<(i64, String), Vec<String>> = HashMap::new();
+    for row in &rows {
+        if let (Some(_), Some(line), Some(sha)) = (&row.11, row.12, &row.13 .2) {
+            batches
+                .entry((line, sha.clone()))
+                .or_default()
+                .push(format!("{sid}:{}:action", ref_of(&row.0, &row.1)));
+        }
+    }
+
     let mut events = Vec::new();
     for (
         call_id,
@@ -313,6 +340,15 @@ fn build(conn: &Connection, sid: &str) -> Result<(Vec<Event>, Option<String>)> {
                 sha256: sha?,
             })
         };
+        let own_action = format!("{sid}:{call_ref}:action");
+        let explains = match (&why, why_line, &why_sha) {
+            (Some(_), Some(line), Some(sha)) => batches
+                .get(&(line, sha.clone()))
+                .cloned()
+                .unwrap_or_else(|| vec![own_action.clone()]),
+            _ => vec![own_action.clone()],
+        };
+        let decision_id = why.is_some().then(|| format!("{sid}:{call_ref}:decision"));
         let mut push = |kind: Kind,
                         line: Option<i64>,
                         text: String,
@@ -334,6 +370,16 @@ fn build(conn: &Connection, sid: &str) -> Result<(Vec<Event>, Option<String>)> {
                 pointer,
                 transcript: transcript.clone(),
                 failed,
+                explains: if kind == Kind::Decision {
+                    explains.clone()
+                } else {
+                    Vec::new()
+                },
+                decision_id: if kind == Kind::Action {
+                    decision_id.clone()
+                } else {
+                    None
+                },
             })
         };
         if let Some(why) = why {
@@ -473,6 +519,11 @@ pub(crate) fn events(cfg: &Config, req: &Value) -> Result<Value> {
             "provenance": e.kind.provenance(e.from_hook),
             "line": e.line,
         });
+        match e.kind {
+            Kind::Decision => value["explains"] = json!(e.explains),
+            Kind::Action => value["decision_id"] = json!(e.decision_id),
+            Kind::Result => {}
+        }
         if verify {
             if let Some(state) = verified(cfg, e) {
                 value["verified"] = json!(state);
@@ -532,6 +583,11 @@ pub(crate) fn events(cfg: &Config, req: &Value) -> Result<Value> {
             plain(&e.tool),
             plain(value["text"].as_str().unwrap_or("")),
         );
+        // Only a reason shared by several calls gets a marker, so the common
+        // line reads as it did before links existed.
+        if e.explains.len() > 1 {
+            line.push_str(&format!("  [explains {} calls]", e.explains.len()));
+        }
         if let Some(state) = value["verified"].as_str() {
             line.push_str(&format!("  [{state}]"));
         }
@@ -996,5 +1052,177 @@ mod tests {
         let e = run(&cfg, json!({"session": "s1"}));
         assert_eq!(kinds_of(&e), ["old:action"]);
         assert_eq!(e[0]["id"], "s1:deadbeef:action");
+    }
+
+    // ---- slice 2a: typed links -------------------------------------------
+
+    #[test]
+    fn calls_that_share_one_stored_reason_explain_each_other_and_a_call_without_one_has_no_decision(
+    ) {
+        let (_t, cfg, conn) = fixture();
+        session(&conn, "s1", "p", "claude", "2026-12-19");
+        // One text at line 2 explains the calls at 3 and 4; the call at 7 has
+        // a text of its own; the call at 9 has none.
+        call(
+            &conn,
+            "s1",
+            "p",
+            "a",
+            3,
+            Some(("Both.", 2)),
+            Some((6, Some(false))),
+        );
+        call(
+            &conn,
+            "s1",
+            "p",
+            "b",
+            4,
+            Some(("Both.", 2)),
+            Some((5, Some(false))),
+        );
+        call(&conn, "s1", "p", "c", 8, Some(("Alone.", 7)), None);
+        call(&conn, "s1", "p", "d", 9, None, None);
+        let id = |c: &str, kind: &str| format!("s1:{}:{kind}", tool_actions::call_ref(c));
+        let e = run(&cfg, json!({"session": "s1"}));
+        let by = |call: &str, kind: &str| {
+            e.iter()
+                .find(|e| e["call_id"] == call && e["kind"] == kind)
+                .unwrap()
+                .clone()
+        };
+        // Both decisions of the batch list both actions, in call order.
+        for call in ["a", "b"] {
+            assert_eq!(
+                by(call, "decision")["explains"],
+                json!([id("a", "action"), id("b", "action")])
+            );
+            assert_eq!(
+                by(call, "action")["decision_id"],
+                json!(id(call, "decision"))
+            );
+        }
+        assert_eq!(by("c", "decision")["explains"], json!([id("c", "action")]));
+        assert_eq!(by("c", "action")["decision_id"], json!(id("c", "decision")));
+        assert_eq!(by("d", "action")["decision_id"], Value::Null);
+        // Results carry neither field, and no field is added to other kinds.
+        let result = by("a", "result");
+        assert!(result.get("explains").is_none() && result.get("decision_id").is_none());
+        assert!(by("a", "decision").get("decision_id").is_none());
+        assert!(by("a", "action").get("explains").is_none());
+        // The decision events themselves are the per-call ones of slice 1.
+        assert_eq!(
+            kinds_of(&e),
+            [
+                "a:decision",
+                "b:decision",
+                "a:action",
+                "b:action",
+                "b:result",
+                "a:result",
+                "c:decision",
+                "c:action",
+                "d:action"
+            ]
+        );
+    }
+
+    #[test]
+    fn two_texts_with_the_same_words_are_two_reasons_and_a_text_without_a_pointer_explains_only_its_call(
+    ) {
+        let (_t, cfg, conn) = fixture();
+        session(&conn, "s1", "p", "claude", "2026-12-19");
+        // The helper gives every pointer the same digest, so the line is what
+        // tells the two texts apart.
+        call(&conn, "s1", "p", "a", 3, Some(("Same.", 2)), None);
+        call(&conn, "s1", "p", "b", 6, Some(("Same.", 5)), None);
+        call(&conn, "s1", "p", "c", 9, Some(("Same.", 8)), None);
+        conn.execute(
+            "UPDATE tool_actions SET why_line=NULL, why_sha256=NULL WHERE call_id='c'",
+            [],
+        )
+        .unwrap();
+        let e = run(&cfg, json!({"session": "s1", "kind": "decision"}));
+        for decision in &e {
+            assert_eq!(
+                decision["explains"].as_array().unwrap().len(),
+                1,
+                "{decision}"
+            );
+        }
+        // A text whose pointer is incomplete is grouped with nothing, even
+        // with a call that shares its words.
+        assert_eq!(
+            e[2]["explains"],
+            json!([format!("s1:{}:action", tool_actions::call_ref("c"))])
+        );
+    }
+
+    #[test]
+    fn links_name_events_the_page_may_not_hold_and_filters_change_nothing_about_them() {
+        let (_t, cfg, conn) = fixture();
+        session(&conn, "s1", "p", "claude", "2026-12-19");
+        call(
+            &conn,
+            "s1",
+            "p",
+            "a",
+            3,
+            Some(("Both.", 2)),
+            Some((6, Some(false))),
+        );
+        call(
+            &conn,
+            "s1",
+            "p",
+            "b",
+            4,
+            Some(("Both.", 2)),
+            Some((5, Some(true))),
+        );
+        let all = run(&cfg, json!({"session": "s1"}));
+        let decisions = run(&cfg, json!({"session": "s1", "kind": "decision"}));
+        let failed = run(&cfg, json!({"session": "s1", "failed": true}));
+        // `--failed` keeps b's decision, which still names a's action, not on
+        // the page.
+        let b = failed.iter().find(|e| e["kind"] == "decision").unwrap();
+        assert_eq!(b["call_id"], "b");
+        assert_eq!(b["explains"].as_array().unwrap().len(), 2);
+        assert!(failed.iter().all(|e| e["call_id"] == "b"));
+        // The same decision has the same links on every page.
+        for page in [&decisions, &failed] {
+            for e in page.iter().filter(|e| e["kind"] == "decision") {
+                let whole = all.iter().find(|w| w["id"] == e["id"]).unwrap();
+                assert_eq!(whole["explains"], e["explains"]);
+            }
+        }
+        // A window that cuts the batch still lists the whole batch.
+        let last = run(
+            &cfg,
+            json!({"session": "s1", "limit": 1, "kind": "decision"}),
+        );
+        assert_eq!(last[0]["explains"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_shared_reason_is_marked_in_the_listing_and_a_single_one_is_not() {
+        let (_t, cfg, conn) = fixture();
+        session(&conn, "s1", "p", "claude", "2026-12-19");
+        call(&conn, "s1", "p", "a", 3, Some(("Both.", 2)), None);
+        call(&conn, "s1", "p", "b", 4, Some(("Both.", 2)), None);
+        call(&conn, "s1", "p", "c", 8, Some(("Alone.", 7)), None);
+        let text = events(&cfg, &json!({"cwd": "/w", "session": "s1"}))
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let marked: Vec<_> = text.lines().filter(|l| l.contains("[explains")).collect();
+        assert_eq!(marked.len(), 2, "{text}");
+        assert!(marked
+            .iter()
+            .all(|l| l.contains("decision") && l.contains("Both.  [explains 2 calls]")));
+        assert!(text
+            .lines()
+            .any(|l| l.ends_with("Bash Alone.") && l.contains("decision")));
     }
 }

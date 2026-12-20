@@ -126,6 +126,24 @@ fn session() -> Vec<Value> {
     ]
 }
 
+/// Two calls after one text block, their results in the other order, a second
+/// reason with one call, and a last call nobody explained.
+fn batch_session() -> Vec<Value> {
+    vec![
+        prompt("two checks at once"),
+        say("2026-12-19T10:00:01Z", "Run lint and tests together."),
+        run("2026-12-19T10:00:02Z", "toolu_p", "make lint"),
+        run("2026-12-19T10:00:03Z", "toolu_q", "make test"),
+        done("2026-12-19T10:00:04Z", "toolu_q", false),
+        done("2026-12-19T10:00:05Z", "toolu_p", true),
+        say("2026-12-19T10:00:06Z", "Lint failed; look at the diff."),
+        run("2026-12-19T10:00:07Z", "toolu_r", "git diff"),
+        done("2026-12-19T10:00:08Z", "toolu_r", false),
+        run("2026-12-19T10:00:09Z", "toolu_s", "git status"),
+        done("2026-12-19T10:00:10Z", "toolu_s", false),
+    ]
+}
+
 fn fields(event: &Value) -> Vec<&str> {
     let mut keys: Vec<&str> = event
         .as_object()
@@ -182,9 +200,19 @@ fn json_output_has_the_documented_fields_in_source_order() {
         "tool",
         "ts",
     ];
+    // Slice 2a adds one field to decisions and one to actions and nothing
+    // else; every field above is as slice 1 printed it.
     for event in &events {
-        assert_eq!(fields(event), documented, "{event}");
+        let mut expected = documented.to_vec();
+        match event["kind"].as_str().unwrap() {
+            "decision" => expected.push("explains"),
+            "action" => expected.push("decision_id"),
+            _ => {}
+        }
+        expected.sort_unstable();
+        assert_eq!(fields(event), expected, "{event}");
     }
+
     let first = &events[0];
     let call_ref = first["call_ref"].as_str().unwrap();
     assert_eq!(call_ref.len(), 8);
@@ -455,6 +483,179 @@ fn the_reason_is_not_searchable_but_the_message_it_came_from_still_is() {
     let (ok, out, err) = f.lore(&["search", "Zanzibarquartz", "--actions"]);
     assert!(ok, "{err}");
     assert!(!out.contains("Zanzibarquartz"), "{out}");
+}
+
+// ---- slice 2a: typed links ------------------------------------------------
+
+fn by<'a>(events: &'a [Value], call: &str, kind: &str) -> &'a Value {
+    events
+        .iter()
+        .find(|e| e["call_id"] == call && e["kind"] == kind)
+        .unwrap_or_else(|| panic!("no {kind} of {call}"))
+}
+
+#[test]
+fn output_without_external_events_is_what_slice_1_printed_but_for_the_two_link_fields() {
+    // The two files hold what the 0.62.50 binary printed for these two
+    // transcripts (the project name replaced). Take the two link fields away
+    // and every byte is the same.
+    for (records, golden) in [
+        (
+            session(),
+            include_str!("fixtures/events_0_62_50_session.json"),
+        ),
+        (
+            batch_session(),
+            include_str!("fixtures/events_0_62_50_batch.json"),
+        ),
+    ] {
+        let f = Fixture::new();
+        f.write(&records);
+        f.index(&[]);
+        let (ok, out, err) = f.lore(&["events", "--json"]);
+        assert!(ok, "{out} {err}");
+        let out = out.replace(&config::project_slug(&f.cwd), "PROJECT");
+        let mut events: Value = serde_json::from_str(&out).unwrap();
+        for event in events.as_array_mut().unwrap() {
+            let fields = event.as_object_mut().unwrap();
+            fields.remove("explains");
+            fields.remove("decision_id");
+        }
+        let printed = format!("{}\n", serde_json::to_string_pretty(&events).unwrap());
+        assert_eq!(printed, golden);
+    }
+}
+
+#[test]
+fn a_parallel_batch_links_its_decisions_and_actions_and_a_call_without_a_reason_links_nothing() {
+    let f = Fixture::new();
+    f.write(&batch_session());
+    f.index(&[]);
+    let events = f.events(&[]);
+    assert_eq!(events.len(), 11);
+    let action = |call: &str| by(&events, call, "action")["id"].clone();
+    let decision = |call: &str| by(&events, call, "decision")["id"].clone();
+    // One text before two calls: each call keeps its own decision event, and
+    // both list both actions, in call order.
+    for call in ["toolu_p", "toolu_q"] {
+        assert_eq!(
+            by(&events, call, "decision")["explains"],
+            json!([action("toolu_p"), action("toolu_q")])
+        );
+        assert_eq!(by(&events, call, "action")["decision_id"], decision(call));
+    }
+    assert_eq!(
+        by(&events, "toolu_r", "decision")["explains"],
+        json!([action("toolu_r")])
+    );
+    // The call nobody explained has an action, a result and no link.
+    assert_eq!(by(&events, "toolu_s", "action")["decision_id"], Value::Null);
+    assert!(events
+        .iter()
+        .all(|e| e["call_id"] != "toolu_s" || e["kind"] != "decision"));
+    // Results carry neither field, and every id a link names is an event.
+    for e in &events {
+        if e["kind"] == "result" {
+            assert!(e.get("explains").is_none() && e.get("decision_id").is_none());
+        }
+    }
+    let known: Vec<&Value> = events.iter().map(|e| &e["id"]).collect();
+    for e in &events {
+        for id in e["explains"].as_array().into_iter().flatten() {
+            assert!(known.contains(&id), "{id}");
+        }
+        if let Some(id) = e.get("decision_id").filter(|v| !v.is_null()) {
+            assert!(known.contains(&id), "{id}");
+        }
+    }
+    // The order is the slice-1 order: both reasons, both calls, results as
+    // they came back.
+    let seen: Vec<String> = events
+        .iter()
+        .map(|e| {
+            format!(
+                "{}:{}",
+                e["call_id"].as_str().unwrap(),
+                e["kind"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen[..6],
+        [
+            "toolu_p:decision",
+            "toolu_q:decision",
+            "toolu_p:action",
+            "toolu_q:action",
+            "toolu_q:result",
+            "toolu_p:result"
+        ]
+    );
+}
+
+#[test]
+fn filters_leave_the_links_as_they_are_and_a_link_may_name_an_event_not_on_the_page() {
+    let f = Fixture::new();
+    f.write(&batch_session());
+    f.index(&[]);
+    let all = f.events(&[]);
+    let same_links = |page: &[Value]| {
+        for e in page {
+            let whole = all.iter().find(|w| w["id"] == e["id"]).unwrap();
+            assert_eq!(whole.get("explains"), e.get("explains"), "{e}");
+            assert_eq!(whole.get("decision_id"), e.get("decision_id"), "{e}");
+        }
+    };
+    // `--kind decision` lists decisions whose links name actions that are not
+    // on the page; they are printed all the same.
+    let decisions = f.events(&["--kind", "decision"]);
+    assert_eq!(decisions.len(), 3);
+    assert!(decisions.iter().all(|e| e["kind"] == "decision"));
+    assert_eq!(decisions[0]["explains"].as_array().unwrap().len(), 2);
+    same_links(&decisions);
+    // `--kind action`: each action names its decision, which is not listed.
+    let actions = f.events(&["--kind", "action"]);
+    assert!(actions.iter().all(|e| e.get("decision_id").is_some()));
+    same_links(&actions);
+    // A page that cuts a batch in two still names the whole batch.
+    let tail = f.events(&["--kind", "decision", "--limit", "2"]);
+    assert_eq!(tail[0]["call_id"], "toolu_q");
+    assert_eq!(tail[0]["explains"].as_array().unwrap().len(), 2);
+    same_links(&tail);
+    let head = f.events(&["--before", "3"]);
+    assert_eq!(head.len(), 2);
+    assert_eq!(head[0]["explains"].as_array().unwrap().len(), 2);
+    same_links(&head);
+    // `--failed`: the failed call's decision names the call that did not fail.
+    let failed = f.events(&["--failed"]);
+    assert!(failed.iter().all(|e| e["call_id"] == "toolu_p"));
+    let reason = by(&failed, "toolu_p", "decision");
+    assert_eq!(reason["explains"].as_array().unwrap().len(), 2);
+    same_links(&failed);
+    // None of this changed what a filter selects or how events are numbered.
+    let seq =
+        |page: &[Value]| -> Vec<u64> { page.iter().map(|e| e["seq"].as_u64().unwrap()).collect() };
+    assert_eq!(seq(&decisions), [1, 2, 7]);
+    assert_eq!(seq(&failed), [1, 3, 6]);
+    assert_eq!(seq(&tail), [2, 7]);
+}
+
+#[test]
+fn the_listing_marks_a_reason_shared_by_several_calls_and_no_other() {
+    let f = Fixture::new();
+    f.write(&batch_session());
+    f.index(&[]);
+    let out = f.text(&[]);
+    let marked: Vec<&str> = out.lines().filter(|l| l.contains("[explains")).collect();
+    assert_eq!(marked.len(), 2, "{out}");
+    assert!(marked.iter().all(|l| l.contains(" decision ")
+        && l.contains("Run lint and tests together.  [explains 2 calls]")));
+    // A session whose every reason has one call prints as it always did.
+    let g = Fixture::new();
+    g.write(&session());
+    g.index(&[]);
+    assert!(!g.text(&[]).contains("[explains"));
+    assert!(!g.text(&[]).contains("xternal"));
 }
 
 fn rusqlite_path(root: &Path) -> PathBuf {

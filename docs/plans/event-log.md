@@ -1,6 +1,6 @@
 # Event log: decisions, actions and results
 
-Status: slice 1 is implemented on the `feat/events` branch (not merged, not released); slices 2 and 3 are not started. [Deviations from this design](#slice-1-as-implemented) are listed below. Drafted 2026-12-19.
+Status: slice 1 is released as `lore events` (0.62.50). Slice 2a (typed links) is implemented on the `feat/events-links-external` branch (not merged, not released). Slice 2b (classified decisions), slice 3 (external events) and beliefs that cite events are not started. [Deviations from this design](#slice-2a-as-implemented) are listed below, after the slice-1 ones. Drafted 2026-12-19, updated 2026-12-20.
 
 ## Goal
 
@@ -144,15 +144,40 @@ Every stored text had a full pointer. `lore events --verify` on the newest 500 e
 - Not done: the lore-bench regression run. Retrieval is unchanged by construction, since the text is in no search index, but the suite was not run.
 - Release: `MIN_CARRIER_VERSION` is not changed here. The release that ships `lore events` has to raise it, so an installed older carrier without the command is not accepted.
 
-## Slice 2: typed links and classified decisions
+## Slice 2a: typed links (implemented on `feat/events-links-external`)
 
-- A `decision` event may carry the id of the `action` events it explains (all calls issued before the next user record), so a parallel batch has one reason.
+A `decision` event lists the `action` events it explains: all calls whose stored reason is the same text, so a parallel batch issued after one text block has one reason. The action names its own call's decision event. Both fields are additive; the slice-1 fields, ids, order, per-call decision events and filters are unchanged. [As implemented](#slice-2a-as-implemented).
+
+## Slice 2b: classified decisions (not started)
+
 - A reviewer may classify a stated decision (`choice`, `correction`, `hypothesis`, `abandon`). A classification is a heuristic: it is stored as a staged proposal next to the verbatim text, labelled `classified`, and applies only after a human approves it, as beliefs do.
-- Reviewed beliefs may cite events as well as calls.
+- It needs a model, so it needs a lore-bench run before it ships. Nothing of it is built.
+
+## Beliefs cite events (not started)
+
+- Reviewed beliefs may cite events as well as calls. Today they cite calls by `T:` tag (`belief_call_evidence`); nothing of the event ids is wired into the review worker.
 
 ## Slice 3: events from outside the transcript
 
 A gate such as Keel produces facts that no transcript holds: a KPI sample, a failed acceptance check, an amendment to the plan. These enter as `check` and `amendment` events through an append path that records the writer, the way belief writers are recorded. Open: whether that path reuses the staged-proposal gate or a separate append-only table (question 3).
+
+## Slice 2a as implemented
+
+User documentation: [Events in tool evidence](../tool-evidence.md#events). Where the implementation settles something this design left open, or differs from it:
+
+| Topic | Design | Implemented |
+| --- | --- | --- |
+| Fields | A decision "may carry the id of the `action` events it explains" | `explains` on decisions: an array of action ids in call order, never empty (it holds at least the decision's own call). `decision_id` on actions: the id of that call's own decision event, or `null`. A result has neither. |
+| One decision per call | Not stated | Unchanged from slice 1. In a batch each call keeps its own decision event with the same text, and each lists the whole batch. `decision_id` names the call's own decision event, not a first one chosen for the batch. |
+| Which calls share a reason | "All calls issued before the next user record" | Calls whose stored reasons have the same transcript line and the same SHA-256. A text written between two calls is a new reason for the later call, so two calls with such a text between them are not linked, though no user record separates them. A decision whose row has no complete pointer explains only its own call. The indexer writes the pointer whole or not at all, so the second case is a hand-made row only. |
+| Filters | Not stated | Links are computed over the whole session before `--kind`, `--failed`, `--since`, `--limit` and `--before`, and printed whether or not the events they name are on the page. No filter selects differently or numbers differently because of them. `--failed` lists a failed call's decision with the actions of the batch's other calls, which did not fail. |
+| Text output | "A short marker" | A decision shared by two or more calls ends in `  [explains N calls]`, before the `--verify` state. A decision with one call is printed as in slice 1. |
+| Compatibility | Additive only | Checked against the 0.62.50 binary: two transcripts (nine and eleven records, one with a parallel batch) indexed and listed by it and by this branch print the same bytes once `explains` and `decision_id` are dropped. The expected output is kept as two fixture files in `rust/lore-core/tests/fixtures`. |
+
+**Validation status.**
+
+- Done: parallel batch (two calls, one text), a call with no decision, a text between two calls, a decision with no complete pointer, links against `--kind`, `--failed`, `--limit` and `--before`, the text marker, and the compatibility check above.
+- Not done: the links were not measured on real transcripts, so how many decisions explain more than one call is unknown. The lore-bench run was not made: retrieval is unchanged, since no index, table or column was added.
 
 ## Alignment
 

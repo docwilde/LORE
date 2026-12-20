@@ -71,6 +71,10 @@ A store indexed before actions existed records them only for lines written since
 
 A call's outcome comes from the first of these that has one: a hook observation, a DOXA record, a transcript observation, the `is_error` flag of the result record. A result with none of them but a recorded result line is `unknown`.
 
+**One reason can explain several calls.** Calls issued together after one text block share it. Each of them still has its own decision event, with the same text, and every one of those decision events lists the actions of the whole batch in `explains`, in call order. An action names the decision event of its own call in `decision_id`, or `null` when the call has no stated reason. Two calls are in one batch when their stored reasons point at the same transcript line and carry the same SHA-256. A text the assistant writes between two calls is a new reason for the later one, even with no user message in between, so the two calls are not linked. A result carries neither field.
+
+Links are computed over the whole session before any option below is applied, so a page can name events it does not show. `--kind decision` lists decisions whose `explains` names actions that are not on the page; `--failed` lists the decision of a failed call with the actions of the batch's calls that did not fail; `--limit` and `--before` can cut a batch in two. The ids are printed in every case and no option changes what it selects or how events are numbered because of them. To read the events a link names, list them with `--kind action` or without a filter.
+
 **Not every call has a stated reason.** Often an assistant calls a tool without writing anything first, and then the call has an action and a result but no decision. In the large transcripts measured while building this (see the [design](plans/event-log.md)), fewer than a third of the calls had one. A missing decision does not mean no decision was made. The text is what the assistant wrote to the user. It is not its reasoning: `thinking` blocks are never read or stored.
 
 ```text
@@ -91,16 +95,16 @@ lore events [--session ID] [--kind decision|action|result]... [--failed]
 
 Events sort by the transcript line of their source, then by kind (decision, action, result). `seq` numbers the whole session from 1 before any filter, so a filter or a limit never renumbers an event. A call's three events all carry the call's timestamp. A result that only a hook reported has no line of its own and sorts with its call.
 
-Text output is a header, then one event per line: time, kind, tool, text, and `[ok]`, `[changed]` or `[missing]` with `--verify`. The header says how many calls have a stated reason. When a session has none, a note names the possible causes: its harness is not mapped (see below), it was indexed before reasons were captured, or the assistant wrote no text before its calls. For a session whose engine is not Claude Code, it says that reasons are captured for Claude Code only. The listing is labelled as untrusted data from a past session. `--json` prints only the array, one object per event:
+Text output is a header, then one event per line: time, kind, tool, text, then `[explains N calls]` on a decision whose reason is shared by two or more calls (nothing is added to a reason with one call), then `[ok]`, `[changed]` or `[missing]` with `--verify`. The header says how many calls have a stated reason. When a session has none, a note names the possible causes: its harness is not mapped (see below), it was indexed before reasons were captured, or the assistant wrote no text before its calls. For a session whose engine is not Claude Code, it says that reasons are captured for Claude Code only. The listing is labelled as untrusted data from a past session. `--json` prints only the array, one object per event:
 
 ```json
 {"id": "S:ab12cd34:decision", "seq": 41, "ts": "2026-12-19T20:01:12Z", "kind": "decision",
  "session_id": "S", "project": "...", "engine": "claude", "call_id": "toolu_...",
  "call_ref": "ab12cd34", "tool": "Bash", "text": "...", "outcome": null,
- "provenance": "stated", "line": 1832}
+ "provenance": "stated", "line": 1832, "explains": ["S:ab12cd34:action", "S:ef56ab78:action"]}
 ```
 
-`id` is `<session_id>:<call_ref>:<kind>`. `outcome` is set on results only. `provenance` is `stated` for a decision, `transcript` for an action and `hook` or `transcript` for a result, by where its outcome came from (a DOXA record counts as `hook`). `line` is the transcript line of the source record, `null` for a result no transcript line backs. Output over 1 MiB is refused with a too-large error; lower `--limit`.
+A decision also has `explains` (an array of action ids, never empty: it holds at least the decision's own call), and an action has `decision_id` (a string or `null`). No other field of a slice-1 event was renamed, removed or given another type. `id` is `<session_id>:<call_ref>:<kind>`. `outcome` is set on results only. `provenance` is `stated` for a decision, `transcript` for an action and `hook` or `transcript` for a result, by where its outcome came from (a DOXA record counts as `hook`). `line` is the transcript line of the source record, `null` for a result no transcript line backs. Output over 1 MiB is refused with a too-large error; lower `--limit`.
 
 ### What is stored
 
