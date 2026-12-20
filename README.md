@@ -289,6 +289,7 @@ lore index                        # index local sessions
 lore search "terms" --all         # search indexed sessions
 lore session <id>                 # read a session
 lore events                       # decisions, actions and results of a session
+lore events append ...            # a gate adds a check or amendment (JSON on stdin)
 lore pending                      # inspect staged proposals
 ```
 

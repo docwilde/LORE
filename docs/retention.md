@@ -2,7 +2,8 @@
 
 Retention manages disposable diagnostic traces. It never deletes curated
 memory, beliefs, pending proposals, skill evaluation reports or review proofs.
-No live-store cleanup runs by default.
+No live-store cleanup runs by default. The event log, below, is not managed by
+it.
 
 ## Diagnostic traces
 
@@ -63,3 +64,24 @@ a human terminal. The selection must be nonempty and contain at most 128 keys.
 The complete inventory must still match, and unselected snapshots stay intact.
 No automatic worktree migration, orphan deletion or snapshot synchronization
 occurs.
+
+## Event log
+
+`lore events` reads two classes of rows, and neither is a diagnostic trace.
+`lore trace retention-plan` and `retention-apply` do not list or delete them,
+and no age or count limit applies to either.
+
+| Class | Where | Removed |
+| --- | --- | --- |
+| Tool calls with their stated reasons (`why`) | `tool_actions`, one row per call | With the row. Replaced when `lore index` reads the session again, removed when the session leaves the index, and dropped by `lore reset --index`. |
+| External events (`check`, `amendment`) | `external_events`, appended with `lore events append` | With the session, not with its actions: removed when the session leaves the index (a session LORE itself ran, a Codex thread DOXA took over) and by `lore reset --index`. Not removed when `lore index` replaces the session's actions. |
+
+External events have the lifetime of their session's rows. They differ from
+the action rows in one respect: nothing can read them back from a transcript,
+so a re-index must not drop them. Deleting a transcript does not remove either
+class.
+
+Not covered: an event appended for a session that is never indexed, for
+instance under a mistyped id, is not removed by any session event, so it stays
+until `lore reset --index`. A session holds at most 2,000 external events, which bounds
+what such a mistake leaves behind. Nothing deletes events by age.
