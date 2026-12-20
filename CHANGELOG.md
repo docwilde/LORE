@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+**Event log**
+
+- Add **`explains`** to a decision and **`decision_id`** to an action in **`lore events --json`**: calls that
+  share one stated reason (a parallel batch) link up. No slice-1 field, event id or order changed.
+- Add **`lore events append`**: a gate stores a **`check`** or **`amendment`** (one JSON object on stdin, at most
+  4,096 bytes and 4 levels, scrubbed) in **`external_events`**; `lore events` merges it with its writer and caller.
+- **`external_events`** rows survive a **`lore index`** re-read and go when the session leaves the index or on
+  **`lore reset --index`**; they are local only (no search, sync or context).
+
+**Not covered**
+
+- Events are not authenticated: a forged **`check`** is labelled by writer and caller class, not prevented, and no
+  gate verdict may read events. Keel is unchanged and **`MIN_CARRIER_VERSION`** is not raised here.
+- Classified decisions and beliefs that cite events are not started. An event appended under an id that is never
+  indexed stays until **`lore reset --index`**.
+
 ## 0.62.50 — 2026-12-20
 
 **Event log**

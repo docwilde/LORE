@@ -13,6 +13,10 @@
 //! line that holds it. The column is read by `lore events` (`events.rs`) and
 //! by nothing else: it is not in `tool_action_fts`, not synced, and not in
 //! `msg` (the text itself is already in `msg` as an ordinary message).
+//!
+//! `ensure` also creates `external_events`, the events a gate appends
+//! (`events.rs`). A re-index replaces a session's actions with
+//! `delete_session` and leaves those rows; only `remove_session` drops them.
 use crate::{
     beliefs::{crop, one_line},
     config::{self, Config},
@@ -90,6 +94,9 @@ const CITED_PER_BELIEF: i64 = 5;
 /// that shares the store names its columns and so still writes the new table.
 pub(crate) fn ensure(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
+    // `external_events` has no column of `tool_actions`, but it is created
+    // wherever these tables are, so the removal below can always name it.
+    crate::events::ensure_external(conn)?;
     let has = |column: &str| -> rusqlite::Result<bool> {
         conn.query_row(
             "SELECT count(*) > 0 FROM pragma_table_info('tool_actions') WHERE name=?",
@@ -1181,6 +1188,10 @@ pub(crate) fn antigravity_transcript(path: &Path) -> bool {
         && name(n - 7) == Some(".gemini")
 }
 
+/// Drop a session's actions, so a fresh parse of its transcript can replace
+/// them. The session stays in the index: its external events are kept, since
+/// no transcript can bring them back. A session that leaves the index goes
+/// through `remove_session`.
 pub(crate) fn delete_session(conn: &Connection, sid: &str) -> Result<()> {
     ensure(conn)?;
     conn.execute(
@@ -1189,6 +1200,13 @@ pub(crate) fn delete_session(conn: &Connection, sid: &str) -> Result<()> {
     )?;
     conn.execute("DELETE FROM tool_actions WHERE session_id=?", [sid])?;
     Ok(())
+}
+
+/// A session leaves the index (it is internal, or DOXA took the thread): its
+/// actions and the events appended to it go together.
+pub(crate) fn remove_session(conn: &Connection, sid: &str) -> Result<()> {
+    delete_session(conn, sid)?;
+    crate::events::delete_external(conn, sid)
 }
 
 /// Write one parse or live increment. Calls insert once per `(session, call)`;
