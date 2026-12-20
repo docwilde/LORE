@@ -41,8 +41,11 @@ Administration: setup teardown reset project move config show|set|unset
 Sync: sync status|health|whoami|push|pull|bootstrap|serve|export|import|classes|login|resign|seed
 Tool evidence: tool-evidence list [--belief ID | --recipe NAME] [--before ID] [--limit N]
                tool-evidence link OBSERVATION_ID (--belief ID | --recipe NAME)
-Events: events [--session ID] [--kind decision|action|result]... [--failed]
-               [--since TIMESTAMP] [--limit N] [--before CURSOR] [--verify] [--json]
+Events: events [--session ID] [--kind decision|action|result|check|amendment]...
+               [--failed] [--since TIMESTAMP] [--limit N] [--before CURSOR]
+               [--verify] [--json]
+        events append --session ID --kind check|amendment --writer NAME
+               [--ts TIMESTAMP] [--json]   (one JSON object on stdin)
 Integration: mcp hook
 
 Use --json '{...}' for structured arguments; --cwd defaults to this directory.
@@ -278,6 +281,7 @@ fn validate_flags(group: &str, sub: &str, req: &Value) -> Result<()> {
         ("consult"|"ask"|"dialectic",_) => "query limit",
         ("outcome",_) => "belief_id event source note",
         ("skills",_) => "prompt limit pid suite sha256 kind",
+        ("events", "append") => "session kind writer ts",
         ("events", _) => "session kind failed since limit before verify",
         ("tool-evidence", "hook") => "engine event",
         ("tool-evidence", "list") => "belief recipe before limit",
@@ -381,6 +385,7 @@ pub fn run(args: &[String]) -> Result<()> {
             | "trace"
             | "codegraph"
             | "tool-evidence"
+            | "events"
     );
     let (sub, tail) = if grouped && args.get(1).is_some_and(|s| !s.starts_with('-')) {
         (args[1].as_str(), &args[2..])
@@ -421,7 +426,27 @@ pub fn run(args: &[String]) -> Result<()> {
             req["observation_id"] = json!(p[0].parse::<i64>().map_err(|_| Error::InvalidRequest)?);
             crate::tool_evidence::link(&cfg, &req, &auth)?
         }
-        ("events", _) if p.is_empty() => crate::events::events(&cfg, &req)?,
+        ("events", "") if p.is_empty() => crate::events::events(&cfg, &req)?,
+        ("events", "append") if p.is_empty() => {
+            // The payload is the one thing read from stdin, bounded before it
+            // is parsed. It is not a human's review: the caller class is
+            // recorded with the event, and nothing is staged.
+            let mut raw = Vec::new();
+            io::stdin()
+                .lock()
+                .take(crate::events::MAX_INPUT_BYTES as u64 + 1)
+                .read_to_end(&mut raw)?;
+            if raw.len() > crate::events::MAX_INPUT_BYTES {
+                return Err(Error::TooLarge);
+            }
+            let payload: Value = serde_json::from_slice(&raw).map_err(|_| Error::InvalidRequest)?;
+            let stored = crate::events::append(&cfg, &req, &auth, &payload)?;
+            if req["output_json"] == true {
+                stored
+            } else {
+                stored["id"].clone()
+            }
+        }
         ("trace", "retention-plan") => crate::retention::plan(&cfg, &req)?,
         ("trace", "retention-apply") => crate::retention::apply(&cfg, &req, &auth)?,
         ("codegraph", kind @ ("file" | "symbol" | "imports" | "calls" | "modules")) => {

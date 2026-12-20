@@ -1206,6 +1206,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
                     "codex_files",
                     "tool_action_fts",
                     "tool_actions",
+                    "external_events",
                 ]
                 .map(String::from),
             );

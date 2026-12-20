@@ -695,7 +695,7 @@ pub fn index_live_fd(
         meta.last_ts = safe_optional(&meta.last_ts)?;
         write_rows(conn, &sid, &project, &rows)?;
         if meta.internal {
-            crate::tool_actions::delete_session(conn, &sid)?;
+            crate::tool_actions::remove_session(conn, &sid)?;
         } else {
             crate::tool_actions::write(cfg, conn, &sid, &project, logical_path, &actions)?;
         }
@@ -848,7 +848,7 @@ fn index_omp(
     let project = config::project_slug(Path::new(cwd));
     if meta.internal {
         conn.execute("DELETE FROM msg WHERE session_id=?", [id])?;
-        crate::tool_actions::delete_session(conn, id)?;
+        crate::tool_actions::remove_session(conn, id)?;
         conn.execute("DELETE FROM sessions WHERE session_id=?", [id])?;
         conn.execute(
             "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
@@ -1005,7 +1005,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             continue;
         }
         tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
-        crate::tool_actions::delete_session(&tx, &sid)?;
+        crate::tool_actions::remove_session(&tx, &sid)?;
         tx.execute("DELETE FROM sessions WHERE session_id=?", [sid])?;
         // Also a rollout that is absent now: back unchanged, it must be read
         // again once DOXA lets go of the thread.
@@ -1097,7 +1097,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             let (sid, project) = identity(&path)?;
             mark_internal_reviewed(&tx, &sid, &project)?;
             tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
-            crate::tool_actions::delete_session(&tx, &sid)?;
+            crate::tool_actions::remove_session(&tx, &sid)?;
             tx.execute("DELETE FROM sessions WHERE session_id=?", [&sid])?;
             tx.execute(
                 "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
