@@ -19,7 +19,7 @@ Context: snapshot inject refresh status statusline motd provenance doctor
 Memory: memory show|entries|usage|review|add|replace|remove|move
         filemap show|add|replace|remove
         replace/remove/move name one entry with --match SUBSTRING
-Beliefs: belief list|search|show|review|add|retract|edges|dedup-report
+Beliefs: belief list|search|show|review|decide|add|retract|edges|dedup-report
          evidence consult ask outcome stats audit crosscheck dream
 Graph: graph stats|neighbours|path|communities|components|degree|context|html|backfill|derive|edge
 Codegraph: codegraph file|imports|calls|modules PATH [--cwd WORKTREE]
@@ -50,7 +50,9 @@ Integration: mcp hook
 
 Use --json '{...}' for structured arguments; --cwd defaults to this directory.
 Approve/reject PID --expected '{"sha256":...,"inode":...}' uses the exact reviewed proposal.
-Without --expected, approval requires an interactive terminal review.
+Without --expected, approval requires an interactive terminal review: a terminal
+with no agent marker, or one a Claude Code plugin hands to its child.
+belief decide ID shows one belief and takes accept or reject at the same prompt.
 Sync pulls configured sources; bootstrap requires one source (or --peer).
 Review uses the CLI of the harness that wrote the session: claude, codex, agy or omp.
 Set LORE_REVIEWER=claude|codex|antigravity|omp to use one CLI for everything.
@@ -105,6 +107,215 @@ pub fn authority() -> Authority {
             session_id: String::new(),
         }
     }
+}
+/// A Claude Code plugin can hand its child the person's terminal. Claude Code
+/// marks that child `claude-code_<version>_harness` and gives it none of the
+/// markers an agent's shell, a hook or another agent carries. The prompt must be
+/// on the process's own terminal. This widens who may answer LORE's own prompt
+/// and nothing else: `authority()` still calls the same process a model.
+fn handed_terminal() -> bool {
+    let marker = std::env::var("AI_AGENT").unwrap_or_default();
+    let is_plugin_child = marker
+        .strip_prefix("claude-code_")
+        .and_then(|rest| rest.strip_suffix("_harness"))
+        .is_some_and(|version| {
+            !version.is_empty()
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        });
+    is_plugin_child
+        && ![
+            "CLAUDECODE",
+            "CLAUDE_PROJECT_DIR",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+            "PI_SESSION_ID",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()))
+        && on_own_terminal()
+}
+/// Whether stdin and stderr are this process's controlling terminal, with this
+/// process in front on it. A pseudo-terminal the caller merely opened is not.
+#[cfg(unix)]
+fn on_own_terminal() -> bool {
+    // tcgetpgrp answers only for the caller's controlling terminal.
+    unsafe {
+        let group = libc::getpgrp();
+        libc::tcgetpgrp(libc::STDIN_FILENO) == group
+            && libc::tcgetpgrp(libc::STDERR_FILENO) == group
+    }
+}
+#[cfg(not(unix))]
+fn on_own_terminal() -> bool {
+    false
+}
+/// Who answers the prompt: the person at a handed terminal, else the caller.
+fn prompt_reviewer(caller: &Authority) -> (Authority, bool) {
+    if handed_terminal() {
+        let reviewer = Authority::HumanReview {
+            agent: caller.agent().into(),
+            engine: caller.engine().into(),
+        };
+        (reviewer, true)
+    } else {
+        (caller.clone(), false)
+    }
+}
+/// Spells out what a terminal would act on or draw as nothing.
+fn visible(text: &str) -> String {
+    static HIDDEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    HIDDEN
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"[[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]--[\n\t]]",
+            )
+            .expect("fixed pattern")
+        })
+        .replace_all(text, |found: &regex::Captures| {
+            found[0].chars().map(|c| format!("\\u{{{:x}}}", c as u32)).collect::<String>()
+        })
+        .into_owned()
+}
+/// Stored text, indented so that none of it starts a line of its own.
+fn quoted(text: &str) -> String {
+    format!("  {}", visible(text).replace('\n', "\n  "))
+}
+/// One short line from the terminal. `fresh` is for a terminal that may carry
+/// keys meant for something else: what was typed before the question was out is
+/// dropped, and the answer must be a whole line.
+fn answer(question: &str, fresh: bool) -> Result<String> {
+    let mut stderr = io::stderr().lock();
+    writeln!(stderr, "{question}")?;
+    stderr.flush()?;
+    drop(stderr);
+    let mut line = Vec::new();
+    if fresh {
+        discard_typed()?;
+        read_unbuffered(&mut line)?;
+        if line.last() != Some(&b'\n') {
+            return Err(Error::InvalidRequest);
+        }
+    } else {
+        io::stdin().lock().take(17).read_until(b'\n', &mut line)?;
+    }
+    if line.len() > 16 {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(std::str::from_utf8(&line)
+        .map_err(|_| Error::InvalidRequest)?
+        .trim()
+        .to_owned())
+}
+#[cfg(unix)]
+fn discard_typed() -> Result<()> {
+    unsafe {
+        // The question has to be on screen before earlier keys are dropped.
+        libc::tcdrain(libc::STDERR_FILENO);
+        if libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) != 0 {
+            return Err(Error::Unavailable);
+        }
+    }
+    Ok(())
+}
+#[cfg(not(unix))]
+fn discard_typed() -> Result<()> {
+    Ok(())
+}
+/// Reads straight from the descriptor, so no key waits in a buffer that
+/// `discard_typed` cannot reach.
+#[cfg(unix)]
+fn read_unbuffered(line: &mut Vec<u8>) -> Result<()> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: stdin stays open; ManuallyDrop never closes it.
+    let mut stdin = std::mem::ManuallyDrop::new(unsafe {
+        std::fs::File::from_raw_fd(libc::STDIN_FILENO)
+    });
+    let mut byte = [0];
+    while line.len() <= 16 && stdin.read(&mut byte)? == 1 {
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+    }
+    Ok(())
+}
+#[cfg(not(unix))]
+fn read_unbuffered(line: &mut Vec<u8>) -> Result<()> {
+    io::stdin().lock().take(17).read_until(b'\n', line)?;
+    Ok(())
+}
+/// A handed terminal goes back to the chat as this process ends, so a failure
+/// stays on screen until it has been read.
+fn hold_failure(outcome: &Result<Option<Value>>) {
+    let message = match outcome {
+        Err(error) => format!("not applied: {}", error.code()),
+        Ok(Some(value)) if value["error"].is_string() => {
+            let error = value["error"].as_str().unwrap_or_default();
+            if value["may_have_applied"] == true || error == "may_have_applied" {
+                format!("may have applied, check before retrying: {error}")
+            } else if value["applied"] == true {
+                format!("applied, but not finished: {error}")
+            } else if error == "over_cap" {
+                "not applied: over_cap, that memory is full. Free space first".into()
+            } else {
+                format!("not applied: {error}")
+            }
+        }
+        _ => return,
+    };
+    let _ = answer(&format!("lore-rs: {message}. Press Enter to return."), true);
+}
+/// Shows one belief whole and takes the answer at the prompt. The change is
+/// bound to the claim shown: a belief that moved meanwhile is refused.
+fn belief_prompt(cfg: &Config, req: &Value, auth: &Authority) -> Result<Option<Value>> {
+    auth.require_review()?;
+    // Nobody can answer for a belief they were not shown.
+    if !io::stderr().is_terminal() {
+        return Err(Error::Untrusted);
+    }
+    let shown = crate::beliefs::review(cfg, req)?;
+    let text = |key: &str| shown[key].as_str().unwrap_or_default();
+    // The trail is paged oldest first; the prompt ends on the newest records.
+    let mut trail = Vec::new();
+    let mut more = true;
+    // The evidence op stops at an offset of 10000.
+    while more && trail.len() <= 9950 {
+        let page = crate::beliefs::evidence(
+            cfg,
+            &json!({"cwd":req["cwd"],"belief_id":req["belief_id"],"offset":trail.len(),"limit":50}),
+        )?;
+        let rows = page.as_array().cloned().unwrap_or_default();
+        more = rows.iter().any(|row| row["trail_truncated"] == true);
+        trail.extend(rows);
+    }
+    let mut stderr = io::stderr().lock();
+    let older = trail.len().saturating_sub(5);
+    writeln!(stderr, "evidence: {} records, {older} older not shown", trail.len())?;
+    if more {
+        writeln!(stderr, "warning: there is more evidence; the newest records are not shown")?;
+    }
+    for row in &trail[older..] {
+        let field = |key: &str| row[key].as_str().unwrap_or_default();
+        writeln!(stderr, "  {}", visible(field("created")))?;
+        writeln!(stderr, "{}", quoted(field("note")))?;
+    }
+    writeln!(stderr, "\nbelief {} · {}", shown["id"], visible(text("subject")))?;
+    writeln!(stderr, "{}", quoted(text("claim")))?;
+    // Named again under a claim long enough to push the first line away.
+    writeln!(stderr, "(belief {} · {})\n", shown["id"], visible(text("subject")))?;
+    drop(stderr);
+    let question = "a = accept (record it as confirmed); r = reject (retract it); c = cancel";
+    let (action, note) = match answer(question, true)?.as_str() {
+        "a" => ("confirmed", "Accepted by user at the lore-rs prompt"),
+        "r" => ("retract", "Rejected by user at the lore-rs prompt"),
+        "c" | "" => return Ok(None),
+        _ => return Err(Error::InvalidRequest),
+    };
+    let request = json!({"cwd":req["cwd"],"belief_id":req["belief_id"],"action":action,"note":note,
+        "expected":{"uid":shown["uid"],"subject":shown["subject"],"claim_sha256":shown["claim_sha256"]}});
+    crate::beliefs::action(cfg, &request, auth).map(Some)
 }
 fn output(value: Value) -> Result<()> {
     let mut bytes = if let Some(s) = value.as_str() {
@@ -673,12 +884,36 @@ pub fn run(args: &[String]) -> Result<()> {
             pos(&mut req, "pid", &p, false)?;
             req["decision"] = json!(decision);
             req["op"] = json!("resolve_reviewed_v1");
-            if req.get("expected").is_none() {
-                if !terminal_review(&cfg, &mut req, &auth)? {
-                    return output(json!({"status":"cancelled"}));
+            if req.get("expected").is_some() {
+                core.execute(&req)?
+            } else {
+                // LORE's own prompt: the one place a handed terminal counts.
+                let (reviewer, handed) = prompt_reviewer(&auth);
+                let decided = terminal_review(&cfg, &mut req, &reviewer, handed).and_then(|proceed| {
+                    if !proceed {
+                        return Ok(None);
+                    }
+                    Core::new(cfg.clone(), reviewer.clone())
+                        .execute(&req)
+                        .map(Some)
+                });
+                if handed {
+                    hold_failure(&decided);
+                }
+                match decided? {
+                    Some(value) => value,
+                    None => return output(json!({"status":"cancelled"})),
                 }
             }
-            core.execute(&req)?
+        }
+        ("belief", "decide") => {
+            id(&mut req, &p)?;
+            let (reviewer, handed) = prompt_reviewer(&auth);
+            let decided = belief_prompt(&cfg, &req, &reviewer);
+            if handed {
+                hold_failure(&decided);
+            }
+            decided?.unwrap_or_else(|| json!({"status":"cancelled"}))
         }
         ("consult", _) => {
             pos(&mut req, "query", &p, true)?;
@@ -757,7 +992,12 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
-fn terminal_review(cfg: &Config, req: &mut Value, auth: &Authority) -> Result<bool> {
+fn terminal_review(
+    cfg: &Config,
+    req: &mut Value,
+    auth: &Authority,
+    handed: bool,
+) -> Result<bool> {
     auth.require_review()?;
     let review = crate::pending::review(cfg, req)?;
     if review["complete"] != true {
@@ -795,22 +1035,32 @@ fn terminal_review(cfg: &Config, req: &mut Value, auth: &Authority) -> Result<bo
         return Err(Error::TooLarge);
     }
     let mut stderr = io::stderr().lock();
-    writeln!(stderr, "{text}")?;
-    writeln!(
-        stderr,
-        "a = approve this exact proposal; r = reject it; c = cancel"
-    )?;
-    stderr.flush()?;
-    drop(stderr);
-    let mut answer = Vec::new();
-    io::stdin().lock().take(17).read_until(b'\n', &mut answer)?;
-    if answer.len() > 16 {
-        return Err(Error::InvalidRequest);
+    writeln!(stderr, "{}", visible(&text))?;
+    // The proposal again at the foot, where it is still on screen at the question.
+    writeln!(stderr, "\nproposal {}", visible(req["pid"].as_str().unwrap_or_default()))?;
+    // Everything that names what would happen; provenance stays above.
+    for key in [
+        "kind", "action", "scope", "host", "project", "to_scope", "to", "id", "subject",
+        "belief_id", "match", "name", "description", "path", "purpose", "body", "reason",
+        "text", "claim",
+    ] {
+        let value = match &item[key] {
+            Value::String(value) if !value.is_empty() => value.clone(),
+            Value::Number(value) => value.to_string(),
+            _ => continue,
+        };
+        let head: String = value.chars().take(2000).collect();
+        writeln!(stderr, "{key}:\n{}", quoted(&head))?;
+        if head.len() < value.len() {
+            writeln!(stderr, "  … cut here: read all of it before approving")?;
+        }
+        if matches!(key, "kind" | "action" | "scope") && !value.is_ascii() {
+            writeln!(stderr, "warning: {key} is not plain ASCII, so it is not the word it looks like")?;
+        }
     }
-    let answer = std::str::from_utf8(&answer)
-        .map_err(|_| Error::InvalidRequest)?
-        .trim();
-    match answer {
+    drop(stderr);
+    let answer = answer("a = approve this exact proposal; r = reject it; c = cancel", handed)?;
+    match answer.as_str() {
         "a" => req["decision"] = json!("approve"),
         "r" => req["decision"] = json!("reject"),
         "c" | "" => return Ok(false),

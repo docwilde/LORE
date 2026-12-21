@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.62.51 — 2026-12-21
+
+**Claude Code side panel**
+
+- Add **`lore-panel`**, an optional second plugin: `/lore-panel` opens a pane with beliefs, pending
+  proposals shown field by field, curated memory with its caps, and tool evidence.
+- **`d`** opens `lore-rs`'s own prompt on your terminal for a proposal or a belief; nothing is copied.
+  Needs a Claude Code build with plugin hooks modules.
+
+**Approval at a handed terminal**
+
+- **`lore approve`** and **`reject`** without `--expected` now accept a Claude Code plugin's child
+  (`AI_AGENT=claude-code_*_harness`) on its own terminal. Marked agent shells and hooks stay refused.
+- Add **`lore belief decide ID`**: one belief and its evidence, then accept or reject at the same
+  prompt, refused if the claim changed meanwhile.
+- The review prompt spells out hidden characters and repeats the proposal above the question.
 
 **Event log**
 

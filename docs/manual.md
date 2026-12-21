@@ -205,6 +205,16 @@ A staged write lands in the same `pending/` pile as every reviewer proposal —
 applies with `/lore:approve`, archives unapplied with `/lore:reject`.
 `/lore:pending` marks these rows with the context that wrote them.
 
+One more caller may answer a review: a Claude Code plugin's child that was
+handed the terminal, as the [`lore-panel`](../lore-panel/README.md) plugin does.
+`lore approve <id>`, `lore reject <id>` and `lore belief decide <id>` accept it
+at their own `a`/`r`/`c` prompt when `AI_AGENT=claude-code_<v>_harness`, stdin
+and stderr are its controlling terminal, and no agent-shell, hook, Codex or omp
+marker is set. Every other command treats it as the hook row above. Keys typed
+before the question are dropped, and a failure waits for Enter. Like the rest of
+this gate the check is advisory: a process that clears its markers and opens a
+terminal of its own passes it.
+
 Native review UIs can use `lore_core.pending.record_full_review(pid, sha256,
 inode)` after showing the complete raw proposal and receiving an explicit
 human confirmation, then call `resolve_reviewed(pid, sha256, inode,

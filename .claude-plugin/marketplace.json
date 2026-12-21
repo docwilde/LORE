@@ -9,7 +9,13 @@
       "name": "lore",
       "source": "./",
       "description": "Shared memory for Claude Code, Codex, and DOXA: capped curated facts, evidence-backed beliefs, FTS5 session search, staged review, learned skills, and signed sync.",
-      "version": "0.62.50"
+      "version": "0.62.51"
+    },
+    {
+      "name": "lore-panel",
+      "source": "./lore-panel",
+      "description": "Claude Code side panel for LORE: beliefs, pending proposals, curated memory and tool evidence, with decisions asked by lore-rs in place. Needs a Claude Code build with plugin hooks modules.",
+      "version": "0.1.0"
     }
   ]
 }
