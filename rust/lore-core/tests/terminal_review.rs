@@ -48,10 +48,14 @@ fn pty() -> (File, File) {
 
 /// Makes the child's stdin its controlling terminal.
 fn control(command: &mut Command) {
+    control_through(command, 0);
+}
+
+fn control_through(command: &mut Command, descriptor: libc::c_int) {
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+        command.pre_exec(move || {
+            if libc::setsid() < 0 || libc::ioctl(descriptor, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -214,8 +218,12 @@ fn no_other_caller_is_asked() {
     let pid = fixture.propose("must stay staged");
     // An agent's shell, a marker forged beside an agent's own, a hook, and
     // markers that only look like a plugin child's.
-    let refused: [&[(&str, &str)]; 7] = [
+    let refused: [&[(&str, &str)]; 11] = [
         &[AGENT_SHELL],
+        &[PLUGIN, ("CODEX_SESSION_ID", "s")],
+        &[PLUGIN, ("PI_SESSION_ID", "s")],
+        &[("AI_AGENT", "claude-code__harness")],
+        &[("AI_AGENT", "claude-code_2 1_harness")],
         &[("AI_AGENT", "claude-codex_1_harness")],
         &[("AI_AGENT", "claude-code_harness")],
         &[PLUGIN, ("CLAUDECODE", "1")],
@@ -238,9 +246,10 @@ fn a_terminal_that_is_not_the_process_s_own_does_not_count() {
     let fixture = Fixture::new();
     let pid = fixture.propose("must stay staged");
     // A pty the caller opened; one end piped; two different terminals.
-    for case in ["opened", "stdin piped", "stderr piped", "two terminals"] {
+    let cases = ["opened", "stdin piped", "stderr piped", "two terminals", "stdin elsewhere"];
+    for case in cases {
         let (mut main, side) = pty();
-        let (_other_main, other) = pty();
+        let (mut other_main, other) = pty();
         let mut command = fixture.command(&["approve", &pid], &[PLUGIN]);
         command
             .stdin(Stdio::from(side.try_clone().unwrap()))
@@ -249,16 +258,26 @@ fn a_terminal_that_is_not_the_process_s_own_does_not_count() {
         if case == "stdin piped" {
             command.stdin(Stdio::piped()).stderr(Stdio::from(side.try_clone().unwrap()));
         } else if case == "two terminals" {
-            command.stderr(Stdio::from(other));
+            command.stderr(Stdio::from(other.try_clone().unwrap()));
         } else if case == "opened" {
             command.stderr(Stdio::from(side.try_clone().unwrap()));
+        } else if case == "stdin elsewhere" {
+            // Answers come from a terminal that is not the one asked on.
+            command.stdin(Stdio::from(other.try_clone().unwrap())).stderr(Stdio::from(side.try_clone().unwrap()));
         }
-        if case != "opened" && case != "stdin piped" {
+        if case == "stdin piped" || case == "stdin elsewhere" {
+            control_through(&mut command, 2);
+        } else if case != "opened" {
             control(&mut command);
         }
         let mut child = command.spawn().unwrap();
         drop(side);
         main.write_all(b"a\n").unwrap();
+        if case == "stdin elsewhere" {
+            // Late enough to outlive the flush, had it been asked.
+            thread::sleep(Duration::from_millis(700));
+            let _ = other_main.write_all(b"a\n");
+        }
         let limit = Instant::now() + Duration::from_secs(20);
         while child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < limit, "{case}: still running");
@@ -342,7 +361,7 @@ fn a_failure_stays_on_screen_until_it_is_read() {
     let mut terminal = fixture.terminal(&["approve", &pid], &[PLUGIN, ("LORE_USER_CAP", "10")]);
     terminal.wait_for(ASKS);
     // Extra lines pasted with the answer must not dismiss the failure.
-    terminal.typed("a\n\n\n");
+    terminal.typed_after_reading("a\n\n\n");
     terminal.wait_for("over_cap, that memory is full");
     terminal.wait_for("Press Enter");
     thread::sleep(Duration::from_millis(500));
@@ -384,6 +403,50 @@ fn the_foot_of_the_prompt_names_what_a_file_map_proposal_would_do() {
     assert!(foot.contains("src/gate.rs") && foot.contains("who may approve"), "{foot}");
     terminal.typed_after_reading("c\n");
     assert!(terminal.end().0);
+}
+
+#[test]
+fn the_foot_of_the_prompt_names_the_belief_a_retraction_would_end() {
+    let fixture = Fixture::new();
+    let id = fixture.believe("a claim someone wants gone");
+    let (ok, out, err) =
+        fixture.piped(&["belief", "retract", &id, "--reason", "stale"], &[PLUGIN], "");
+    assert!(ok, "{out}{err}");
+    let pid = serde_json::from_str::<Value>(&out).unwrap()["pid"].as_str().unwrap().to_owned();
+    let mut terminal = fixture.terminal(&["approve", &pid], &[PLUGIN]);
+    terminal.wait_for(ASKS);
+    let screen = terminal.screen();
+    let foot = &screen[screen.rfind(&format!("proposal {pid}")).unwrap()..];
+    assert!(foot.contains(&format!("id:\r\n  {id}\r\n")), "{foot}");
+    terminal.typed_after_reading("c\n");
+    assert!(terminal.end().0);
+}
+
+#[test]
+fn a_process_behind_on_its_own_terminal_does_not_count() {
+    let fixture = Fixture::new();
+    let pid = fixture.propose("must stay staged");
+    // The shell's job control puts the child in a group that is not in front.
+    let (main, side) = pty();
+    let lore = fixture.command(&["approve", &pid], &[PLUGIN]);
+    let mut command = Command::new("bash");
+    command
+        .args(["--norc", "-c", "set -m; \"$0\" \"$@\" & wait $!"])
+        .arg(lore.get_program())
+        .args(lore.get_args())
+        .env_clear()
+        .envs(lore.get_envs().filter_map(|(key, value)| Some((key, value?))))
+        .current_dir(&fixture.cwd)
+        .stdin(Stdio::from(side.try_clone().unwrap()))
+        .stdout(Stdio::from(side.try_clone().unwrap()))
+        .stderr(Stdio::from(side));
+    control(&mut command);
+    let child = command.spawn().unwrap();
+    let mut terminal = Terminal { child, keys: main, seen: Arc::default() };
+    terminal.read_screen();
+    let (ok, screen) = terminal.end();
+    assert!(!ok && screen.contains("untrusted_write"), "{screen}");
+    assert_eq!(fixture.pending(), 1);
 }
 
 #[test]

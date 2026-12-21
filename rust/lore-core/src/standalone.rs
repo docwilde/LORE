@@ -1040,8 +1040,9 @@ fn terminal_review(
     writeln!(stderr, "\nproposal {}", visible(req["pid"].as_str().unwrap_or_default()))?;
     // Everything that names what would happen; provenance stays above.
     for key in [
-        "kind", "action", "scope", "subject", "belief_id", "match", "name", "description",
-        "path", "purpose", "reason", "text", "claim",
+        "kind", "action", "scope", "host", "project", "to_scope", "to", "id", "subject",
+        "belief_id", "match", "name", "description", "path", "purpose", "body", "reason",
+        "text", "claim",
     ] {
         let value = match &item[key] {
             Value::String(value) if !value.is_empty() => value.clone(),
