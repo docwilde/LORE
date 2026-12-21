@@ -42,7 +42,12 @@ Press `ctrl+x tab` or click the pane to give it the keyboard.
 LORE takes an approval or a rejection from a person at a terminal. The panel
 runs inside Claude Code, which marks the processes it starts as its own, and
 `lore-rs` refuses a review from them. The panel does not remove that mark. It
-copies the command, you run it in another terminal, and `r` shows the result.
+shows the command and can copy it, you run it in another terminal, and `r` shows
+the result. Over SSH or mosh the copy may not reach your clipboard: select the
+text instead.
+
+Accepting or rejecting a belief from the command line names it by number only.
+DOXA's review also checks that the claim is still the one you read.
 
 A copied command names the folder, the store (`LORE_ROOT`) and the binary the
 panel read from, so it acts on the same proposal or belief wherever you paste it.

@@ -136,6 +136,8 @@ test('the command opens the pane on the belief list, and a row opens its evidenc
   expect((await ui.find({ type: 'Text', text: /this project/ }))?.text).toContain('#7')
   await ui.press({ key: 'belief:7' })
   expect(await ui.find({ type: 'Text', text: /Seen in the probe run/ })).toBeDefined()
+  // The command is readable even where a clipboard does not reach.
+  expect(await ui.find({ type: 'Text', text: /belief retract 7 --reason/ })).toBeDefined()
   await ui.press({ key: 'back' })
   expect(await ui.find({ key: 'belief:7' })).toBeDefined()
   await ui.unmount()

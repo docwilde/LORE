@@ -141,7 +141,10 @@ function beliefDetail(ui: Elements, state: PanelState, act: Actions): RenderElem
         <Text color="warning">Cannot tell which store this is. Press r.</Text>
       ) : (
         <Box flexDirection="column">
-          <Text dimColor>Accept or reject in your own terminal:</Text>
+          <Text dimColor>Accept, in your own terminal:</Text>
+          <Text>{accept}</Text>
+          <Text dimColor>Reject, in your own terminal:</Text>
+          <Text>{reject}</Text>
           <Box flexDirection="row" columnGap={2}>
             <Button
               key="copy-accept"
