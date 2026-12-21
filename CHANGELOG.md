@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.62.51 — 2026-12-21
 
 **Claude Code side panel**
 
