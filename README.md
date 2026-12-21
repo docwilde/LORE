@@ -137,6 +137,9 @@ beside the chat.
 /lore-panel
 ```
 
+The panel needs a Claude Code build that loads plugin hooks modules, and
+`lore-rs` on `PATH` (`./task install` from a checkout) or named by `LORE_RS`.
+
 Press `d` on a proposal or a belief and `lore-rs` asks you in place. See
 [the panel guide](lore-panel/README.md).
 
