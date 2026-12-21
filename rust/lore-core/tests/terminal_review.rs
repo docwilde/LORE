@@ -369,6 +369,24 @@ fn hidden_characters_are_spelled_out_at_the_prompt() {
 }
 
 #[test]
+fn the_foot_of_the_prompt_names_what_a_file_map_proposal_would_do() {
+    let fixture = Fixture::new();
+    let pending = fixture.home.join("lore/pending");
+    fs::create_dir_all(&pending).unwrap();
+    let item = serde_json::json!({"kind":"filemap","action":"add","path":"src/gate.rs",
+        "purpose":"who may approve","writer":"model","source_engine":"claude",
+        "project":lore_core::config::project_slug(&fixture.cwd)});
+    fs::write(pending.join("map-proposal.json"), item.to_string()).unwrap();
+    let mut terminal = fixture.terminal(&["approve", "map-proposal"], &[PLUGIN]);
+    terminal.wait_for(ASKS);
+    let screen = terminal.screen();
+    let foot = &screen[screen.rfind("proposal map-proposal").unwrap()..];
+    assert!(foot.contains("src/gate.rs") && foot.contains("who may approve"), "{foot}");
+    terminal.typed_after_reading("c\n");
+    assert!(terminal.end().0);
+}
+
+#[test]
 fn belief_decide_accepts_rejects_and_cancels() {
     let fixture = Fixture::new();
     let id = fixture.believe("the build cache lives on the SSD");

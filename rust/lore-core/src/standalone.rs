@@ -1038,14 +1038,20 @@ fn terminal_review(
     writeln!(stderr, "{}", visible(&text))?;
     // The proposal again at the foot, where it is still on screen at the question.
     writeln!(stderr, "\nproposal {}", visible(req["pid"].as_str().unwrap_or_default()))?;
-    for key in ["kind", "action", "scope", "match", "name", "path", "text", "claim"] {
-        let Some(value) = item[key].as_str().filter(|value| !value.is_empty()) else {
-            continue;
+    // Everything that names what would happen; provenance stays above.
+    for key in [
+        "kind", "action", "scope", "subject", "belief_id", "match", "name", "description",
+        "path", "purpose", "reason", "text", "claim",
+    ] {
+        let value = match &item[key] {
+            Value::String(value) if !value.is_empty() => value.clone(),
+            Value::Number(value) => value.to_string(),
+            _ => continue,
         };
-        let head: String = value.chars().take(600).collect();
+        let head: String = value.chars().take(2000).collect();
         writeln!(stderr, "{key}:\n{}", quoted(&head))?;
         if head.len() < value.len() {
-            writeln!(stderr, "  … cut here; the whole text is above")?;
+            writeln!(stderr, "  … cut here: read all of it before approving")?;
         }
         if matches!(key, "kind" | "action" | "scope") && !value.is_ascii() {
             writeln!(stderr, "warning: {key} is not plain ASCII, so it is not the word it looks like")?;
