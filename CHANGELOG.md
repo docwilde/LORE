@@ -12,7 +12,7 @@
 **Approval at a handed terminal**
 
 - **`lore approve`** and **`reject`** without `--expected` now accept a Claude Code plugin's child
-  (`AI_AGENT=claude-code_*_harness`) with a real terminal. Agent shells and hooks stay refused.
+  (`AI_AGENT=claude-code_*_harness`) on its own terminal. Marked agent shells and hooks stay refused.
 - Add **`lore belief decide ID`**: one belief and its evidence, then accept or reject at the same
   prompt, refused if the claim changed meanwhile.
 - The review prompt spells out hidden characters and repeats the proposal above the question.

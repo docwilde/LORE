@@ -33,7 +33,15 @@ export type ReadOp =
   | 'store_status_v1'
   | 'transcript_identity'
 
-export class LoreError extends Error {}
+export class LoreError extends Error {
+  constructor(
+    message: string,
+    /** lore-rs's own error code, where it gave one. */
+    readonly code = '',
+  ) {
+    super(message)
+  }
+}
 
 const MESSAGES: Record<string, string> = {
   output_too_large: 'Too large to show here. Read it with lore-rs in a terminal.',
@@ -121,7 +129,7 @@ export function parseReply(stdout: string, op: ReadOp): unknown {
     if (frame.ok === true) return frame.value
     const code = str(frame.error)
     const said = code === 'review_changed' ? CHANGED[op] : MESSAGES[code]
-    throw new LoreError(said ?? `lore-rs: ${line(code, 80)}`)
+    throw new LoreError(said ?? `lore-rs: ${line(code, 80)}`, code)
   }
   throw new LoreError('lore-rs gave no reply.')
 }

@@ -46,8 +46,15 @@ never answers: it names what to ask about, then reads what became of it. A
 failure stays on screen until you press Enter.
 
 `lore-rs` accepts this from a Claude Code plugin only on a real terminal and only
-at its own prompt. An agent's shell stays refused. A belief is decided from the
-project it belongs to, and a claim that changed meanwhile is refused.
+at its own prompt. A marked agent shell stays refused. Like the rest of LORE's
+write gate this is advisory: a process that clears its markers and opens a
+terminal of its own passes. A belief is decided from the project it belongs to,
+and a claim that changed meanwhile is refused.
+
+The `lore-rs` prompt prints the whole proposal and, for memory, the current
+entries above it. Where your terminal cannot scroll back (mosh), read a long
+proposal in the pane before pressing `d`. Most tool evidence rows show the tool
+and its outcome only.
 
 Where the terminal cannot be handed over (a remote client, a headless session,
 Windows) or `lore-rs` is older than this panel, the panel shows the command and

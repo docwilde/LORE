@@ -358,7 +358,7 @@ function asking(
     }
     const stdin = String(e.init?.stdin ?? '')
     if (stdin.includes('"op":"pending_review_v1"') && handoffs.length > 0 && !after.stays) {
-      return ran('{"type":"reply","id":1,"ok":false,"error":"operation_failed"}\n')
+      return ran('{"type":"reply","id":1,"ok":false,"error":"review_changed"}\n')
     }
     if (stdin.includes('"op":"store_status_v1"')) {
       return ran(
@@ -391,7 +391,7 @@ test('d hands lore-rs the terminal, with nothing to copy', async ($, on) => {
   expect(handoffs).toEqual([
     { argv: ['/opt/lore/bin/lore-rs', 'approve', '20261221-00'], env: undefined },
   ])
-  expect(await ui.find({ type: 'Text', text: /Decided: 20261221-00/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /20261221-00 is no longer pending/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -410,7 +410,9 @@ test('a failure in lore-rs is never reported as a decision', async ($, on) => {
   await ui.press({ key: 'decide' })
 
   expect(await ui.find({ type: 'Text', text: /reported a failure/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Decided/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /no longer pending/ })).toBeUndefined()
+  // The review stays, with the command as the way out.
+  expect(await ui.find({ key: 'copy' })).toBeDefined()
   await ui.unmount()
 })
 

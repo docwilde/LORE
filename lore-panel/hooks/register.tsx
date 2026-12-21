@@ -362,6 +362,7 @@ async function showOutcome(
   const trouble = 'lore-rs reported a failure. Check before retrying.'
   if (kind === 'belief') {
     await reload($)
+    if (failed) await patch($, state => ({ carrier: { ...state.carrier, canPrompt: false } }))
     // A reload that found the belief gone has already said so.
     const notice = failed ? trouble : `Back from the review of belief #${id}.`
     await patch($, state => (failed || state.notice === '' ? { notice } : {}))
@@ -369,17 +370,29 @@ async function showOutcome(
     return
   }
   const cwd = await $.session.cwd()
-  const still = await ask($, cwd, 'pending_review_v1', { pid: id }).then(
-    () => true,
-    () => false,
+  // LORE answers `review_changed` for a proposal that has left the queue.
+  const after = await ask($, cwd, 'pending_review_v1', { pid: id }).then(
+    () => 'pending',
+    error => (error instanceof LoreError && error.code === 'review_changed' ? 'gone' : 'unknown'),
   )
+  if (failed && after === 'pending') {
+    // It could not ask here, or could not apply: keep the review, with the command.
+    await patch($, state => ({
+      carrier: { ...state.carrier, canPrompt: false },
+      notice: `${trouble} Press b and reopen to try here again.`,
+    }))
+
+    return
+  }
   const [mine] = await Promise.all([loadPending($, '', []), loadCounts($)])
   if (mine === 0) return
   const notice = failed
     ? trouble
-    : still
-      ? `Nothing decided: ${id} is still pending.`
-      : `Decided: ${id}.`
+    : after === 'gone'
+      ? `${id} is no longer pending.`
+      : after === 'pending'
+        ? `Nothing decided: ${id} is still pending.`
+        : `Could not check ${id}. Press r.`
   await patch($, () => ({ notice }))
 }
 
