@@ -1,0 +1,13 @@
+{
+  "name": "lore-panel",
+  "version": "0.1.0",
+  "description": "Side panel for LORE in Claude Code: browse beliefs and their evidence, read pending proposals and curated memory.",
+  "author": {
+    "name": "Fabian Wilde",
+    "email": "docwilde@proton.me"
+  },
+  "homepage": "https://github.com/docwilde/lore",
+  "repository": "https://github.com/docwilde/lore",
+  "license": "AGPL-3.0-only",
+  "types": "./types/index.d.ts"
+}

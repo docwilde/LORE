@@ -126,6 +126,19 @@ directory. Store paths and identity remain process configuration. Saved credenti
 
 **First run:** review only looks forward, so run `/lore:backfill project` once to derive existing sessions into the belief store.
 
+### Side panel in Claude Code
+
+`lore-panel` is an optional second plugin from the same marketplace. It puts
+your beliefs, pending proposals and curated memory in a pane beside the chat.
+
+```text
+/plugin install lore-panel@lore
+/lore-panel
+```
+
+It only reads. Approving and rejecting stay in your own terminal. See
+[the panel guide](lore-panel/README.md).
+
 ### Codex
 
 With Rust and the Codex CLI installed, build the native carrier and install

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Claude Code side panel**
+
+- Add **`lore-panel`**, an optional second plugin: `/lore-panel` opens a pane with beliefs and evidence,
+  pending proposals shown field by field, and curated memory with its caps.
+- It only reads, through **`lore-rs bridge`** and `lore-rs status`; approve, reject, accept and retract are
+  copied as commands to run in your own terminal. Needs a Claude Code build with plugin hooks modules.
+
 **Event log**
 
 - Add **`explains`** to a decision and **`decision_id`** to an action in **`lore events --json`**: calls that
