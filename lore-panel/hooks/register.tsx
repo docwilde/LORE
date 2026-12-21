@@ -362,7 +362,9 @@ async function showOutcome(
   const trouble = 'lore-rs reported a failure. Check before retrying.'
   if (kind === 'belief') {
     await reload($)
-    if (failed) await patch($, () => ({ notice: trouble }))
+    // A reload that found the belief gone has already said so.
+    const notice = failed ? trouble : `Back from the review of belief #${id}.`
+    await patch($, state => (failed || state.notice === '' ? { notice } : {}))
 
     return
   }

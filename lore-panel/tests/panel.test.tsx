@@ -433,6 +433,7 @@ test('a belief of this project is decided at the lore-rs prompt', async ($, on) 
   await ui.press({ key: 'decide' })
 
   expect(handoffs.map(one => one.argv.slice(1))).toEqual([['belief', 'decide', '7']])
+  expect(await ui.find({ type: 'Text', text: /Back from the review of belief #7/ })).toBeDefined()
   await ui.unmount()
 })
 
