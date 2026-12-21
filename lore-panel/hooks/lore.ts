@@ -1,6 +1,6 @@
 // Reads LORE through its native carrier. The panel never sends a write: approve,
-// reject, accept and retract stay with `lore-rs` in the person's own terminal,
-// which is the only place LORE accepts a human review from.
+// reject, accept and retract are asked by `lore-rs` itself, on the terminal the
+// panel hands it, where the person types the answer.
 import type { EngineInterface } from 'claude-code'
 
 import type {
@@ -13,6 +13,7 @@ import type {
   MemoryScope,
   Proposal,
   Review,
+  ToolRun,
 } from '../types'
 
 export const PAGE = 20
@@ -125,8 +126,15 @@ export function parseReply(stdout: string, op: ReadOp): unknown {
   throw new LoreError('lore-rs gave no reply.')
 }
 
+// The plugin's `carrier` option, over LORE_RS and PATH.
+let configured = ''
+
+export function useCarrier(path: unknown) {
+  configured = typeof path === 'string' ? path : ''
+}
+
 async function carrierBin($: EngineInterface): Promise<string> {
-  return (await $.env.get('LORE_RS')) || 'lore-rs'
+  return configured || (await $.env.get('LORE_RS')) || 'lore-rs'
 }
 
 // What a pasted command needs to reach the same binary, store and skills.
@@ -144,9 +152,15 @@ export async function readCarrier(
     const path = found?.exitCode === 0 ? found.stdout.trim() : ''
     if (path.startsWith('/')) bin = path
   }
-  const { root } = await readStore($, cwd)
+  const stdout = await bridge($, cwd, 'store_status_v1')
+  const store = parseReply(stdout, 'store_status_v1')
 
-  return { bin, root, skills: (await $.env.get('LORE_SKILLS_DIR')) ?? '' }
+  return {
+    bin,
+    root: isObject(store) ? str(store.root) : '',
+    skills: (await $.env.get('LORE_SKILLS_DIR')) ?? '',
+    canPrompt: offers(stdout, 'review_prompt_v1'),
+  }
 }
 
 async function run($: EngineInterface, args: string[], stdin?: string) {
@@ -163,16 +177,39 @@ async function run($: EngineInterface, args: string[], stdin?: string) {
   }
 }
 
+async function bridge(
+  $: EngineInterface,
+  cwd: string,
+  op: ReadOp,
+  fields: Json = {},
+) {
+  const request = JSON.stringify({ ...fields, id: 1, op, cwd })
+
+  return (await run($, ['bridge'], `${request}\n`)).stdout
+}
+
 export async function ask(
   $: EngineInterface,
   cwd: string,
   op: ReadOp,
   fields: Json = {},
 ): Promise<unknown> {
-  const request = JSON.stringify({ ...fields, id: 1, op, cwd })
-  const done = await run($, ['bridge'], `${request}\n`)
+  return parseReply(await bridge($, cwd, op, fields), op)
+}
 
-  return parseReply(done.stdout, op)
+/** Whether the carrier's greeting names this ability. */
+function offers(stdout: string, ability: string) {
+  try {
+    const hello: unknown = JSON.parse(stdout.split('\n')[0] ?? '')
+
+    return (
+      isObject(hello) &&
+      Array.isArray(hello.capabilities) &&
+      hello.capabilities.includes(ability)
+    )
+  } catch {
+    return false
+  }
 }
 
 export async function readStore($: EngineInterface, cwd: string) {
@@ -204,6 +241,47 @@ export async function readStatus(
     projectChars: count(memory.project_chars),
     projectCap: count(memory.project_cap_chars),
   }
+}
+
+// Tool evidence has no bridge op; this is the CLI's own read.
+export async function readTools(
+  $: EngineInterface,
+  cwd: string,
+  query: { limit: number; before?: number; belief?: number },
+): Promise<ToolRun[]> {
+  const args = ['tool-evidence', 'list', '--cwd', cwd, '--limit', `${query.limit}`]
+  if (query.before) args.push('--before', `${query.before}`)
+  if (query.belief) args.push('--belief', `${query.belief}`)
+  const done = await run($, args)
+  if (done.exitCode !== 0) {
+    throw new LoreError(`Tool evidence: ${line(done.stderr, 80)}`)
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(done.stdout)
+  } catch {
+    value = null
+  }
+
+  return rowsOf(value).map(row => ({
+    id: num(row.id),
+    tool: line(str(row.tool), 80),
+    outcome: line(str(row.outcome), 16),
+    at: line(str(row.recorded_at).slice(0, 16), 16),
+    engine: line(str(row.engine), 24),
+    source: line(str(row.source), 24),
+    session: line(str(row.session_id), 80),
+    call: line(str(row.call_id), 80),
+    action: reveal(str(row.action)),
+    excerpt: line(str(row.excerpt), 40),
+  }))
+}
+
+/** `lore-rs` asks and applies; the panel only names what to ask about. */
+export function promptArgs(bin: string, kind: 'pending' | 'belief', id: string) {
+  return kind === 'pending'
+    ? [bin, 'approve', id]
+    : [bin, 'belief', 'decide', id]
 }
 
 export function toBeliefs(value: unknown): Belief[] {

@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const PANE = {
@@ -95,8 +96,13 @@ const ran = (stdout: string) => ({
 const answer = (reply: unknown) =>
   typeof reply === 'function' ? (reply as () => unknown)() : reply
 
-/** Stands for the engine and for lore-rs, and records every command line. */
-function engine(on: On, replies = REPLIES) {
+type Run = { argv: readonly string[]; init?: { stdin?: string; terminal?: true; env?: unknown } }
+
+/**
+ * Stands for the engine and for lore-rs, and records every command line. The
+ * kit takes one hook per call, so `first` answers a run before it falls here.
+ */
+function engine(on: On, replies = REPLIES, first?: (e: Run) => unknown) {
   const calls: { argv: readonly string[]; op: string }[] = []
   const copied: string[] = []
   on('command.register', () => ({ value: { command: 'lore-panel' } }))
@@ -112,6 +118,8 @@ function engine(on: On, replies = REPLIES) {
   on('session.cwd', () => ({ value: CWD }))
   on('env.get', () => ({ value: undefined }))
   on('process.run', (_, e) => {
+    const special = first?.(e)
+    if (special !== undefined) return special as ReturnType<typeof ran>
     if (e.argv[0] === 'sh') return ran('/opt/lore/bin/lore-rs\n')
     if (e.argv[1] === 'status') {
       calls.push({ argv: e.argv, op: 'status' })
@@ -300,5 +308,160 @@ test('an invisible joiner is spelled out, an emoji is left alone', async ($, on)
 
   const text = await ui.find({ type: 'Text', text: /^go / })
   expect(text?.text).toBe('go \u2714\ufe0f re\\u{34f}move')
+  await ui.unmount()
+})
+
+const RUNS = Array.from({ length: 21 }, (_, at) => ({
+  id: 100 - at,
+  tool: at === 0 ? 'Bash' : 'Read',
+  outcome: at === 0 ? 'failure' : 'success',
+  recorded_at: '2026-12-21 10:00:00',
+  engine: 'claude',
+  source: 'hook',
+  session_id: 's',
+  call_id: `c${at}`,
+  action: at === 0 ? 'cargo test --locked' : null,
+  excerpt: null,
+}))
+
+type Handoff = { argv: readonly string[]; env: unknown }
+
+/**
+ * `engine`, with a lore-rs that can ask at a handed terminal. `after` says what
+ * the person did there: the exit code, and whether the proposal stayed.
+ */
+function asking(
+  on: On,
+  after: { code?: number; stays?: boolean; refused?: boolean } = {},
+) {
+  const handoffs: Handoff[] = []
+  const listed: string[] = []
+  const seen = engine(on, REPLIES, e => {
+    if (e.init?.terminal) {
+      if (after.refused) return { deny: 'no terminal here' }
+      handoffs.push({ argv: e.argv, env: e.init.env })
+
+      return {
+        value: {
+          exitCode: after.code ?? 0,
+          stdout: '',
+          stderr: '',
+          isStdoutTruncated: false,
+          isStderrTruncated: false,
+        },
+      }
+    }
+    if (e.argv[1] === 'tool-evidence') {
+      listed.push(e.argv.slice(3).join(' '))
+
+      return ran(JSON.stringify(RUNS))
+    }
+    const stdin = String(e.init?.stdin ?? '')
+    if (stdin.includes('"op":"pending_review_v1"') && handoffs.length > 0 && !after.stays) {
+      return ran('{"type":"reply","id":1,"ok":false,"error":"operation_failed"}\n')
+    }
+    if (stdin.includes('"op":"store_status_v1"')) {
+      return ran(
+        '{"type":"hello","proto":1,"capabilities":["review_prompt_v1"]}\n' +
+          '{"type":"reply","id":1,"ok":true,"value":{"active_beliefs":2,"root":"/store"}}\n',
+      )
+    }
+
+    return undefined
+  })
+
+  return { ...seen, handoffs, listed }
+}
+
+async function reviewing($: Parameters<TestBody>[0]) {
+  await $.command.run(typed('pending'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'proposal:20261221-00' })
+
+  return ui
+}
+
+test('d hands lore-rs the terminal, with nothing to copy', async ($, on) => {
+  const { handoffs } = asking(on)
+  const ui = await reviewing($)
+  expect(await ui.find({ key: 'copy' })).toBeUndefined()
+  await ui.press({ key: 'decide' })
+
+  // The prompt, not a decision: no --expected, no environment of the panel's.
+  expect(handoffs).toEqual([
+    { argv: ['/opt/lore/bin/lore-rs', 'approve', '20261221-00'], env: undefined },
+  ])
+  expect(await ui.find({ type: 'Text', text: /Decided: 20261221-00/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a proposal left undecided is reported as still pending', async ($, on) => {
+  asking(on, { stays: true })
+  const ui = await reviewing($)
+  await ui.press({ key: 'decide' })
+
+  expect(await ui.find({ type: 'Text', text: /still pending/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a failure in lore-rs is never reported as a decision', async ($, on) => {
+  asking(on, { code: 1, stays: true })
+  const ui = await reviewing($)
+  await ui.press({ key: 'decide' })
+
+  expect(await ui.find({ type: 'Text', text: /reported a failure/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Decided/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('where no terminal can be handed over, the command is offered', async ($, on) => {
+  asking(on, { refused: true })
+  const ui = await reviewing($)
+  await ui.press({ key: 'decide' })
+
+  expect(await ui.find({ key: 'copy' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /cannot be handed over/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a belief of this project is decided at the lore-rs prompt', async ($, on) => {
+  const { handoffs } = asking(on)
+  await $.command.run(typed(''))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'belief:7' })
+  expect(await ui.find({ key: 'copy-reject' })).toBeUndefined()
+  await ui.press({ key: 'decide' })
+
+  expect(handoffs.map(one => one.argv.slice(1))).toEqual([['belief', 'decide', '7']])
+  await ui.unmount()
+})
+
+test("another project's belief offers no decision", async ($, on) => {
+  const elsewhere = [{ ...(REPLIES.beliefs as object[])[0], subject: 'project:-work-elsewhere' }]
+  engine(on, { ...REPLIES, beliefs: elsewhere })
+  await $.command.run(typed(''))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'belief:7' })
+
+  expect(await ui.find({ key: 'decide' })).toBeUndefined()
+  expect(await ui.find({ key: 'copy-accept' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Another project/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the tool evidence tab pages by id and opens a call', async ($, on) => {
+  const { listed } = asking(on)
+  await $.command.run(typed('tools'))
+  const ui = await $.ui.mount(PANE)
+
+  expect(await ui.find({ type: 'Text', text: /cargo test --locked/ })).toBeDefined()
+  await ui.press({ key: 'next' })
+  // Twenty shown of twenty-one read: the next page starts below the twentieth.
+  expect(listed.at(-1)).toContain('--before 81')
+  await ui.press({ key: 'previous' })
+  await ui.press({ key: 'tool:100' })
+  expect(await ui.find({ type: 'Text', text: /none pinned/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'tool:100' })).toBeDefined()
   await ui.unmount()
 })

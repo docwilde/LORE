@@ -4,11 +4,12 @@ A side panel for [LORE](../README.md) in Claude Code.
 
 ```text
 /plugin install lore-panel@lore
-/lore-panel            # or: /lore-panel pending, /lore-panel memory
+/lore-panel            # or: /lore-panel pending, memory, tools
 ```
 
 It needs a Claude Code build that loads plugin hooks modules, and `lore-rs` on
-`PATH` (`./task install`). Set `LORE_RS` to use another binary. In a fullscreen
+`PATH` (`./task install`). Set `LORE_RS`, or the plugin's `carrier` option, to
+use another binary. In a fullscreen
 terminal of 110 columns or more the pane docks beside the chat; otherwise it
 sits above the prompt.
 
@@ -19,6 +20,7 @@ sits above the prompt.
 | Beliefs | Active beliefs of every project, newest first, with a text filter. A row opens the whole claim and its evidence, newest first. |
 | Pending | Global and current-project proposals. A row opens every field of the proposal, with its JSON type, and its digest. |
 | Memory | Curated facts for the user, this project and this machine, with the cap in use. |
+| Tool evidence | This project's recorded tool calls and their outcomes, newest first. A belief also lists the calls linked to it. |
 
 ## Keys
 
@@ -26,32 +28,30 @@ Press `ctrl+x tab` or click the pane to give it the keyboard.
 
 | Key | Action |
 | --- | --- |
-| `1` `2` `3` | Beliefs, pending, memory |
+| `1` `2` `3` `4` | Beliefs, pending, memory, tool evidence |
+| `d` | Approve or reject the proposal, accept or reject the belief |
 | `Tab`, `Enter` | Walk the rows, open one |
 | `b` | Back to the list |
 | `[` `]` | Previous and next page |
 | `/` | Filter beliefs |
 | `r` | Read the current view again |
-| `c` | Copy the command that decides the proposal |
-| `a` `x` | Copy the command that accepts or rejects the belief |
 | `u` `p` `m` | Memory scope: user, project, machine |
 | `Esc` | Give the keyboard back to the chat |
 
-## It only reads
+## Deciding
 
-LORE takes an approval or a rejection from a person at a terminal. The panel
-runs inside Claude Code, which marks the processes it starts as its own, and
-`lore-rs` refuses a review from them. The panel does not remove that mark. It
-shows the command and can copy it, you run it in another terminal, and `r` shows
-the result. Over SSH or mosh the copy may not reach your clipboard: select the
-text instead.
+`d` hands the terminal to `lore-rs`, which shows the proposal or the belief
+again and asks `a`, `r` or `c`. You type the answer and press Enter. The panel
+never answers: it names what to ask about, then reads what became of it. A
+failure stays on screen until you press Enter.
 
-Accepting or rejecting a belief from the command line names it by number only.
-DOXA's review also checks that the claim is still the one you read.
+`lore-rs` accepts this from a Claude Code plugin only on a real terminal and only
+at its own prompt. An agent's shell stays refused. A belief is decided from the
+project it belongs to, and a claim that changed meanwhile is refused.
 
-A copied command names the folder, the store (`LORE_ROOT`) and the binary the
-panel read from, and `LORE_SKILLS_DIR` when the session sets it, so it acts on
-the same proposal or belief wherever you paste it.
+Where the terminal cannot be handed over (a remote client, a headless session,
+Windows) or `lore-rs` is older than this panel, the panel shows the command and
+can copy it (`c`, or `a` and `x` for a belief).
 
 Stored text is drawn inside a frame, and characters that would hide or reorder
 it are spelled out as `\u{…}`. In a proposal's action, kind, scope and key names

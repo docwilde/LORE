@@ -1,22 +1,32 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Belief, MemoryScope, PanelState, Proposal, Tab } from '../types'
+import type {
+  Belief,
+  MemoryScope,
+  PanelState,
+  Proposal,
+  Tab,
+  ToolRun,
+} from '../types'
 import {
   LoreError,
   PAGE,
   ask,
   isPid,
+  promptArgs,
   readCarrier,
   readEvidence,
   readSlug,
   readStatus,
   readStore,
+  readTools,
   reveal,
   toBeliefs,
   toFacts,
   toProposals,
   toReview,
+  useCarrier,
 } from './lore'
 import { panel } from './views'
 import type { Actions } from './views'
@@ -36,7 +46,7 @@ const START: PanelState = {
   tab: 'beliefs',
   cwd: '',
   slug: '',
-  carrier: { bin: 'lore-rs', root: '', skills: '' },
+  carrier: { bin: 'lore-rs', root: '', skills: '', canPrompt: false },
   isLoading: false,
   error: '',
   notice: '',
@@ -47,17 +57,21 @@ const START: PanelState = {
   pending: { cursor: '', back: [], next: '', unavailable: 0, items: [] },
   review: null,
   memory: { scope: 'user', facts: [] },
+  tools: { before: 0, back: [], next: 0, rows: [] },
+  tool: null,
 }
 
 // Change the tag when PanelState changes: it declines what an earlier version
 // stored, which outlives a reload.
 const view = atom({ plugin: 'lore-panel', key: 'panel' } as const, START, {
-  shape: 'panel-4',
+  shape: 'panel-5',
 })
 
 // Only the newest load may write: a slow reply must not replace a later view.
 let latest = 0
 let counting = 0
+// The terminal is the child's while a decision is open: one at a time.
+let deciding = false
 
 type Patch = (state: PanelState) => Partial<PanelState>
 
@@ -148,6 +162,9 @@ async function openBelief($: EngineInterface, row: Belief) {
   const isNewest = await load($, async cwd => {
     const shown = await ask($, cwd, 'belief_display_v1', { belief_id: row.id })
     const trail = await readEvidence($, cwd, row.id)
+    const linked = await readTools($, cwd, { limit: PAGE, belief: row.id }).catch(
+      () => null,
+    )
     const carrier = await readCarrier($, cwd)
     const display = (typeof shown === 'object' && shown !== null ? shown : {}) as {
       claim?: unknown
@@ -165,6 +182,7 @@ async function openBelief($: EngineInterface, row: Belief) {
         complete: display.complete === true,
         redacted: display.redacted === true,
         ...trail,
+        linked,
       },
     })
   })
@@ -174,7 +192,7 @@ async function openBelief($: EngineInterface, row: Belief) {
 }
 
 async function loadPending($: EngineInterface, cursor: string, back: string[]) {
-  const isNewest = await load($, async cwd => {
+  const mine = await load($, async cwd => {
     const value = await ask($, cwd, 'pending_page_v1', {
       limit: PAGE,
       ...(cursor === '' ? {} : { cursor }),
@@ -187,10 +205,43 @@ async function loadPending($: EngineInterface, cursor: string, back: string[]) {
       pending: { cursor, back, ...page },
     })
   })
-  if (!isNewest) return
+  if (mine === 0) return 0
   await toTop($)
   const first = (await read($, view)).pending.items[0]
   if (first !== undefined) await aim($, `proposal:${first.pid}`)
+
+  return mine
+}
+
+async function loadTools($: EngineInterface, before: number, back: number[]) {
+  const mine = await load($, async cwd => {
+    const rows = await readTools($, cwd, { limit: PAGE + 1, before })
+    const shown = rows.slice(0, PAGE)
+    const next = rows.length > PAGE ? shown[shown.length - 1]!.id : 0
+
+    return () => ({
+      tab: 'tools',
+      tool: null,
+      tools: { before, back, next, rows: shown },
+    })
+  })
+  if (mine === 0) return
+  await toTop($)
+  const first = (await read($, view)).tools.rows[0]
+  if (first !== undefined) await aim($, `tool:${first.id}`)
+}
+
+async function openTool($: EngineInterface, row: ToolRun) {
+  latest++
+  await patch($, () => ({ tool: row, isLoading: false, error: '', notice: '' }))
+  await toTop($)
+  await aim($, 'back')
+}
+
+async function turnTools($: EngineInterface, way: 'next' | 'previous') {
+  const { before, back, next } = (await read($, view)).tools
+  if (way === 'next') await loadTools($, next, [...back, before])
+  else await loadTools($, back[back.length - 1] ?? 0, back.slice(0, -1))
 }
 
 async function openProposal($: EngineInterface, row: Proposal) {
@@ -229,7 +280,9 @@ async function showTab($: EngineInterface, tab: Tab) {
       ? loadBeliefs($, state.beliefs.query, state.beliefs.offset)
       : tab === 'pending'
         ? loadPending($, '', [])
-        : loadMemory($, state.memory.scope)
+        : tab === 'tools'
+          ? loadTools($, 0, [])
+          : loadMemory($, state.memory.scope)
   await Promise.all([loadCounts($), list])
 }
 
@@ -260,10 +313,72 @@ async function reload($: EngineInterface) {
 // Back to the list as it was, with the keyboard on the row just read.
 async function goBack($: EngineInterface) {
   latest++ // A reply still under way must not reopen what was just closed.
-  const { belief, review } = await read($, view)
-  await patch($, () => ({ belief: null, review: null, isLoading: false, error: '', notice: '' }))
+  const { belief, review, tool } = await read($, view)
+  await patch($, () => ({
+    belief: null,
+    review: null,
+    tool: null,
+    isLoading: false,
+    error: '',
+    notice: '',
+  }))
   if (review !== null) await aim($, `proposal:${review.pid}`)
   else if (belief !== null) await aim($, `belief:${belief.row.id}`)
+  else if (tool !== null) await aim($, `tool:${tool.id}`)
+}
+
+// Hands `lore-rs` the terminal, then reads what became of it.
+async function decide($: EngineInterface, kind: 'pending' | 'belief', id: string) {
+  if (deciding) return
+  deciding = true
+  try {
+    const { carrier, cwd } = await read($, view)
+    let failed: boolean
+    try {
+      const argv = promptArgs(carrier.bin, kind, id)
+      failed = (await $.process.run(argv, { cwd, terminal: true })).exitCode !== 0
+    } catch {
+      // No terminal to hand over here (a remote client, a headless run).
+      await patch($, state => ({
+        carrier: { ...state.carrier, canPrompt: false },
+        notice: 'The terminal cannot be handed over here. Run the command instead.',
+      }))
+
+      return
+    }
+    await showOutcome($, kind, id, failed)
+  } finally {
+    deciding = false
+  }
+}
+
+// An exit code does not say whether anything was decided, so LORE is asked.
+async function showOutcome(
+  $: EngineInterface,
+  kind: 'pending' | 'belief',
+  id: string,
+  failed: boolean,
+) {
+  const trouble = 'lore-rs reported a failure. Check before retrying.'
+  if (kind === 'belief') {
+    await reload($)
+    if (failed) await patch($, () => ({ notice: trouble }))
+
+    return
+  }
+  const cwd = await $.session.cwd()
+  const still = await ask($, cwd, 'pending_review_v1', { pid: id }).then(
+    () => true,
+    () => false,
+  )
+  const [mine] = await Promise.all([loadPending($, '', []), loadCounts($)])
+  if (mine === 0) return
+  const notice = failed
+    ? trouble
+    : still
+      ? `Nothing decided: ${id} is still pending.`
+      : `Decided: ${id}.`
+  await patch($, () => ({ notice }))
 }
 
 async function turnPending($: EngineInterface, way: 'next' | 'previous') {
@@ -295,13 +410,15 @@ async function open($: EngineInterface, tab: Tab | null) {
   return opened
 }
 
-const TABS: readonly string[] = ['beliefs', 'pending', 'memory']
+const TABS: readonly string[] = ['beliefs', 'pending', 'memory', 'tools']
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  useCarrier(options.carrier)
+
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'lore-panel',
-      description: 'Open the LORE side panel [beliefs|pending|memory]',
+      description: 'Open the LORE side panel [beliefs|pending|memory|tools]',
     })
 
     return next(e)
@@ -337,6 +454,9 @@ export const register: Register = on => {
       openProposal: row => void openProposal($, row),
       back: () => void goBack($),
       showScope: scope => void loadMemory($, scope),
+      decide: (kind, id) => void decide($, kind, id),
+      openTool: row => void openTool($, row),
+      turnTools: way => void turnTools($, way),
       copy: (what, text, surface) => void copy($, what, text, surface),
     }
 

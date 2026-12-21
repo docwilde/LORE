@@ -4,10 +4,18 @@
 
 **Claude Code side panel**
 
-- Add **`lore-panel`**, an optional second plugin: `/lore-panel` opens a pane with beliefs and evidence,
-  pending proposals shown field by field, and curated memory with its caps.
-- It only reads, through **`lore-rs bridge`** and `lore-rs status`; approve, reject, accept and retract are
-  copied as commands to run in your own terminal. Needs a Claude Code build with plugin hooks modules.
+- Add **`lore-panel`**, an optional second plugin: `/lore-panel` opens a pane with beliefs, pending
+  proposals shown field by field, curated memory with its caps, and tool evidence.
+- **`d`** opens `lore-rs`'s own prompt on your terminal for a proposal or a belief; nothing is copied.
+  Needs a Claude Code build with plugin hooks modules.
+
+**Approval at a handed terminal**
+
+- **`lore approve`** and **`reject`** without `--expected` now accept a Claude Code plugin's child
+  (`AI_AGENT=claude-code_*_harness`) with a real terminal. Agent shells and hooks stay refused.
+- Add **`lore belief decide ID`**: one belief and its evidence, then accept or reject at the same
+  prompt, refused if the claim changed meanwhile.
+- The review prompt spells out hidden characters and repeats the proposal above the question.
 
 **Event log**
 

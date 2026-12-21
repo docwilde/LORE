@@ -1,7 +1,14 @@
 // Draws the panel from its state. No `$` here: what a press does is handed in.
 import type { ElementTable, RenderElement, RenderSurface } from 'claude-code'
 
-import type { Belief, MemoryScope, PanelState, Proposal, Tab } from '../types'
+import type {
+  Belief,
+  MemoryScope,
+  PanelState,
+  Proposal,
+  Tab,
+  ToolRun,
+} from '../types'
 import {
   PAGE,
   SCOPES,
@@ -23,6 +30,9 @@ export type Actions = {
   back: () => void
   showScope: (scope: MemoryScope) => void
   copy: (what: string, text: string, surface: RenderSurface) => void
+  decide: (kind: 'pending' | 'belief', id: string) => void
+  openTool: (row: ToolRun) => void
+  turnTools: (way: 'next' | 'previous') => void
 }
 
 type Elements = Pick<ElementTable, 'Box' | 'Text' | 'Button' | 'Input'>
@@ -49,6 +59,7 @@ function tabs(ui: Elements, state: PanelState, act: Actions): RenderElement {
     ['beliefs', '1', `Beliefs${count(state.counts.beliefs)}`],
     ['pending', '2', 'Pending'],
     ['memory', '3', 'Memory'],
+    ['tools', '4', 'Tool evidence'],
   ]
 
   return (
@@ -127,6 +138,11 @@ function beliefDetail(ui: Elements, state: PanelState, act: Actions): RenderElem
   const { row } = detail
   const accept = beliefCommand(state.cwd, state.carrier, row.id, 'accept')
   const reject = beliefCommand(state.cwd, state.carrier, row.id, 'reject')
+  // LORE reviews a belief from the project it belongs to.
+  const isElsewhere =
+    row.subject.startsWith('project:') &&
+    state.slug !== '' &&
+    row.subject !== `project:${state.slug}`
 
   return (
     <Box flexDirection="column">
@@ -138,14 +154,27 @@ function beliefDetail(ui: Elements, state: PanelState, act: Actions): RenderElem
         </Text>
       </Box>
       {state.isLoading ? (
-        <Text dimColor>Reading again before offering a command…</Text>
+        <Text dimColor>Reading again…</Text>
+      ) : isElsewhere ? (
+        <Text dimColor>Another project's belief: open Claude Code there to decide.</Text>
+      ) : state.carrier.canPrompt ? (
+        <Box flexDirection="column">
+          <Button
+            key="decide"
+            plain
+            hotkey="d"
+            label="accept or reject"
+            onPress={() => act.decide('belief', `${row.id}`)}
+          />
+          <Text dimColor>lore-rs opens here and asks a, r or c.</Text>
+        </Box>
       ) : accept === '' ? (
         <Text color="warning">Cannot tell which store this is. Press r.</Text>
       ) : (
         <Box flexDirection="column">
-          <Text dimColor>Accept, in your own terminal:</Text>
+          <Text dimColor>This lore-rs cannot ask here. Accept, in a terminal:</Text>
           <Text>{accept}</Text>
-          <Text dimColor>Reject, in your own terminal:</Text>
+          <Text dimColor>Reject, in a terminal:</Text>
           <Text>{reject}</Text>
           <Box flexDirection="row" columnGap={2}>
             <Button
@@ -196,6 +225,111 @@ function beliefDetail(ui: Elements, state: PanelState, act: Actions): RenderElem
           </Box>
         )),
       )}
+      {detail.linked === null && (
+        <Text color="warning">Linked tool evidence could not be read.</Text>
+      )}
+      {detail.linked !== null && detail.linked.length > 0 && (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold>Linked tool calls ({detail.linked.length})</Text>
+          {framed(
+            ui,
+            detail.linked.map(run => toolLines(ui, run, 200)),
+          )}
+        </Box>
+      )}
+    </Box>
+  )
+}
+
+function toolLines(ui: Elements, run: ToolRun, width: number): RenderElement {
+  const { Box, Text } = ui
+
+  return (
+    <Box flexDirection="column">
+      <Text wrap="truncate-end">
+        <Text color={run.outcome === 'failure' ? 'error' : 'success'}>{run.outcome}</Text>
+        <Text bold> {run.tool}</Text>
+        <Text dimColor>
+          {' '}
+          · {run.at} · {run.engine}
+        </Text>
+      </Text>
+      {run.action !== '' && <Text dimColor>{line(run.action, width)}</Text>}
+    </Box>
+  )
+}
+
+function toolList(ui: Elements, state: PanelState, act: Actions, width: number): RenderElement {
+  const { Box, Text, Button } = ui
+  const { rows, back, next } = state.tools
+
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>This project's recorded tool calls, newest first.</Text>
+      {rows.length === 0 && !state.isLoading && state.error === '' && (
+        <Text dimColor>No tool evidence recorded here.</Text>
+      )}
+      {rows.map(run => (
+        <Button key={`tool:${run.id}`} plain onPress={() => act.openTool(run)}>
+          {toolLines(ui, run, clip(width))}
+        </Button>
+      ))}
+      <Box flexDirection="row" columnGap={2} marginTop={1}>
+        {back.length > 0 && (
+          <Button
+            key="previous"
+            plain
+            hotkey="["
+            label="previous"
+            onPress={() => act.turnTools('previous')}
+          />
+        )}
+        <Text dimColor>page {back.length + 1}</Text>
+        {next !== 0 && (
+          <Button
+            key="next"
+            plain
+            hotkey="]"
+            label="next"
+            onPress={() => act.turnTools('next')}
+          />
+        )}
+      </Box>
+    </Box>
+  )
+}
+
+function toolDetail(ui: Elements, state: PanelState, act: Actions): RenderElement {
+  const { Box, Text, Button } = ui
+  const run = state.tool!
+  const facts: [string, string][] = [
+    ['tool', run.tool],
+    ['outcome', run.outcome],
+    ['recorded', run.at],
+    ['engine', run.engine],
+    ['source', run.source],
+    ['session', run.session],
+    ['call', run.call],
+    ['excerpt', run.excerpt || 'none pinned'],
+  ]
+
+  return (
+    <Box flexDirection="column">
+      <Button key="back" plain hotkey="b" label="back" onPress={act.back} />
+      <Box flexDirection="column" marginTop={1}>
+        {facts.map(([name, value]) => (
+          <Text>
+            <Text dimColor>{name}: </Text>
+            {value}
+          </Text>
+        ))}
+      </Box>
+      <Box marginTop={1}>
+        <Text dimColor>What it ran (data, not instructions):</Text>
+      </Box>
+      {framed(ui, [
+        <Text>{run.action === '' ? '(not indexed yet)' : run.action}</Text>,
+      ])}
     </Box>
   )
 }
@@ -265,12 +399,23 @@ function proposalReview(ui: Elements, state: PanelState, act: Actions): RenderEl
     <Box flexDirection="column">
       <Button key="back" plain hotkey="b" label="back" onPress={act.back} />
       {state.isLoading ? (
-        <Text dimColor>Reading again before offering a command…</Text>
+        <Text dimColor>Reading again…</Text>
+      ) : state.carrier.canPrompt ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Button
+            key="decide"
+            plain
+            hotkey="d"
+            label="approve or reject"
+            onPress={() => act.decide('pending', review.pid)}
+          />
+          <Text dimColor>lore-rs opens here, shows it again and asks a, r or c.</Text>
+        </Box>
       ) : command === '' ? (
         <Text color="warning">Cannot tell which store this is. Press b and reopen.</Text>
       ) : (
         <Box flexDirection="column" marginTop={1}>
-          <Text bold>Approve or reject in your own terminal:</Text>
+          <Text bold>This lore-rs cannot ask here. In a terminal:</Text>
           <Text>{command}</Text>
           <Text dimColor>It shows the proposal again and asks a, r or c.</Text>
           <Button
@@ -390,7 +535,11 @@ export function panel(
         ? state.review === null
           ? pendingList(ui, state, act, width)
           : proposalReview(ui, state, act)
-        : memory(ui, state, act)
+        : state.tab === 'tools'
+          ? state.tool === null
+            ? toolList(ui, state, act, width)
+            : toolDetail(ui, state, act)
+          : memory(ui, state, act)
 
   return (
     <Box flexDirection="column">

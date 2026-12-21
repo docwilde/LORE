@@ -1,7 +1,7 @@
 {
   "name": "lore-panel",
   "version": "0.1.0",
-  "description": "Side panel for LORE in Claude Code: browse beliefs and their evidence, read pending proposals and curated memory.",
+  "description": "Side panel for LORE in Claude Code: beliefs, pending proposals, curated memory and tool evidence, with decisions asked by lore-rs in place.",
   "author": {
     "name": "Fabian Wilde",
     "email": "docwilde@proton.me"
@@ -9,5 +9,13 @@
   "homepage": "https://github.com/docwilde/lore",
   "repository": "https://github.com/docwilde/lore",
   "license": "AGPL-3.0-only",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "carrier": {
+      "type": "string",
+      "title": "lore-rs binary",
+      "description": "Path to lore-rs. Empty: LORE_RS, then PATH.",
+      "default": ""
+    }
+  }
 }

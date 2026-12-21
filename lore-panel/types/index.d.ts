@@ -1,4 +1,4 @@
-export type Tab = 'beliefs' | 'pending' | 'memory'
+export type Tab = 'beliefs' | 'pending' | 'memory' | 'tools'
 
 export type MemoryScope = 'user' | 'project' | 'machine'
 
@@ -20,6 +20,20 @@ export type Evidence = {
   truncated: boolean
 }
 
+/** One recorded tool call of this project, as `lore-rs tool-evidence list` has it. */
+export type ToolRun = {
+  id: number
+  tool: string
+  outcome: string
+  at: string
+  engine: string
+  source: string
+  session: string
+  call: string
+  action: string
+  excerpt: string
+}
+
 export type BeliefDetail = {
   row: Belief
   claim: string
@@ -28,6 +42,8 @@ export type BeliefDetail = {
   /** Newest first. */
   evidence: Evidence[]
   hasMoreEvidence: boolean
+  /** Tool calls linked to this belief; null where they could not be read. */
+  linked: ToolRun[] | null
 }
 
 export type Proposal = {
@@ -66,7 +82,13 @@ export type Counts = {
 }
 
 /** What was read from, so a copied command acts on the same store. */
-export type Carrier = { bin: string; root: string; skills: string }
+export type Carrier = {
+  bin: string
+  root: string
+  skills: string
+  /** This lore-rs answers its own prompt on a terminal handed to it. */
+  canPrompt: boolean
+}
 
 export type PanelState = {
   tab: Tab
@@ -90,6 +112,8 @@ export type PanelState = {
   }
   review: Review | null
   memory: { scope: MemoryScope; facts: Fact[] }
+  tools: { before: number; back: number[]; next: number; rows: ToolRun[] }
+  tool: ToolRun | null
 }
 
 declare module 'claude-code' {

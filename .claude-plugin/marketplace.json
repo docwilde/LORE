@@ -14,7 +14,7 @@
     {
       "name": "lore-panel",
       "source": "./lore-panel",
-      "description": "Claude Code side panel for LORE: beliefs and their evidence, pending proposals, curated memory. Read-only; needs a Claude Code build with plugin hooks modules.",
+      "description": "Claude Code side panel for LORE: beliefs, pending proposals, curated memory and tool evidence, with decisions asked by lore-rs in place. Needs a Claude Code build with plugin hooks modules.",
       "version": "0.1.0"
     }
   ]
