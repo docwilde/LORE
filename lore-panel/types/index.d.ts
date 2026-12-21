@@ -66,7 +66,7 @@ export type Counts = {
 }
 
 /** What was read from, so a copied command acts on the same store. */
-export type Carrier = { bin: string; root: string }
+export type Carrier = { bin: string; root: string; skills: string }
 
 export type PanelState = {
   tab: Tab
@@ -76,6 +76,8 @@ export type PanelState = {
   isLoading: boolean
   error: string
   notice: string
+  /** A side read that failed, without blocking the view. */
+  warning: string
   counts: Counts
   beliefs: { query: string; offset: number; hasMore: boolean; rows: Belief[] }
   belief: BeliefDetail | null

@@ -6,8 +6,8 @@ import {
   LoreError,
   PAGE,
   ask,
-  carrierBin,
   isPid,
+  readCarrier,
   readEvidence,
   readSlug,
   readStatus,
@@ -36,10 +36,11 @@ const START: PanelState = {
   tab: 'beliefs',
   cwd: '',
   slug: '',
-  carrier: { bin: 'lore-rs', root: '' },
+  carrier: { bin: 'lore-rs', root: '', skills: '' },
   isLoading: false,
   error: '',
   notice: '',
+  warning: '',
   counts: NO_COUNTS,
   beliefs: { query: '', offset: 0, hasMore: false, rows: [] },
   belief: null,
@@ -51,7 +52,7 @@ const START: PanelState = {
 // Change the tag when PanelState changes: it declines what an earlier version
 // stored, which outlives a reload.
 const view = atom({ plugin: 'lore-panel', key: 'panel' } as const, START, {
-  shape: 'panel-3',
+  shape: 'panel-4',
 })
 
 // Only the newest load may write: a slow reply must not replace a later view.
@@ -64,7 +65,7 @@ async function patch($: EngineInterface, change: Patch) {
   await update($, view, state => ({ ...state, ...change(state) }))
 }
 
-/** Answers whether this load is still the newest once it has written. */
+/** Answers this load's number if it is still the newest once written, else 0. */
 async function load(
   $: EngineInterface,
   work: (cwd: string) => Promise<Patch>,
@@ -84,7 +85,7 @@ async function load(
   // Checked inside the write, which the store may run again after another one.
   await patch($, state => (mine === latest ? change(state) : {}))
 
-  return mine === latest
+  return mine === latest ? mine : 0
 }
 
 async function toTop($: EngineInterface) {
@@ -104,15 +105,19 @@ async function loadCounts($: EngineInterface) {
   const [store, status, slug] = await Promise.all([
     readStore($, cwd).catch(() => null),
     readStatus($).catch(() => null),
-    readSlug($, cwd).catch(() => ''),
+    readSlug($, cwd).catch(() => null),
   ])
-  // A read that failed leaves no number standing from before.
+  // A read that failed leaves no number standing from before, and says so.
   const counts = { ...NO_COUNTS, ...status, beliefs: store?.beliefs ?? null }
-  await patch($, () => (mine === counting ? { counts, slug } : {}))
+  const isWhole = store !== null && status !== null && slug !== null
+  const warning = isWhole ? '' : 'Some counts could not be read. Press r.'
+  await patch($, () =>
+    mine === counting ? { counts, slug: slug ?? '', warning } : {},
+  )
 }
 
 async function loadBeliefs($: EngineInterface, query: string, offset: number) {
-  const isNewest = await load($, async cwd => {
+  const mine = await load($, async cwd => {
     const fields = { offset, limit: PAGE + 1 }
     const value =
       query === ''
@@ -131,17 +136,19 @@ async function loadBeliefs($: EngineInterface, query: string, offset: number) {
       },
     })
   })
-  if (!isNewest) return
+  if (mine === 0) return 0
   await toTop($)
   const first = (await read($, view)).beliefs.rows[0]
   if (first !== undefined) await aim($, `belief:${first.id}`)
+
+  return mine
 }
 
 async function openBelief($: EngineInterface, row: Belief) {
   const isNewest = await load($, async cwd => {
     const shown = await ask($, cwd, 'belief_display_v1', { belief_id: row.id })
     const trail = await readEvidence($, cwd, row.id)
-    const carrier = { bin: await carrierBin($), root: (await readStore($, cwd)).root }
+    const carrier = await readCarrier($, cwd)
     const display = (typeof shown === 'object' && shown !== null ? shown : {}) as {
       claim?: unknown
       complete?: unknown
@@ -195,7 +202,7 @@ async function openProposal($: EngineInterface, row: Proposal) {
   const isNewest = await load($, async cwd => {
     const value = await ask($, cwd, 'pending_review_v1', { pid: row.pid })
     const review = toReview(value, row.pid)
-    const carrier = { bin: await carrierBin($), root: (await readStore($, cwd)).root }
+    const carrier = await readCarrier($, cwd)
 
     return () => ({ review, carrier })
   })
@@ -231,10 +238,11 @@ async function reload($: EngineInterface) {
   if (state.tab === 'beliefs' && state.belief !== null) {
     // Confidence and date come with the list, so read the list first.
     const { id } = state.belief.row
-    await loadBeliefs($, state.beliefs.query, state.beliefs.offset)
+    const mine = await loadBeliefs($, state.beliefs.query, state.beliefs.offset)
     const after = await read($, view)
-    // A list that failed to load still holds the old rows: open none of them.
-    if (after.error !== '') return
+    // Back or another press since means the belief stays closed. A list that
+    // failed to load still holds the old rows: open none of them.
+    if (mine === 0 || mine !== latest || after.error !== '') return
     const row = after.beliefs.rows.find(one => one.id === id)
     if (row !== undefined) await openBelief($, row)
     else {
@@ -272,12 +280,12 @@ async function copy(
 ) {
   const seen = latest
   const done = await $.ui.copy({ text, surface })
-  // A view opened meanwhile must not be told it was the one copied.
-  if (seen !== latest) return
-  await patch($, () => ({
-    notice: done.isCopied ? `Copied the ${what}. Paste it in a terminal.` : '',
-    error: done.isCopied ? '' : `Not copied (${done.reason}). Run: ${text}`,
-  }))
+  const notice = done.isCopied
+    ? `Copied the ${what}. Paste it in a terminal.`
+    : `Not copied (${done.reason}). Select the command text instead.`
+  // Only the notice: a failed read stays on screen. A view opened meanwhile is
+  // not told it was the one copied.
+  await patch($, () => (seen === latest ? { notice } : {}))
 }
 
 async function open($: EngineInterface, tab: Tab | null) {

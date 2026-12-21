@@ -50,10 +50,13 @@ Accepting or rejecting a belief from the command line names it by number only.
 DOXA's review also checks that the claim is still the one you read.
 
 A copied command names the folder, the store (`LORE_ROOT`) and the binary the
-panel read from, so it acts on the same proposal or belief wherever you paste it.
+panel read from, and `LORE_SKILLS_DIR` when the session sets it, so it acts on
+the same proposal or belief wherever you paste it.
 
 Stored text is drawn inside a frame, and characters that would hide or reorder
-it are spelled out as `\u{…}`. Everything outside a frame is the panel's own.
+it are spelled out as `\u{…}`. In a proposal's action, kind, scope and key names
+every character outside ASCII is spelled out, so a look-alike letter cannot pass.
+Everything outside a frame is the panel's own.
 
 Panel contents are drawn on screen only. They are not added to the
 conversation, so the model does not read them. This holds for what the panel

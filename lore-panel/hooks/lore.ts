@@ -73,13 +73,20 @@ const rowsOf = (value: unknown): Json[] => {
  * is spelled out, so stored text cannot look like something it is not.
  */
 export function reveal(text: string): string {
-  return text
-    .replace(/\t/g, '  ')
-    .replace(
-      /(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu,
-      one => `\\u{${one.codePointAt(0)!.toString(16)}}`,
-    )
+  return text.replace(/\t/g, '  ').replace(HIDDEN, escape)
 }
+
+const escape = (one: string) => `\\u{${one.codePointAt(0)!.toString(16)}}`
+
+// Controls, format characters, line separators, lone surrogates and all that
+// draws as nothing. The one exception is the selector that colours an emoji.
+const HIDDEN =
+  /(?!\n)(?!(?<=\p{Extended_Pictographic})\u{fe0f})[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu
+
+// For what picks the operation: a look-alike letter must not pass either.
+const spell = (text: string) => text.replace(/[^\x20-\x7e]/gu, escape)
+
+const EXACT = ['action', 'kind', 'scope']
 
 /** `reveal`, on one line, cut by code points so no surrogate is halved. */
 export function line(text: string, max: number): string {
@@ -118,8 +125,28 @@ export function parseReply(stdout: string, op: ReadOp): unknown {
   throw new LoreError('lore-rs gave no reply.')
 }
 
-export async function carrierBin($: EngineInterface): Promise<string> {
+async function carrierBin($: EngineInterface): Promise<string> {
   return (await $.env.get('LORE_RS')) || 'lore-rs'
+}
+
+// What a pasted command needs to reach the same binary, store and skills.
+export async function readCarrier(
+  $: EngineInterface,
+  cwd: string,
+): Promise<Carrier> {
+  const named = await carrierBin($)
+  let bin = named
+  if (!named.includes('/')) {
+    // Another shell has another PATH, so name the binary this one resolves.
+    const found = await $.process
+      .run(['sh', '-c', 'command -v "$0"', named])
+      .catch(() => null)
+    const path = found?.exitCode === 0 ? found.stdout.trim() : ''
+    if (path.startsWith('/')) bin = path
+  }
+  const { root } = await readStore($, cwd)
+
+  return { bin, root, skills: (await $.env.get('LORE_SKILLS_DIR')) ?? '' }
 }
 
 async function run($: EngineInterface, args: string[], stdin?: string) {
@@ -284,9 +311,9 @@ export function toReview(value: unknown, pid: string): Review {
   let room = REVIEW_CHARS
   let clipped = false
   let altered = false
-  const show = (stored: string, most: number) => {
-    const whole = reveal(stored)
-    altered ||= whole !== stored.replace(/\t/g, '  ')
+  const show = (stored: string, most: number, draw = reveal) => {
+    const whole = draw(stored)
+    altered ||= whole !== (draw === spell ? stored : stored.replace(/\t/g, '  '))
     clipped ||= whole.length > most
 
     return whole.slice(0, Math.max(0, most))
@@ -298,9 +325,13 @@ export function toReview(value: unknown, pid: string): Review {
       typeof one === 'string' &&
       one !== '' &&
       (FIRST.includes(name) || one.includes('\n') || one.length > 60)
-    const shown = show(isBlock ? String(one) : JSON.stringify(one), room)
+    const shown = show(
+      isBlock ? String(one) : JSON.stringify(one),
+      room,
+      EXACT.includes(name) ? spell : reveal,
+    )
     room -= shown.length
-    fields.push({ name: show(name, 200), value: shown, isBlock })
+    fields.push({ name: show(name, 200, spell), value: shown, isBlock })
   }
   const evaluation = isObject(value.skill_evaluation)
     ? show(JSON.stringify(value.skill_evaluation, null, 1), 4000)
@@ -329,11 +360,14 @@ const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`
 
 // The same store and binary the panel read, wherever the command is pasted.
 // Nothing is built from a path that would not show as it is.
-function call(cwd: string, { bin, root }: Carrier): string {
-  if (root === '' || [cwd, root, bin].some(one => reveal(one) !== one)) return ''
+function call(cwd: string, { bin, root, skills }: Carrier): string {
+  const paths = [cwd, root, bin, skills]
+  if (root === '' || paths.some(one => reveal(one) !== one)) return ''
+  const store = `LORE_ROOT=${quote(root)}`
+  const extra = skills === '' ? '' : ` LORE_SKILLS_DIR=${quote(skills)}`
   const binary = bin === 'lore-rs' ? bin : quote(bin)
 
-  return `cd ${quote(cwd)} && LORE_ROOT=${quote(root)} ${binary}`
+  return `cd ${quote(cwd)} && ${store}${extra} ${binary}`
 }
 
 /** `lore-rs approve` shows the whole proposal and asks a, r or c. */

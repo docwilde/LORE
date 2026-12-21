@@ -137,7 +137,9 @@ function beliefDetail(ui: Elements, state: PanelState, act: Actions): RenderElem
           {row.confidence.toFixed(2)} · {row.recency}
         </Text>
       </Box>
-      {accept === '' ? (
+      {state.isLoading ? (
+        <Text dimColor>Reading again before offering a command…</Text>
+      ) : accept === '' ? (
         <Text color="warning">Cannot tell which store this is. Press r.</Text>
       ) : (
         <Box flexDirection="column">
@@ -262,7 +264,9 @@ function proposalReview(ui: Elements, state: PanelState, act: Actions): RenderEl
   return (
     <Box flexDirection="column">
       <Button key="back" plain hotkey="b" label="back" onPress={act.back} />
-      {command === '' ? (
+      {state.isLoading ? (
+        <Text dimColor>Reading again before offering a command…</Text>
+      ) : command === '' ? (
         <Text color="warning">Cannot tell which store this is. Press b and reopen.</Text>
       ) : (
         <Box flexDirection="column" marginTop={1}>
@@ -393,7 +397,8 @@ export function panel(
       {tabs(ui, state, act)}
       {!isFocused && <Text dimColor>Click here or press ctrl+x tab to use the keys.</Text>}
       {state.error !== '' && <Text color="error">{state.error}</Text>}
-      {state.notice !== '' && <Text color="success">{state.notice}</Text>}
+      {state.notice !== '' && <Text bold>{state.notice}</Text>}
+      {state.warning !== '' && <Text color="warning">{state.warning}</Text>}
       {state.isLoading && <Text dimColor>Loading…</Text>}
       {body}
     </Box>

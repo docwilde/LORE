@@ -112,6 +112,7 @@ function engine(on: On, replies = REPLIES) {
   on('session.cwd', () => ({ value: CWD }))
   on('env.get', () => ({ value: undefined }))
   on('process.run', (_, e) => {
+    if (e.argv[0] === 'sh') return ran('/opt/lore/bin/lore-rs\n')
     if (e.argv[1] === 'status') {
       calls.push({ argv: e.argv, op: 'status' })
 
@@ -155,7 +156,7 @@ test('a review shows the whole proposal and hands the decision to a terminal', a
   expect(await ui.find({ type: 'Text', text: /hidden characters/ })).toBeDefined()
   await ui.press({ key: 'copy' })
   expect(copied).toEqual([
-    "cd '/work/it'\\''s here' && LORE_ROOT='/store' lore-rs approve 20261221-00",
+    "cd '/work/it'\\''s here' && LORE_ROOT='/store' '/opt/lore/bin/lore-rs' approve 20261221-00",
   ])
 
   // The panel only ever reads: no command line it ran can decide anything.
@@ -270,5 +271,34 @@ test('a trail longer than one page is read to its end, newest first', async ($, 
 
   expect(page).toBe(2)
   expect(await ui.find({ type: 'Text', text: /Evidence \(2\), newest first/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a look-alike letter in the action is spelled out', async ($, on) => {
+  const raw = JSON.stringify({ ...RAW, action: 'r\u0435move' })
+  engine(on, {
+    ...REPLIES,
+    pending_review_v1: { pid: '20261221-00', sha256: 'ab', complete: true, raw },
+  })
+  await $.command.run(typed('pending'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'proposal:20261221-00' })
+
+  expect(await ui.find({ type: 'Text', text: /"r\\u\{435\}move"/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an invisible joiner is spelled out, an emoji is left alone', async ($, on) => {
+  const raw = JSON.stringify({ ...RAW, text: 'go \u2714\ufe0f re\u034fmove' })
+  engine(on, {
+    ...REPLIES,
+    pending_review_v1: { pid: '20261221-00', sha256: 'ab', complete: true, raw },
+  })
+  await $.command.run(typed('pending'))
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'proposal:20261221-00' })
+
+  const text = await ui.find({ type: 'Text', text: /^go / })
+  expect(text?.text).toBe('go \u2714\ufe0f re\\u{34f}move')
   await ui.unmount()
 })
