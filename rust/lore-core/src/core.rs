@@ -60,6 +60,8 @@ impl Core {
             "memory_action_v1",
             "pending_review_v1",
             "resolve_reviewed_v1",
+            // Not an op: the CLI prompt answers a terminal a plugin hands over.
+            "review_prompt_v1",
             "graph_context_v1",
             "graph_awareness_v1",
             "sync_machine_v1",
