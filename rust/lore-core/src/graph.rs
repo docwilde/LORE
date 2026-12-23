@@ -216,9 +216,8 @@ pub fn adjacency(
         let subject = db_text(row, 1, 4096, &mut budget)?;
         let status = db_text(row, 3, 32, &mut budget)?;
         if statuses.contains(&status.as_str()) && subjects.is_none_or(|s| s.contains(&subject)) {
-            let (claim, _) = crate::beliefs::shown_claim(row, 2)?;
-            budget = budget.checked_sub(claim.len()).ok_or(Error::TooLarge)?;
-            claims.insert(id, claim);
+            let claim = db_text(row, 2, 65536, &mut budget)?;
+            claims.insert(id, scrub::scrub(&claim)?);
         }
     }
     let mut adj = Adjacency::new();
