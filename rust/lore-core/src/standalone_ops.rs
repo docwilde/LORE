@@ -1204,6 +1204,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
                     "sessions",
                     "files",
                     "codex_files",
+                    "index_refused",
                     "tool_action_fts",
                     "tool_actions",
                     "external_events",

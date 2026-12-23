@@ -1,0 +1,313 @@
+//! `lore index`, `search`, `ask` and `doctor` next to damaged or odd
+//! transcript files, through the binary: a private HOME, store and session
+//! folders, and a checkout of its own.
+#![cfg(unix)]
+use lore_core::config;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    cwd: PathBuf,
+    /// This project's folder of Claude Code transcripts.
+    sessions: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let cwd = home.join("work");
+        fs::create_dir_all(cwd.join(".git")).unwrap();
+        let sessions = home.join("projects").join(config::project_slug(&cwd));
+        fs::create_dir_all(&sessions).unwrap();
+        Self {
+            sessions,
+            cwd,
+            home,
+            _dir: dir,
+        }
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_lore-rs"))
+            .args(args)
+            .current_dir(&self.cwd)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("LORE_ROOT", self.home.join("lore"))
+            .env("LORE_PROJECTS_DIR", self.home.join("projects"))
+            .env("LORE_CODEX_SESSIONS_DIR", self.home.join("codex"))
+            .env("LORE_OMP_SESSIONS_DIR", self.home.join("omp"))
+            .env("LORE_SKILLS_DIR", self.home.join("skills"))
+            .env("LORE_DISABLE_SYNC", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+    /// The JSON a command prints; it must succeed.
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.run(args);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {error}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn index(&self) -> Value {
+        self.json(&["index"])
+    }
+    /// The sessions `lore search` finds in this project.
+    fn found(&self, query: &str) -> Vec<String> {
+        let hits = self.json(&["search", query]);
+        let hits = hits.as_array().expect("a bare array").iter();
+        let mut ids: Vec<_> = hits.map(|h| h["session_id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+    fn write(&self, name: &str, body: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.sessions.join(name);
+        fs::write(&path, body).unwrap();
+        path
+    }
+    fn say(&self, text: &str) -> String {
+        line(json!({"type":"user","cwd":self.cwd,"timestamp":"2026-12-01T10:00:00Z","message":{"content":text}}))
+    }
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.home.join("lore/state.db")).unwrap()
+    }
+}
+
+fn line(value: Value) -> String {
+    format!("{value}\n")
+}
+/// `text`, cut after the first byte of its last character `ü`.
+fn cut(text: &str) -> Vec<u8> {
+    let at = text.rfind('ü').expect("a two-byte character");
+    text.as_bytes()[..=at].to_vec()
+}
+/// Whether this user can read a file of mode 000, as root can.
+fn reads_everything() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+fn mode(path: &Path, bits: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+}
+/// The refused files of `lore index` as (file name, reason).
+fn refused(done: &Value) -> Vec<(String, String)> {
+    let files = done["refused_files"].as_array().expect("a list of refused files");
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap().to_owned();
+    files
+        .iter()
+        .map(|row| {
+            let path = text(row, "path");
+            (path.rsplit('/').next().unwrap().to_owned(), text(row, "reason"))
+        })
+        .collect()
+}
+
+/// Every damage that failed `index`, `search` and `ask` as a whole, with the
+/// name and the reason `lore index` must give, or none for a file whose sound
+/// lines are indexed.
+type Damage = (&'static str, fn(&Fixture), Option<(&'static str, &'static str)>);
+const DAMAGES: &[Damage] = &[
+    ("a tail cut inside a character", |f| {
+        let mut body = f.say("zeppelin first").into_bytes();
+        body.extend(cut(&f.say("zeppelin für")));
+        f.write("bad.jsonl", body);
+    }, None),
+    ("a line cut inside a character", |f| {
+        let mut body = f.say("zeppelin first").into_bytes();
+        body.extend(cut(&f.say("lost für")));
+        body.extend(format!("\n{}", f.say("zeppelin last")).into_bytes());
+        f.write("bad.jsonl", body);
+    }, None),
+    ("a hard link", |f| {
+        let path = f.write("bad.jsonl", f.say("neverread"));
+        fs::hard_link(path, f.home.join("second-link")).unwrap();
+    }, Some(("bad.jsonl", "unsafe_path"))),
+    ("a copy named .bak", |f| {
+        f.write("bad.bak.jsonl", f.say("neverread"));
+    }, Some(("bad.bak.jsonl", "bad_name"))),
+    ("a name with a space", |f| {
+        f.write("notes 1.jsonl", f.say("neverread"));
+    }, Some(("notes 1.jsonl", "bad_name"))),
+    ("a folder that is no project", |f| {
+        let folder = f.home.join("projects/no..project");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.jsonl"), f.say("neverread")).unwrap();
+    }, Some(("a.jsonl", "bad_name"))),
+    ("no line that is text", |f| {
+        f.write("bad.jsonl", b"\xff\xfe\x00\n\xc3\n");
+    }, Some(("bad.jsonl", "bad_content"))),
+    ("a line past the limit", |f| {
+        f.write("bad.jsonl", vec![b'x'; 8 * 1024 * 1024 + 1]);
+    }, Some(("bad.jsonl", "too_large"))),
+    ("a damaged Codex rollout", |f| {
+        let codex = f.home.join("codex/2026/12/01");
+        fs::create_dir_all(&codex).unwrap();
+        let mut body = line(json!({"type":"session_meta","payload":{"id":"thread","cwd":f.cwd}})).into_bytes();
+        body.extend(b"\xc3\n");
+        body.extend(line(json!({"type":"response_item","timestamp":"2026-12-01T10:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"zeppelin rollout"}]}})).bytes());
+        fs::write(codex.join("rollout.jsonl"), body).unwrap();
+    }, None),
+    ("a hard-linked Codex rollout", |f| {
+        let codex = f.home.join("codex");
+        fs::create_dir_all(&codex).unwrap();
+        fs::write(codex.join("rollout.jsonl"), "neverread").unwrap();
+        fs::hard_link(codex.join("rollout.jsonl"), f.home.join("second-link")).unwrap();
+    }, Some(("rollout.jsonl", "unsafe_path"))),
+    ("a hard-linked oh-my-pi session", |f| {
+        let omp = f.home.join("omp/bucket");
+        fs::create_dir_all(&omp).unwrap();
+        fs::write(omp.join("x.jsonl"), "neverread").unwrap();
+        fs::hard_link(omp.join("x.jsonl"), f.home.join("second-link")).unwrap();
+    }, Some(("x.jsonl", "unsafe_path"))),
+];
+
+#[test]
+fn a_healthy_session_stays_findable_next_to_every_kind_of_damage() {
+    for (what, damage, left_out) in DAMAGES {
+        let f = Fixture::new();
+        f.write("good.jsonl", f.say("the zeppelin hangar"));
+        damage(&f);
+        let done = f.index();
+        assert!(f.found("zeppelin").contains(&"good".into()), "{what}");
+        assert!(f.found("neverread").is_empty(), "{what}");
+        let asked = f.json(&["ask", "where is the zeppelin?"]);
+        let sessions = asked["sessions"].as_array().unwrap();
+        assert!(sessions.iter().any(|h| h["session_id"] == "good"), "{what}");
+        assert!(asked.get("index_stale").is_none(), "{what}");
+        let expected: Vec<_> = left_out.iter().map(|(n, r)| (n.to_string(), r.to_string())).collect();
+        assert_eq!(refused(&done), expected, "{what}");
+        assert_eq!(done["refused"], expected.len(), "{what}");
+        // Again, now that nothing changed: the same report, and the same
+        // files in `lore doctor`, which reads no transcript itself.
+        let again = f.index();
+        assert_eq!((&again["indexed"], &again["refused_files"]), (&json!(0), &done["refused_files"]), "{what}");
+        let doctor = f.json(&["doctor"]);
+        assert_eq!(doctor["index_refused"], json!({"count":expected.len(),"files":done["refused_files"]}), "{what}");
+    }
+}
+
+#[test]
+fn an_unreadable_file_or_folder_is_left_out_alone() {
+    if reads_everything() {
+        return;
+    }
+    let f = Fixture::new();
+    f.write("good.jsonl", f.say("the zeppelin hangar"));
+    let file = f.write("bad.jsonl", f.say("neverread"));
+    let folder = f.home.join("projects/closed");
+    fs::create_dir(&folder).unwrap();
+    mode(&file, 0o000);
+    mode(&folder, 0o000);
+    let done = f.run(&["index"]);
+    let found = f.run(&["search", "zeppelin"]);
+    let doctor = f.run(&["doctor"]);
+    mode(&folder, 0o700);
+    assert!(done.status.success() && found.status.success() && doctor.status.success());
+    let done: Value = serde_json::from_slice(&done.stdout).unwrap();
+    let unreadable = |name: &str| (name.to_owned(), "unreadable".to_owned());
+    assert_eq!(refused(&done), [unreadable("bad.jsonl"), unreadable("closed")]);
+    let found: Value = serde_json::from_slice(&found.stdout).unwrap();
+    assert_eq!(found[0]["session_id"], "good");
+    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(doctor["index_refused"]["count"], 2);
+}
+
+/// A damaged line is skipped; the lines around it keep their numbers, and the
+/// pointers of tool calls after it still name the right bytes.
+#[test]
+fn a_damaged_line_leaves_numbers_offsets_and_digests_right() {
+    let f = Fixture::new();
+    let call = |id: &str, command: &str| {
+        line(json!({"type":"assistant","timestamp":"2026-12-01T10:00:01Z","message":{"content":[
+            {"type":"text","text":format!("Because of {id}.")},
+            {"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}}))
+    };
+    let result = |id: &str, output: &str| {
+        line(json!({"type":"user","timestamp":"2026-12-01T10:00:02Z","message":{"content":[
+            {"type":"tool_result","tool_use_id":id,"content":output,"is_error":false}]}}))
+    };
+    let mut body = f.say("zeppelin start").into_bytes();
+    body.extend(cut(&f.say("lost für")));
+    body.push(b'\n');
+    body.extend(call("toolu_1", "svc show").bytes());
+    body.extend(b"\xff\n");
+    body.extend(result("toolu_1", "region = seven").bytes());
+    f.write("s1.jsonl", body);
+    for pass in [&["index"][..], &["index", "--force"]] {
+        assert_eq!(f.json(pass)["indexed"], 1);
+        let shown = f.json(&["session", "s1", "--call", "toolu_1"]);
+        assert_eq!((&shown["status"], &shown["output"], &shown["line"]), (&json!("live"), &json!("region = seven"), &json!(3)));
+        let events = f.json(&["events", "--session", "s1", "--verify", "--json"]);
+        let events = events.as_array().unwrap();
+        assert!(events.len() >= 3, "{events:?}");
+        for event in events.iter().filter(|e| e["kind"] != "action") {
+            assert_eq!(event["verified"], "ok", "{event}");
+        }
+    }
+}
+
+#[test]
+fn an_indexed_session_survives_damage_and_follows_the_repaired_file() {
+    let changes: &[(&str, fn(&Fixture, &Path), fn(&Path))] = &[
+        (
+            "a hard link",
+            |f, path| fs::hard_link(path, f.home.join("second-link")).unwrap(),
+            |path| fs::remove_file(path.ancestors().nth(3).unwrap().join("second-link")).unwrap(),
+        ),
+        ("no permission", |_, path| mode(path, 0o000), |path| mode(path, 0o600)),
+        ("garbage", |_, path| fs::write(path, b"\xff\xfe\n").unwrap(), |_| {}),
+    ];
+    for (what, damage, repair) in changes {
+        if *what == "no permission" && reads_everything() {
+            continue;
+        }
+        let f = Fixture::new();
+        f.write("good.jsonl", f.say("healthy"));
+        let path = f.write("bad.jsonl", f.say("zeppelin before"));
+        f.index();
+        damage(&f, &path);
+        for pass in [&["index"][..], &["index", "--force"]] {
+            let done = f.json(pass);
+            assert_eq!(done["refused"], 1, "{what}: {done}");
+            assert_eq!(f.found("zeppelin"), ["bad"], "{what}");
+            let session = f.json(&["session", "bad"]);
+            assert_eq!(session["rows"][0]["content"], "zeppelin before", "{what}");
+        }
+        repair(&path);
+        // Repaired without a new time or size: the file counts as read.
+        let done = f.index();
+        assert_eq!(done["refused"], if *what == "garbage" { 1 } else { 0 }, "{what}");
+        assert_eq!(f.found("zeppelin"), ["bad"], "{what}");
+        fs::write(&path, f.say("zeppelin before") + &f.say("dirigible after")).unwrap();
+        assert_eq!(f.index()["indexed"], 1, "{what}");
+        assert_eq!(f.found("dirigible"), ["bad"], "{what}");
+        assert_eq!(f.json(&["doctor"])["index_refused"], json!({"count":0,"files":[]}));
+    }
+}
+
+/// `lore index` names at most 20 files and counts all of them; a path is
+/// scrubbed and shortened to its end, and holds no control character.
+#[test]
+fn the_list_of_refused_files_is_bounded_and_scrubbed() {
+    let f = Fixture::new();
+    for i in 0..30 {
+        f.write(&format!("b{i:02}.bak.jsonl"), "");
+    }
+    f.write("a.\u{1b}[31m sk-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345.jsonl", "");
+    let done = f.index();
+    assert_eq!(done["refused"], 31);
+    let files = done["refused_files"].as_array().unwrap();
+    assert_eq!(files.len(), 20);
+    let first = files[0]["path"].as_str().unwrap();
+    assert!(first.contains("REDACTED") && !first.contains("sk-abc"), "{first}");
+    assert!(!first.chars().any(char::is_control), "{first:?}");
+    assert!(files.iter().all(|row| row["path"].as_str().unwrap().chars().count() <= 400));
+}
