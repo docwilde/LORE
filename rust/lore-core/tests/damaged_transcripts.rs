@@ -311,3 +311,76 @@ fn the_list_of_refused_files_is_bounded_and_scrubbed() {
     assert!(!first.chars().any(char::is_control), "{first:?}");
     assert!(files.iter().all(|row| row["path"].as_str().unwrap().chars().count() <= 400));
 }
+
+/// While another process holds the write lock the index cannot be refreshed,
+/// but what it holds can be read: `search` still prints a bare array and says
+/// so on stderr, `ask` says so in a field as well.
+#[test]
+fn a_locked_store_answers_from_the_existing_index_and_says_so() {
+    let f = Fixture::new();
+    let call = json!({"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"zeppelin --land"}});
+    let call = line(json!({"type":"assistant","timestamp":"2026-12-01T10:00:01Z","message":{"content":[call]}}));
+    f.write("good.jsonl", f.say("the zeppelin hangar") + &call);
+    f.index();
+    let claim = "INSERT INTO beliefs(subject,claim,confidence,status) VALUES('user','The zeppelin is grey',0.5,'active');
+        INSERT INTO belief_fts(belief_id,claim) SELECT id,claim FROM beliefs";
+    f.db().execute_batch(claim).unwrap();
+    f.write("new.jsonl", f.say("zeppelin newer"));
+    let lock = f.db();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let search = f.run(&["search", "zeppelin"]);
+    let ask = f.run(&["ask", "where is the zeppelin?"]);
+    let invalid = f.run(&["search", "??"]);
+    lock.execute_batch("ROLLBACK").unwrap();
+    let stderr = |out: &Output| String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(search.status.success(), "{}", stderr(&search));
+    let hits: Value = serde_json::from_slice(&search.stdout).unwrap();
+    let shown = |hits: &Value| -> Vec<(String, String)> {
+        let text = |hit: &Value, key: &str| hit[key].as_str().unwrap().to_owned();
+        hits.as_array().unwrap().iter().map(|h| (text(h, "session_id"), text(h, "role"))).collect()
+    };
+    let expected = ["user", "tool"].map(|role| ("good".to_owned(), role.to_owned()));
+    assert_eq!(shown(&hits), expected);
+    assert!(stderr(&search).contains("not refreshed (timeout)"), "{}", stderr(&search));
+    assert!(ask.status.success(), "{}", stderr(&ask));
+    let pack: Value = serde_json::from_slice(&ask.stdout).unwrap();
+    assert_eq!(shown(&pack["sessions"]), expected);
+    assert_eq!(pack["beliefs"]["matches"][0]["claim"], "The zeppelin is grey");
+    assert_eq!(pack["index_stale"]["reason"], "timeout");
+    assert!(stderr(&ask).contains("not refreshed (timeout)"), "{}", stderr(&ask));
+    // An invalid query is an error, and is told at once.
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    assert_eq!(stderr(&invalid), "lore-rs: invalid_request\n");
+    assert_eq!(f.found("zeppelin"), ["good", "new"]);
+}
+
+/// The same when a write fails, as on a full disk.
+#[test]
+fn a_failed_write_answers_from_the_existing_index_and_says_so() {
+    let f = Fixture::new();
+    f.write("good.jsonl", f.say("the zeppelin hangar"));
+    f.index();
+    let full = "CREATE TRIGGER full BEFORE INSERT ON sessions BEGIN SELECT RAISE(FAIL,'database or disk is full'); END";
+    f.db().execute_batch(full).unwrap();
+    f.write("new.jsonl", f.say("zeppelin newer"));
+    assert!(!f.run(&["index"]).status.success());
+    for command in ["search", "ask"] {
+        let out = f.run(&[command, "zeppelin"]);
+        assert!(out.status.success(), "{command}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not refreshed (operation_failed)"));
+        let shown: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let hits = if command == "ask" { &shown["sessions"] } else { &shown };
+        assert_eq!((hits.as_array().unwrap().len(), &hits[0]["session_id"]), (1, &json!("good")));
+    }
+    f.db().execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(f.found("zeppelin"), ["good", "new"]);
+}
+
+/// A store that cannot be opened at all has no index to answer from.
+#[test]
+fn search_without_any_store_still_fails() {
+    let f = Fixture::new();
+    fs::write(f.home.join("lore"), "a file where the store belongs").unwrap();
+    let out = f.run(&["search", "zeppelin"]);
+    assert!(!out.status.success() && out.stdout.is_empty());
+}
