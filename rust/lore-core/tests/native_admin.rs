@@ -1042,3 +1042,45 @@ fn standalone_ask_and_consult_preserve_no_model_global_matches_and_calibration_g
         .unwrap();
     assert!(referenced.is_some());
 }
+#[test]
+fn the_largest_ask_pack_fits_one_frame() {
+    let (t, cfg) = config();
+    let conn = store::connect(&cfg).unwrap();
+    // JSON writes a control character in six bytes, the most a character costs.
+    for i in 0..40 {
+        let content = format!("{0} ownership{i} ownership {0}", "\u{1}".repeat(20_000));
+        conn.execute(
+            "INSERT INTO msg(session_id,project,ts,role,content) VALUES(?,'p','2026-01-01T00:00:00Z','user',?)",
+            [format!("{i:0128}"), content],
+        )
+        .unwrap();
+    }
+    for i in 0..12 {
+        let claim = format!("Ownership {i} {}", "\u{1f388}".repeat(4000));
+        let belief = json!({"subject":"user","claim":claim,"confidence":0.8});
+        lore_core::beliefs::insert(&cfg, &belief, &interactive()).unwrap();
+    }
+    lore_core::files::atomic_write(
+        &cfg.root.join("USER.md"),
+        format!("- {}\n", "memory ".repeat(1300).trim()).as_bytes(),
+    )
+    .unwrap();
+    let result = native(&t, &cfg, &["ask", "ownership"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stdout.len() < lore_core::MAX_FRAME_BYTES * 3 / 4);
+    let pack: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let hits = pack["sessions"].as_array().unwrap();
+    assert_eq!(hits.len(), 24);
+    for hit in hits {
+        assert!(hit["snippet"].as_str().unwrap().contains("ownership"));
+        assert_eq!(hit["session_id"].as_str().unwrap().len(), 128);
+    }
+    let messages = serde_json::to_vec_pretty(hits).unwrap().len();
+    assert!(messages < 200 * 1024, "{messages}");
+    assert_eq!(pack["beliefs"]["matches"].as_array().unwrap().len(), 12);
+    assert!(pack["curated_memory"]["user"][0].as_str().unwrap().len() > 9000);
+}

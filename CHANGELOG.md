@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Search**
+
+- **`lore ask`** shows up to 1,200 characters around the match for its best 8 messages and a 64-token passage for the
+  other 16, instead of 16 tokens each; it leaves English filler words out of the message query.
+- On 100 unseen LongMemEval_S questions Sonnet 5.5 answered 83 right against 52 for 0.62.50, from about 2,700 tokens of
+  evidence; it answered 2 of 11 unanswerable questions that 0.62.50 declined.
+- **`lore ask`** scrubs a whole message before it cuts it and shows no `[ ]` match marks in messages. **`lore search`**,
+  tool-call hits, beliefs, curated memory and all JSON field names are unchanged.
+
 ## 0.62.51 — 2026-12-21
 
 **Claude Code side panel**

@@ -128,8 +128,9 @@ def cmd_ask(args) -> int:
     for e in read_entries(memory_path("machine", host)):
         print(f"- (machine: {host}) {e}")
     print("\n## Session hits")
-    # As the native carrier does (standalone_ops.rs ask): 24 messages, a line
-    # repeated in many sessions once, read from a pool of 200 rows.
+    # As the native carrier did until 0.62.51: 24 messages, a line repeated in
+    # many sessions once, read from a pool of 200 rows. Its wider hits
+    # (standalone_ops.rs `widen`) are not mirrored: this one prints 3 sessions.
     hits, seen = [], set()
     for h in conn.execute(
         "SELECT m.session_id, m.project, m.ts, m.role, snippet(msg, 4, '[', ']', '…', 16),"

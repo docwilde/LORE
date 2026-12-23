@@ -63,7 +63,7 @@ a solution.
 Uncurated, confidence-weighted conclusions derived automatically from every reviewed session — deeper and looser than core memory, never injected wholesale, queried on demand:
 
 ```sh
-lore ask "does the user prefer rebase or merge?"   # evidence pack: beliefs + memory + session hits
+lore ask "does the user prefer rebase or merge?"   # evidence pack: beliefs + memory + session hits (the best 8 with the text around the match)
 lore belief search "test database"                 # FTS over active beliefs
 lore belief show 12                                # one belief with its evidence trail
 lore belief add --subject project "claim" --confidence 0.9 --evidence "why"
