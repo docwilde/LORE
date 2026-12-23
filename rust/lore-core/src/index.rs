@@ -1144,21 +1144,80 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
     tx.commit()?;
     Ok(json!({"indexed":indexed,"skipped":skipped,"refused":refused}))
 }
-pub fn fts_expr(query: &str, op: &str) -> String {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    for c in query.chars() {
+/// The words a query searches for, each with its byte offset in the query.
+fn words(query: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (at, c) in query.char_indices().chain([(query.len(), ' ')]) {
         if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-') {
-            current.push(c)
-        } else if !current.is_empty() {
-            tokens.push(format!("\"{current}\""));
-            current.clear()
+            start.get_or_insert(at);
+        } else if let Some(from) = start.take() {
+            out.push((from, &query[from..at]));
         }
     }
-    if !current.is_empty() {
-        tokens.push(format!("\"{current}\""))
+    out
+}
+pub fn fts_expr(query: &str, op: &str) -> String {
+    let words = words(query).into_iter().map(|(_, word)| format!("\"{word}\""));
+    words.collect::<Vec<_>>().join(op)
+}
+/// English words that say nothing about what a question is on.
+const FILLER: &[&str] = &[
+    "a", "about", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by",
+    "can", "could", "did", "do", "does", "for", "from", "had", "has", "have", "how", "i", "if",
+    "in", "into", "is", "it", "its", "just", "last", "long", "many", "me", "much", "my", "no",
+    "not", "of", "on", "or", "our", "so", "some", "than", "that", "the", "their", "them", "then",
+    "there", "these", "they", "this", "to", "was", "we", "were", "what", "when", "where", "which",
+    "who", "why", "will", "with", "would", "you", "your",
+];
+fn filler(word: &str) -> bool {
+    // CAN, IT, plan B: a word in capitals is a name.
+    let name = word.bytes().all(|b| b.is_ascii_uppercase()) && !matches!(word, "I" | "A");
+    let letter = word.len() == 1 && !word.as_bytes()[0].is_ascii_digit();
+    !name && (letter || FILLER.contains(&word.to_ascii_lowercase().as_str()))
+}
+/// The byte ranges a query puts in quotes. The apostrophe of "don't" or
+/// "users'" opens none, because a letter stands before it.
+fn quoted(query: &str) -> Vec<std::ops::Range<usize>> {
+    let chars = query.char_indices().collect::<Vec<_>>();
+    let letter = |i: usize| chars.get(i).is_some_and(|(_, c)| c.is_alphanumeric());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let close = match chars[i].1 {
+            c @ ('"' | '\'' | '`') => c,
+            '“' => '”',
+            '„' => '“',
+            '‘' => '’',
+            _ => '\0',
+        };
+        let end = (i + 1..chars.len()).find(|&j| chars[j].1 == close && !letter(j + 1));
+        if let Some(end) = end.filter(|_| i == 0 || !letter(i - 1)) {
+            out.push(chars[i].0..chars[end].0);
+            i = end;
+        }
+        i += 1;
     }
-    tokens.join(op)
+    out
+}
+/// `fts_expr` for a question asked in a sentence: any of its words except
+/// filler, which matches messages on every subject. Numbers, words in capitals,
+/// words with one of `_./:-` and everything in quotes always count. A question
+/// of nothing but filler keeps all its words.
+pub(crate) fn question_expr(query: &str) -> String {
+    let quoted = quoted(query);
+    let kept = words(query)
+        .into_iter()
+        .filter(|(at, word)| {
+            word.bytes().any(|b| b.is_ascii_alphanumeric())
+                && (quoted.iter().any(|range| range.contains(at)) || !filler(word))
+        })
+        .map(|(_, word)| format!("\"{word}\""))
+        .collect::<Vec<_>>();
+    if kept.is_empty() {
+        return fts_expr(query, " OR ");
+    }
+    kept.join(" OR ")
 }
 fn valid_session(s: &str) -> bool {
     config::valid_id(s) || s.strip_prefix("codex:").is_some_and(config::valid_id)
@@ -1644,5 +1703,30 @@ mod tests {
         let remote = session(&cfg, &json!({"session_id":"codex:remote"})).unwrap();
         assert!(remote["session"]["project"].is_null());
         assert_eq!(remote["rows"][0]["content"], "shared keyword");
+    }
+    #[test]
+    fn a_question_is_searched_by_the_words_that_name_its_subject() {
+        for (question, words) in [
+            ("What did we decide about the staging host?", "decide staging host"),
+            // Names stay: numbers, identifiers, paths, capitals, quotes.
+            ("why is it 3 and not 14 in v0.62.5?", "3 14 v0.62.5"),
+            ("where is do_it in src/a.rs or a/b", "do_it src/a.rs a/b"),
+            ("does the CAN bus of plan B have an IT owner?", "CAN bus plan B IT owner"),
+            ("who sang \"Who Are You\" on it?", "sang Who Are You"),
+            ("what is `do` in 'my.not' and “the who”?", "do my.not the who"),
+            // An apostrophe opens no quote.
+            ("I don't know what the users' own notes don't say", "don know users own notes don say"),
+            // Other languages keep what English does not fill.
+            ("Was hat der Kunde in Köln bestellt?", "hat der Kunde K ln bestellt"),
+            // Nothing but filler: all of it counts.
+            ("What was it that you did?", "What was it that you did"),
+            ("a -- b", "a -- b"),
+        ] {
+            let quoted = words.split(' ').map(|word| format!("\"{word}\""));
+            let expected = quoted.collect::<Vec<_>>().join(" OR ");
+            assert_eq!(question_expr(question), expected, "{question}");
+        }
+        assert_eq!(question_expr("漢字?"), "");
+        assert_eq!(fts_expr("what is a/b, 3?", " "), "\"what\" \"is\" \"a/b\" \"3\"");
     }
 }

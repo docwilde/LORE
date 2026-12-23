@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+**Search**
+
+- **`lore ask`** shows up to 1,200 characters around the match for its best 8 messages and a 64-token passage for the
+  other 16, instead of 16 tokens each, so an answer inside a long message is shown and not only found.
+- **`lore ask`** leaves English filler words out of the message query. Numbers, names in capitals, paths and quoted text
+  always count, and a question of only filler words keeps them all.
+- It scrubs a whole message before it cuts it and shows no `[ ]` match marks in messages. **`lore search`**, tool-call
+  hits, beliefs, curated memory and all JSON field names are unchanged.
+
+**Not covered**
+
+- Evidence for a question about long conversations grows about threefold. The coding benchmark shows no significant change
+  (1,187 questions), but its messages are too short to test long excerpts.
+
 ## 0.62.51 — 2026-12-21
 
 **Claude Code side panel**

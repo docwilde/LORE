@@ -1612,6 +1612,11 @@ pub fn belief_list(cfg: &Config, req: &Value, search: bool) -> Result<Value> {
     Ok(json!(results))
 }
 pub fn search(cfg: &Config, req: &Value) -> Result<Value> {
+    search_hits(cfg, req, false)
+}
+/// `wide` is `ask`'s form of the messages: found by the question's words
+/// without filler and shown with more of their text. Calls stay the same.
+fn search_hits(cfg: &Config, req: &Value, wide: bool) -> Result<Value> {
     if !cfg.disabled("LORE_DISABLE_INDEX") {
         crate::index::index(cfg, &json!({"force":false}))?;
     }
@@ -1639,7 +1644,12 @@ pub fn search(cfg: &Config, req: &Value) -> Result<Value> {
     // `distinct` skips a hit whose text repeats an earlier one's, so a line said
     // in many sessions takes one slot, not all of them.
     let distinct = req["distinct"] == true;
-    let (mut found, scope) = message_hits(&conn, &scopes, &exprs, limit, distinct)?;
+    let (mut found, scope) = if wide {
+        let expr = [crate::index::question_expr(query)];
+        message_hits(&conn, &scopes, &expr, limit, distinct, true)?
+    } else {
+        message_hits(&conn, &scopes, &exprs, limit, distinct, false)?
+    };
     // Ranked apart, because scores of two indexes do not compare, and fewer of
     // them: a long session holds far more calls than messages.
     crate::tool_actions::ensure(&conn)?;
@@ -1686,14 +1696,16 @@ fn message_hits(
     exprs: &[String],
     limit: usize,
     distinct: bool,
+    wide: bool,
 ) -> Result<(Vec<Value>, usize)> {
     let rows = if distinct { DISTINCT_POOL.max(limit) } else { limit };
     for (i, scope) in scopes.iter().enumerate() {
         for expr in exprs {
-            let mut stmt=conn.prepare("SELECT m.session_id,m.project,m.ts,m.role,snippet(msg,4,'[',']','…',16),bm25(msg) FROM msg m WHERE msg MATCH ? AND (? IS NULL OR project=?) ORDER BY bm25(msg) LIMIT ?")?;
+            let mut stmt=conn.prepare("SELECT m.session_id,m.project,m.ts,m.role,snippet(msg,4,'[',']','…',16),bm25(msg),m.rowid FROM msg m WHERE msg MATCH ? AND (? IS NULL OR project=?) ORDER BY bm25(msg) LIMIT ?")?;
             let mut cursor = stmt.query(params![expr, scope, scope, rows as i64])?;
             let mut budget = crate::MAX_FRAME_BYTES;
             let mut hits = Vec::new();
+            let mut rowids = Vec::new();
             let mut seen = BTreeSet::new();
             while let Some(row) = cursor.next()? {
                 let hit = json!({"session_id":crate::graph::db_text(row,0,134,&mut budget)?,"project":crate::graph::db_optional_text(row,1,4096,&mut budget)?,"ts":crate::graph::db_text(row,2,128,&mut budget)?,"role":crate::graph::db_text(row,3,32,&mut budget)?,"snippet":crate::scrub::scrub(&crate::graph::db_text(row,4,65536,&mut budget)?)?,"score":row.get::<_,f64>(5)?});
@@ -1701,9 +1713,13 @@ fn message_hits(
                     continue;
                 }
                 hits.push(hit);
+                rowids.push(row.get::<_, i64>(6)?);
                 if hits.len() == limit {
                     break;
                 }
+            }
+            if wide {
+                widen(conn, expr, &mut hits, &rowids)?;
             }
             if !hits.is_empty() {
                 return Ok((hits, i));
@@ -1711,6 +1727,88 @@ fn message_hits(
         }
     }
     Ok((Vec::new(), scopes.len() - 1))
+}
+/// The best messages of `ask` show up to `WIDE_CHARS` characters around their
+/// best passage, the others that passage of 64 tokens.
+const WIDE_HITS: usize = 8;
+const WIDE_CHARS: usize = 1200;
+
+/// Replaces the 16-token snippets of `hits`, whose rows are `rowids`.
+fn widen(conn: &Connection, expr: &str, hits: &mut [Value], rowids: &[i64]) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT snippet(msg,4,'','','…',64),content FROM msg
+         WHERE msg MATCH ? AND rowid=? AND session_id=?",
+    )?;
+    let mut budget = 8 * 1024 * 1024;
+    for (i, (hit, rowid)) in hits.iter_mut().zip(rowids).enumerate() {
+        let mut cursor = stmt.query(params![expr, rowid, hit["session_id"].as_str()])?;
+        let shown = cursor.next()?.ok_or(Error::Changed).and_then(|row| {
+            let mut text = |i| crate::graph::db_text(row, i, crate::MAX_FRAME_BYTES, &mut budget);
+            let passage = text(0)?;
+            excerpt(&text(1)?, passage, expr, i < WIDE_HITS)
+        });
+        // Re-indexed meanwhile, or too large to read or scrub whole: the
+        // short snippet stays.
+        let short = beliefs::one_line(hit["snippet"].as_str().unwrap_or(""));
+        hit["snippet"] = json!(shown.unwrap_or_else(|_| beliefs::crop(&short, WIDE_CHARS)));
+    }
+    Ok(())
+}
+/// One line of a message: the text around `passage`, which FTS5 cut from
+/// `content`, or only the passage. The whole message is scrubbed before it is
+/// cut, because half a secret matches no pattern.
+fn excerpt(content: &str, passage: String, expr: &str, wide: bool) -> Result<String> {
+    let text = crate::scrub::scrub(content)?;
+    let passage = if text == content { passage } else { best_passage(&text, expr)? };
+    let best = passage.trim_matches('…');
+    let span = best.chars().count();
+    if !wide && (1..=WIDE_CHARS).contains(&span) {
+        return Ok(beliefs::one_line(&passage));
+    }
+    let before = text.find(best).unwrap_or(0);
+    let at = text[..before].chars().count();
+    Ok(beliefs::one_line(&window(&text, at, span, WIDE_CHARS)))
+}
+/// The passage FTS5 cuts from a text that is not in the index: a message
+/// indexed before a scrub rule existed. Empty when only the secret matched.
+fn best_passage(text: &str, expr: &str) -> Result<String> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE msg USING fts5(content, tokenize='porter unicode61')",
+    )?;
+    conn.execute("INSERT INTO msg VALUES(?)", [text])?;
+    let cut = "SELECT snippet(msg,0,'','','…',64) FROM msg WHERE msg MATCH ?";
+    let found = conn.query_row(cut, [expr], |row| row.get(0)).optional()?;
+    Ok(found.unwrap_or_default())
+}
+/// `size` characters of `text` with the `span` characters from `at` in their
+/// middle, cut at spaces unless that would cut into the span.
+fn window(text: &str, at: usize, span: usize, size: usize) -> String {
+    let chars = text.chars().collect::<Vec<_>>();
+    if chars.len() <= size {
+        return text.to_owned();
+    }
+    let mut from = (at + span / 2)
+        .saturating_sub(size / 2)
+        .min(chars.len() - size);
+    let mut to = from + size;
+    let space = |c: &char| *c == ' ';
+    if from > 0 {
+        let first = chars[from..to].iter().position(space);
+        if let Some(n) = first.filter(|n| from + n < at) {
+            from += n + 1;
+        }
+    }
+    let cut = to < chars.len();
+    if cut {
+        let last = chars[from..to].iter().rposition(space);
+        if let Some(n) = last.filter(|n| from + n >= at + span) {
+            to = from + n;
+        }
+    }
+    let mark = |cut| if cut { "…" } else { "" };
+    let shown = chars[from..to].iter().collect::<String>();
+    format!("{}{shown}{}", mark(from > 0), mark(cut))
 }
 pub fn session(cfg: &Config, req: &Value) -> Result<Value> {
     let sid = req["session_id"]
@@ -1851,10 +1949,15 @@ pub fn ask(cfg: &Config, req: &Value) -> Result<Value> {
     // 1,187 questions not used to design it, Sonnet 5.5 answered 89.4% right
     // against 87.7% (40 gained, 20 lost), with no significant rise in wrong
     // answers (57 against 50). Evidence grew from about 340 to 460 tokens.
+    // Those hits showed 16 tokens each, which in a long conversation often held
+    // the question's words and not the answer; `widen` and `question_expr` fix
+    // that. On the 1,187 questions above the change is not significant (5
+    // gained, 10 lost, p=0.30), but their messages are short, so they do not
+    // test long excerpts.
     let mut session_req = search_req.clone();
     session_req["limit"] = json!(ASK_SESSION_HITS);
     session_req["distinct"] = json!(true);
-    let sessions = search(cfg, &session_req)?;
+    let sessions = search_hits(cfg, &session_req, true)?;
     let beliefs = if cfg.disabled("LORE_DISABLE_BELIEFS") {
         json!({"disabled":true})
     } else {
@@ -1988,4 +2091,166 @@ pub fn belief_show(cfg: &Config, req: &Value) -> Result<Value> {
     result["calls"] = crate::tool_actions::belief_calls(&conn, id)?;
     result["relations"] = crate::standalone_graph::edges(cfg, req)?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    /// A store that holds exactly these messages, one session each.
+    fn store_with(messages: &[&str]) -> (tempfile::TempDir, Config) {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("root"));
+        let conn = store::connect(&cfg).unwrap();
+        for (i, content) in messages.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO msg(session_id,project,ts,role,content) VALUES(?,'p','2026-01-01T00:00:00Z','user',?)",
+                params![format!("s{i}"), content],
+            )
+            .unwrap();
+        }
+        (temp, cfg)
+    }
+    fn hits(value: Value) -> Vec<(String, String)> {
+        let text = |hit: &Value, key: &str| hit[key].as_str().unwrap().to_owned();
+        let hits = value.as_array().unwrap().iter();
+        hits.map(|h| (text(h, "session_id"), text(h, "snippet"))).collect()
+    }
+    fn asked(cfg: &Config, query: &str) -> Vec<(String, String)> {
+        hits(ask(cfg, &json!({"cwd":"/elsewhere","query":query})).unwrap()["sessions"].clone())
+    }
+    /// `n` numbered words, so that a cut shows where it fell.
+    fn words(n: usize) -> String {
+        (0..n).map(|i| format!("pad{i} ")).collect()
+    }
+
+    #[test]
+    fn ask_shows_the_text_around_the_match_wherever_it_stands() {
+        let said = "The zeppelin hangar moved to Friedrichshafen.";
+        let (before, after) = (words(500), words(500));
+        for message in [
+            format!("{said} {after}"),
+            format!("{before}{said} {after}"),
+            format!("{before}{said}"),
+        ] {
+            let (_temp, cfg) = store_with(&[&message]);
+            let found = asked(&cfg, "where is the zeppelin hangar?");
+            assert_eq!(found.len(), 1);
+            let shown = &found[0].1;
+            assert!(shown.contains(said), "{shown}");
+            let chars = shown.chars().count();
+            assert!((1100..=1202).contains(&chars), "{chars}");
+            // Whole words only, and a mark where text was left out.
+            assert_eq!(shown.starts_with('…'), !message.starts_with(said));
+            assert_eq!(shown.ends_with('…'), !message.ends_with(said));
+            for word in shown.trim_matches('…').split(' ') {
+                assert!(message.split(' ').any(|w| w == word), "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn ask_shows_a_short_message_whole_and_on_one_line() {
+        let (_temp, cfg) = store_with(&[&format!("The zeppelin\n\tis in [hall] 4.\n{}", words(100))]);
+        let shown = &asked(&cfg, "zeppelin")[0].1;
+        assert_eq!(*shown, format!("The zeppelin is in [hall] 4. {}", words(100).trim()));
+    }
+
+    #[test]
+    fn ask_cuts_multi_byte_text_between_characters() {
+        for message in [
+            format!("{}zeppelin{}", "größe 🎈 ".repeat(400), " naïve 漢字".repeat(400)),
+            // No space to cut at.
+            format!("{} zeppelin {}", "漢".repeat(3000), "🎈".repeat(3000)),
+        ] {
+            let (_temp, cfg) = store_with(&[&message]);
+            let shown = &asked(&cfg, "zeppelin")[0].1;
+            assert!(shown.contains("zeppelin"), "{shown}");
+            let chars = shown.chars().count();
+            assert!((1100..=1202).contains(&chars), "{chars}");
+        }
+    }
+
+    #[test]
+    fn ask_widens_the_first_eight_messages_and_shows_passages_of_the_rest() {
+        let messages: Vec<_> = (0..30)
+            .map(|i| format!("zeppelin number{i} {}", words(300 + i)))
+            .collect();
+        let (_temp, cfg) = store_with(&messages.iter().map(String::as_str).collect::<Vec<_>>());
+        let found = asked(&cfg, "zeppelin");
+        assert_eq!(found.len(), ASK_SESSION_HITS);
+        for (i, (_, shown)) in found.iter().enumerate() {
+            let words = shown.split(' ').count();
+            if i < 8 {
+                assert!(shown.chars().count() > 1100, "{i}: {shown}");
+            } else {
+                assert_eq!(words, 64, "{i}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn ask_ranks_by_the_words_that_name_the_subject() {
+        let mut messages = vec!["what did you do with the last of them, and when was it?"; 1];
+        messages.push("The zeppelin flew on Tuesday.");
+        let (_temp, cfg) = store_with(&messages);
+        let found = asked(&cfg, "What did you do with the zeppelin?");
+        assert_eq!(found.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(), ["s1"]);
+        // Nothing but filler: every word counts again.
+        assert_eq!(asked(&cfg, "what did you do with it?")[0].0, "s0");
+        // Words outside ASCII split as before; what is left still finds the message.
+        assert_eq!(asked(&cfg, "Wann flog der Zeppelin über Köln?")[0].0, "s1");
+    }
+
+    #[test]
+    fn ask_gives_a_repeated_line_one_slot() {
+        let mut messages = vec!["zeppelin again"; 30];
+        messages.push("The zeppelin hangar is in Friedrichshafen, near the lake.");
+        let (_temp, cfg) = store_with(&messages);
+        let found = asked(&cfg, "zeppelin");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[1].1.contains("Friedrichshafen"));
+    }
+
+    #[test]
+    fn ask_scrubs_a_message_before_it_cuts_it() {
+        // Move a flag and its value across the start of the window: a cut at
+        // the space between them, made first, would leave the bare value.
+        for shift in 0..40 {
+            let message = format!(
+                "{}--token Zx9PrivateValue77 {} zeppelin {}",
+                words(200),
+                "ab ".repeat(170) + &"c".repeat(shift),
+                words(200)
+            );
+            let (_temp, cfg) = store_with(&[&message]);
+            let shown = &asked(&cfg, "zeppelin")[0].1;
+            assert!(shown.contains("zeppelin"), "{shown}");
+            assert!(!shown.contains("PrivateValue"), "{shown}");
+        }
+        // A short hit too: 64 tokens that start inside a private key.
+        let key = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEF\n".repeat(80)
+        );
+        let leak = format!("{key} zeppelin {}", words(300));
+        let mut messages = vec!["zeppelin"; 1];
+        let near: Vec<_> = (0..10).map(|i| format!("zeppelin zeppelin number{i}")).collect();
+        messages.extend(near.iter().map(String::as_str));
+        messages.push(&leak);
+        let (_temp, cfg) = store_with(&messages);
+        let found = asked(&cfg, "zeppelin");
+        let rank = found.iter().position(|h| h.0 == "s11").unwrap();
+        assert!(rank >= 8, "{rank}");
+        assert!(found[rank].1.contains("zeppelin") && !found[rank].1.contains("MIIE"), "{found:?}");
+    }
+
+    #[test]
+    fn search_keeps_its_short_marked_snippets() {
+        let (_temp, cfg) = store_with(&[&format!("The zeppelin {}", words(300))]);
+        let found = hits(search(&cfg, &json!({"cwd":"/elsewhere","query":"the zeppelin"})).unwrap());
+        let expected = format!("[The] [zeppelin] {}…", words(14).trim());
+        assert_eq!(found[0].1, expected);
+    }
 }
