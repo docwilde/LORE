@@ -384,3 +384,52 @@ fn search_without_any_store_still_fails() {
     let out = f.run(&["search", "zeppelin"]);
     assert!(!out.status.success() && out.stdout.is_empty());
 }
+
+/// A message or claim longer than LORE stores itself, as an import or an
+/// earlier build can leave one. FTS5 counts a snippet in tokens, so one token
+/// without a break makes a snippet of the whole message.
+#[test]
+fn one_huge_token_breaks_neither_search_nor_ask_nor_session() {
+    // The scrubber replaces a long run of ASCII letters; it keeps the others.
+    for token in ["x".repeat(70_000), "漢".repeat(24_000), "漢".repeat(400_000)] {
+        let f = Fixture::new();
+        f.write("good.jsonl", f.say("the zeppelin hangar"));
+        f.index();
+        let slug = config::project_slug(&f.cwd);
+        for (sid, content) in [("before", format!("{token} zeppelin")), ("after", format!("zeppelin {token}"))] {
+            let db = f.db();
+            db.execute(
+                "INSERT INTO msg(session_id,project,ts,role,content) VALUES(?,?,'','user',?)",
+                rusqlite::params![sid, slug, content],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO beliefs(subject,claim,confidence,status,created,updated)
+                 VALUES('user',?,0.5,'active','2026-12-01T10:00:00Z','2026-12-01T10:00:00Z')",
+                [&content],
+            )
+            .unwrap();
+            let id = db.last_insert_rowid();
+            db.execute("INSERT INTO belief_fts(belief_id,claim) VALUES(?,?)", rusqlite::params![id, content])
+                .unwrap();
+        }
+        let found = f.json(&["search", "zeppelin"]);
+        let found = found.as_array().unwrap();
+        assert!(found.iter().any(|h| h["session_id"] == "good"));
+        for hit in found.iter().filter(|h| h["session_id"] != "good") {
+            let shown = hit["snippet"].as_str().unwrap();
+            assert!(shown.contains("[zeppelin]") && shown.chars().count() <= 4002, "{}", shown.len());
+        }
+        let asked = f.json(&["ask", "zeppelin"]);
+        let sessions = asked["sessions"].as_array().unwrap();
+        assert!(sessions.iter().any(|h| h["session_id"] == "good"));
+        assert!(asked["beliefs"]["matches"].is_array());
+        let claims = f.json(&["belief", "search", "zeppelin"]);
+        assert!(claims.is_array());
+        f.json(&["belief", "list"]);
+        if token.len() < 1024 * 1024 {
+            assert_eq!(f.json(&["session", "after"])["rows"][0]["truncated"], token.starts_with('漢'));
+            assert_eq!(found.len(), 3);
+        }
+    }
+}

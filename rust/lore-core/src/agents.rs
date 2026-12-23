@@ -419,21 +419,11 @@ fn message_hits(
             let mut stmt=conn.prepare("SELECT m.session_id,m.project,m.ts,m.role,snippet(msg,4,'[',']','…',16),(SELECT engine FROM sessions s WHERE s.session_id=m.session_id) FROM msg m WHERE msg MATCH ? AND m.project IS NOT NULL AND (? IS NULL OR m.project=?) ORDER BY bm25(msg) LIMIT ?")?;
             let mut query = stmt.query(params![expr, scope, scope, limit])?;
             let mut hits = Vec::new();
-            let mut budget = FRAME_CAP;
             while let Some(row) = query.next()? {
-                let Some(project) = graph::db_optional_text(row, 1, 2048, &mut budget)? else {
-                    continue;
-                };
-                let sid = graph::db_text(row, 0, 134, &mut budget)?;
-                let ts = graph::db_text(row, 2, 128, &mut budget)?;
-                let role = graph::db_text(row, 3, 32, &mut budget)?;
-                let snippet = graph::db_text(row, 4, 16384, &mut budget)?;
-                let engine = graph::db_optional_text(row, 5, 32, &mut budget)?;
-                let mut hit = json!({"session_id":sid,"project":project,"ts":ts,"role":role,"snippet":beliefs::crop(&gate::one_line(&snippet),280)});
-                if let Some(engine) = engine {
-                    hit["engine"] = json!(engine);
+                // A row that cannot be shown is left out; the others answer.
+                if let Ok(Some(hit)) = message_hit(row) {
+                    hits.push(hit);
                 }
-                hits.push(hit);
             }
             if !hits.is_empty() {
                 return Ok(
@@ -443,6 +433,23 @@ fn message_hits(
         }
     }
     Ok(json!({"scope":"all","hits":[],"count":0}))
+}
+
+fn message_hit(row: &rusqlite::Row<'_>) -> Result<Option<Value>> {
+    let mut budget = crate::MAX_FRAME_BYTES;
+    let Some(project) = graph::db_optional_text(row, 1, 2048, &mut budget)? else {
+        return Ok(None);
+    };
+    let sid = graph::db_text(row, 0, 134, &mut budget)?;
+    let ts = graph::db_optional_text(row, 2, 128, &mut budget)?.unwrap_or_default();
+    let role = graph::db_text(row, 3, 32, &mut budget)?;
+    let snippet = graph::db_text(row, 4, crate::MAX_FRAME_BYTES, &mut budget)?;
+    let snippet = crate::standalone_ops::snippet(&gate::one_line(&snippet), 280)?;
+    let mut hit = json!({"session_id":sid,"project":project,"ts":ts,"role":role,"snippet":snippet});
+    if let Some(engine) = graph::db_optional_text(row, 5, 32, &mut budget)? {
+        hit["engine"] = json!(engine);
+    }
+    Ok(Some(hit))
 }
 
 fn remember(cfg: &Config, identity: &Value, args: &Value) -> Result<Value> {
@@ -554,6 +561,32 @@ mod tests {
         assert_eq!(result["hits"][0]["session_id"], "known");
         assert_eq!(result["count"], 1);
         assert!(result.get("tool_calls").is_none());
+    }
+
+    /// As in `standalone_ops`: FTS5 counts a snippet in tokens, and one token
+    /// can be a whole message.
+    #[test]
+    fn one_huge_token_does_not_fail_an_agent_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let conn = store::connect(&cfg).unwrap();
+        for (sid, content) in [
+            ("huge", format!("{} zeppelin", "漢".repeat(24_000))),
+            ("long", format!("{} zeppelin", "漢".repeat(6_000))),
+            ("good", "zeppelin hangar".into()),
+        ] {
+            conn.execute(
+                "INSERT INTO msg(session_id,project,ts,role,content) VALUES(?,'p',NULL,'user',?)",
+                params![sid, content],
+            )
+            .unwrap();
+        }
+        let found = session_search(&cfg, &json!({"cwd":temp.path()}), &json!({"query":"zeppelin"})).unwrap();
+        assert_eq!(found["count"], 3);
+        for hit in found["hits"].as_array().unwrap() {
+            let shown = hit["snippet"].as_str().unwrap();
+            assert!(shown.contains("[zeppelin]") && shown.chars().count() <= 282, "{shown}");
+        }
     }
 
     #[test]

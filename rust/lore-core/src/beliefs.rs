@@ -179,6 +179,20 @@ fn evidence_fields(
         optional(req, "source_engine", 32)?,
     ))
 }
+/// Characters of a claim that a list of beliefs shows; `belief show` has all.
+const CLAIM_CHARS: usize = 4096;
+/// A claim as a list shows it, and whether that is not all of it. A claim too
+/// long to scrub whole is not shown: half a secret matches no pattern.
+pub(crate) fn shown_claim(row: &rusqlite::Row<'_>, index: usize) -> Result<(String, bool)> {
+    let mut budget = crate::MAX_FRAME_BYTES;
+    match crate::graph::db_text(row, index, crate::MAX_FRAME_BYTES, &mut budget)
+        .and_then(|claim| scrub::scrub(&claim))
+    {
+        Ok(claim) => Ok((crop(&claim, CLAIM_CHARS), claim.chars().count() > CLAIM_CHARS)),
+        Err(Error::TooLarge) => Ok((String::new(), true)),
+        Err(error) => Err(error),
+    }
+}
 pub fn list(cfg: &Config, req: &Value) -> Result<Value> {
     let (offset, limit) = page(req, 50)?;
     let query = req
@@ -216,7 +230,7 @@ pub fn list(cfg: &Config, req: &Value) -> Result<Value> {
     for row in rows {
         let (id, subject, claim, confidence, evidence_count, updated, created, recency) = row?;
         let claim = scrub::scrub(&claim)?;
-        result.push(json!({"id":id,"subject":scrub::scrub(&subject)?,"claim":crop(&claim,4096),"claim_truncated":claim.chars().count()>4096,"confidence":confidence,"evidence_count":evidence_count,"updated":updated.filter(|s|s.len()<=64&&!s.chars().any(char::is_control)),"created":created.filter(|s|s.len()<=64&&!s.chars().any(char::is_control)),"recency":recency.filter(|s|!s.chars().any(char::is_control))}));
+        result.push(json!({"id":id,"subject":scrub::scrub(&subject)?,"claim":crop(&claim,CLAIM_CHARS),"claim_truncated":claim.chars().count()>CLAIM_CHARS,"confidence":confidence,"evidence_count":evidence_count,"updated":updated.filter(|s|s.len()<=64&&!s.chars().any(char::is_control)),"created":created.filter(|s|s.len()<=64&&!s.chars().any(char::is_control)),"recency":recency.filter(|s|!s.chars().any(char::is_control))}));
     }
     bounded(json!(result))
 }

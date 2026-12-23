@@ -1604,7 +1604,12 @@ pub fn belief_list(cfg: &Config, req: &Value, search: bool) -> Result<Value> {
             if results.len() >= limit {
                 break;
             }
-            results.push(json!({"id":row.get::<_,i64>(0)?,"subject":crate::scrub::scrub(&crate::graph::db_text(row,1,4096,&mut budget)?)?,"claim":crate::scrub::scrub(&crate::graph::db_text(row,2,65536,&mut budget)?)?,"confidence":row.get::<_,f64>(3)?,"status":status,"evidence_count":row.get::<_,i64>(5)?}));
+            let (claim, claim_cut) = beliefs::shown_claim(row, 2)?;
+            let mut result = json!({"id":row.get::<_,i64>(0)?,"subject":crate::scrub::scrub(&crate::graph::db_text(row,1,4096,&mut budget)?)?,"claim":claim,"confidence":row.get::<_,f64>(3)?,"status":status,"evidence_count":row.get::<_,i64>(5)?});
+            if claim_cut {
+                result["claim_truncated"] = json!(true);
+            }
+            results.push(result);
         }
         if !results.is_empty() {
             break;
@@ -1738,14 +1743,22 @@ fn message_hits(
         for expr in exprs {
             let mut stmt=conn.prepare("SELECT m.session_id,m.project,m.ts,m.role,snippet(msg,4,'[',']','…',16),bm25(msg),m.rowid FROM msg m WHERE msg MATCH ? AND (? IS NULL OR project=?) ORDER BY bm25(msg) LIMIT ?")?;
             let mut cursor = stmt.query(params![expr, scope, scope, rows as i64])?;
-            let mut budget = crate::MAX_FRAME_BYTES;
+            let mut used = 0;
             let mut hits = Vec::new();
             let mut rowids = Vec::new();
             let mut seen = BTreeSet::new();
             while let Some(row) = cursor.next()? {
-                let hit = json!({"session_id":crate::graph::db_text(row,0,134,&mut budget)?,"project":crate::graph::db_optional_text(row,1,4096,&mut budget)?,"ts":crate::graph::db_text(row,2,128,&mut budget)?,"role":crate::graph::db_text(row,3,32,&mut budget)?,"snippet":crate::scrub::scrub(&crate::graph::db_text(row,4,65536,&mut budget)?)?,"score":row.get::<_,f64>(5)?});
+                // A row that cannot be shown is left out; the others answer.
+                let Ok(hit) = message_hit(row) else {
+                    continue;
+                };
                 if distinct && !seen.insert(hit_text(hit["snippet"].as_str().unwrap_or(""))) {
                     continue;
+                }
+                // Half of the reply at most: 100 long snippets would fill it.
+                used += hit.to_string().len();
+                if used > crate::MAX_FRAME_BYTES / 2 {
+                    break;
                 }
                 hits.push(hit);
                 rowids.push(row.get::<_, i64>(6)?);
@@ -1762,6 +1775,30 @@ fn message_hits(
         }
     }
     Ok((Vec::new(), scopes.len() - 1))
+}
+fn message_hit(row: &rusqlite::Row<'_>) -> Result<Value> {
+    use crate::graph::{db_optional_text, db_text};
+    let mut budget = crate::MAX_FRAME_BYTES;
+    Ok(json!({
+        "session_id": db_text(row, 0, 134, &mut budget)?,
+        "project": db_optional_text(row, 1, 4096, &mut budget)?,
+        "ts": db_optional_text(row, 2, 128, &mut budget)?.unwrap_or_default(),
+        "role": db_text(row, 3, 32, &mut budget)?,
+        "snippet": snippet(&db_text(row, 4, crate::MAX_FRAME_BYTES, &mut budget)?, SNIPPET_CHARS)?,
+        "score": row.get::<_, f64>(5)?,
+    }))
+}
+/// As many characters as the index keeps of one message. Only an imported
+/// message can hold more.
+const SNIPPET_CHARS: usize = 4000;
+/// What FTS5 cut from a message, scrubbed and then cut again. FTS5 counts in
+/// tokens, and one token without a break can be the whole message.
+pub(crate) fn snippet(raw: &str, chars: usize) -> Result<String> {
+    let text = crate::scrub::scrub(raw)?;
+    // The match is marked as `[word]`.
+    let at = text.find('[').map_or(0, |at| text[..at].chars().count());
+    let span = text.chars().skip(at).position(|c| c == ']').map_or(1, |n| n + 1);
+    Ok(window(&text, at, span, chars))
 }
 /// The best messages of `ask` show up to `WIDE_CHARS` characters around their
 /// best passage, the others that passage of 64 tokens.
@@ -1873,7 +1910,7 @@ pub fn session(cfg: &Config, req: &Value) -> Result<Value> {
     let mut budget = 8 * 1024 * 1024;
     while let Some(r) = cursor.next()? {
         let content = crate::scrub::scrub(&crate::graph::db_text(r, 2, 1024 * 1024, &mut budget)?)?;
-        rows.push(json!({"ts":crate::graph::db_text(r,0,128,&mut budget)?,"role":crate::graph::db_text(r,1,32,&mut budget)?,"content":content.chars().take(trunc).collect::<String>(),"truncated":content.chars().count()>trunc}));
+        rows.push(json!({"ts":crate::graph::db_optional_text(r,0,128,&mut budget)?.unwrap_or_default(),"role":crate::graph::db_text(r,1,32,&mut budget)?,"content":content.chars().take(trunc).collect::<String>(),"truncated":content.chars().count()>trunc}));
     }
     let meta = crate::history::metadata(cfg, &json!({"ids":[sid]}))?;
     Ok(json!({"session":meta,"rows":rows,"offset":offset,"limit":limit}))
@@ -1911,7 +1948,11 @@ fn consult_in(cfg: &Config, conn: &Connection, req: &Value, ask: bool) -> Result
         if confirms > outcomes || contradicts > outcomes.saturating_sub(confirms) {
             return Err(Error::InvalidRequest);
         }
-        let mut result = json!({"id":id,"subject":crate::scrub::scrub(&crate::graph::db_text(row,1,4096,&mut budget)?)?,"claim":crate::scrub::scrub(&crate::graph::db_text(row,2,65536,&mut budget)?)?,"confidence":prior,"status":crate::graph::db_text(row,4,32,&mut budget)?,"outcomes":outcomes,"confirmed":confirms,"contradicted":contradicts,"stale":outcomes-confirms-contradicts,"evidence_count":beliefs::sql_count(row,8)?,"independent_derivations":beliefs::sql_count(row,9)?});
+        let (claim, claim_cut) = beliefs::shown_claim(row, 2)?;
+        let mut result = json!({"id":id,"subject":crate::scrub::scrub(&crate::graph::db_text(row,1,4096,&mut budget)?)?,"claim":claim,"confidence":prior,"status":crate::graph::db_text(row,4,32,&mut budget)?,"outcomes":outcomes,"confirmed":confirms,"contradicted":contradicts,"stale":outcomes-confirms-contradicts,"evidence_count":beliefs::sql_count(row,8)?,"independent_derivations":beliefs::sql_count(row,9)?});
+        if claim_cut {
+            result["claim_truncated"] = json!(true);
+        }
         if outcomes >= 3 {
             result["calibrated_confidence"] = json!(beliefs::calibrated_confidence(
                 prior,
