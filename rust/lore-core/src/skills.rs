@@ -75,12 +75,18 @@ pub fn learned(cfg: &Config) -> Result<BTreeMap<String, String>> {
     let mut result = BTreeMap::new();
     let mut total = 0;
     for (name, path) in skill_files(cfg)? {
-        let bytes = files::read_regular(&path, MAX_SOURCE)?;
+        // Skills of every origin lie here. One that cannot be read as text is
+        // none that LORE wrote.
+        let Ok(bytes) = files::read_regular(&path, MAX_SOURCE) else {
+            continue;
+        };
         total += bytes.len();
         if total > 8 * MAX_SOURCE {
             return Err(Error::TooLarge);
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidRequest)?;
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
         let head = text.chars().take(600).collect::<String>();
         if !head.contains("lore-learned") {
             continue;
@@ -449,6 +455,16 @@ mod tests {
             candidates(&cfg, "", 4).unwrap()[0]["name"],
             "network-wireguard"
         );
+    }
+    #[test]
+    fn a_skill_file_that_is_no_text_hides_only_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        install(&cfg, "cloud-tunnel", "cloudflare tunnel setup");
+        files::atomic_write(&cfg.skills.join("odd/SKILL.md"), b"lore-learned \xff").unwrap();
+        install(&cfg, "linked", "a second hard link");
+        std::fs::hard_link(cfg.skills.join("linked/SKILL.md"), temp.path().join("link")).unwrap();
+        assert_eq!(learned(&cfg).unwrap().into_keys().collect::<Vec<_>>(), ["cloud-tunnel"]);
     }
     #[test]
     fn graduated_update_guard_excludes_drift_and_requires_more_for_retirement() {

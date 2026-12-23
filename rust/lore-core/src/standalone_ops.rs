@@ -52,7 +52,10 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
     if req["latest"] == true && req.get("transcript").is_none() {
         let mut latest = None;
         for path in transcripts(cfg)?.remove(&slug).unwrap_or_default() {
-            let file = files::open_regular(&path, 256 * 1024 * 1024)?;
+            // One that may not be read is not the latest.
+            let Ok(file) = files::open_regular(&path, 256 * 1024 * 1024) else {
+                continue;
+            };
             let when = file.metadata()?.modified()?;
             if latest.as_ref().is_none_or(|(old, _)| *old < when) {
                 latest = Some((when, path));
@@ -400,21 +403,13 @@ pub fn live_index(cfg: &Config, path: &str) -> Result<Value> {
 /// hook has indexed.
 fn transcripts(cfg: &Config) -> Result<BTreeMap<String, Vec<PathBuf>>> {
     let mut available: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for name in names(&cfg.projects)? {
-        let slug = name
-            .to_str()
-            .filter(|s| config::valid_slug(s))
-            .ok_or(Error::UnsafePath)?
-            .to_owned();
-        let dir = cfg.projects.join(&name);
-        let mut sessions = Vec::new();
-        for name in names(&dir)? {
-            if name.to_str().is_some_and(|s| s.ends_with(".jsonl")) {
-                sessions.push(dir.join(name));
-            }
-        }
-        if !sessions.is_empty() {
-            available.insert(slug, sessions);
+    // As `lore index` lists them, which names what is left out here.
+    let mut refused = crate::index::Refused::default();
+    let paths = crate::index::in_folders(&cfg.projects, ".jsonl", &mut refused)?;
+    refused.sources_listed()?;
+    for path in paths {
+        if let Ok((_, slug)) = crate::index::identity(&path) {
+            available.entry(slug).or_default().push(path);
         }
     }
     for (cwd, path) in crate::index::codex_rollouts(cfg)?
@@ -554,8 +549,16 @@ fn backfill_project(
     let mut failures = Vec::new();
     for path in paths {
         let format = Source::of(cfg, path);
-        let file = files::open_regular(path, 256 * 1024 * 1024)?;
-        let meta = format.meta(&file)?;
+        let meta = files::open_regular(path, 256 * 1024 * 1024).and_then(|file| format.meta(&file));
+        let meta = match meta {
+            Ok(meta) => meta,
+            Err(error) => {
+                failed += 1;
+                let name = path.file_stem().and_then(|s| s.to_str());
+                failures.push(json!({"session":name,"error":error.code(),"may_have_applied":false}));
+                continue;
+            }
+        };
         let (sid, cwd, engine) = match format {
             Source::Codex | Source::Omp => (meta.session_id, meta.cwd, meta.engine),
             Source::Antigravity => {

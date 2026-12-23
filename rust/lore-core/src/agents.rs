@@ -475,8 +475,11 @@ fn remember(cfg: &Config, identity: &Value, args: &Value) -> Result<Value> {
         }
     }
     for id in pending::ids(cfg)? {
-        let snapshot = pending::snapshot(&cfg.root.join("pending").join(format!("{id}.json")))?;
-        let item: Value = serde_json::from_str(&snapshot.raw).map_err(|_| Error::Unavailable)?;
+        // A damaged proposal file says nothing; the others still count.
+        let Ok(snapshot) = pending::snapshot(&cfg.root.join("pending").join(format!("{id}.json"))) else {
+            continue;
+        };
+        let item = snapshot.item;
         if gate::pending_project(&item).is_none_or(|p| p == slug)
             && item["text"]
                 .as_str()
@@ -665,6 +668,10 @@ mod tests {
         assert!(value["staged"].is_string());
         assert!(tools.execute(&cfg, &call).unwrap()["staged"].is_null());
         assert!(!cfg.root.join("USER.md").exists());
+        // A damaged proposal file hides neither the others nor the tool.
+        std::fs::write(cfg.root.join("pending/00-cut.json"), "{\"text\":\"Own").unwrap();
+        let again = tools.execute(&cfg, &call).unwrap();
+        assert!(again["note"].as_str().is_some_and(|note| note.contains("already")), "{again}");
         let row = pending::snapshot(
             &cfg.root
                 .join("pending")

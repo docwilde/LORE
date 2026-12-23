@@ -376,6 +376,24 @@ fn a_failed_write_answers_from_the_existing_index_and_says_so() {
     assert_eq!(f.found("zeppelin"), ["good", "new"]);
 }
 
+/// A source that cannot be listed at all is named, `search` and `ask` say that
+/// something can be missing, and the other sources are indexed.
+#[test]
+fn an_unusable_source_does_not_stop_the_others() {
+    let f = Fixture::new();
+    f.write("good.jsonl", f.say("the zeppelin hangar"));
+    fs::create_dir(f.home.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(f.home.join("elsewhere"), f.home.join("codex")).unwrap();
+    assert_eq!(refused(&f.index()), [("codex".to_owned(), "unsafe_path".to_owned())]);
+    let search = f.run(&["search", "zeppelin"]);
+    let hits: Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(hits[0]["session_id"], "good");
+    assert!(String::from_utf8_lossy(&search.stderr).contains("not refreshed (unsafe_path)"));
+    assert_eq!(f.json(&["ask", "zeppelin"])["index_stale"]["reason"], "unsafe_path");
+    // A list of what can be reviewed is not cut short in silence.
+    assert!(!f.run(&["backfill", "--list"]).status.success());
+}
+
 /// A store that cannot be opened at all has no index to answer from.
 #[test]
 fn search_without_any_store_still_fails() {
@@ -431,5 +449,49 @@ fn one_huge_token_breaks_neither_search_nor_ask_nor_session() {
             assert_eq!(f.json(&["session", "after"])["rows"][0]["truncated"], token.starts_with('漢'));
             assert_eq!(found.len(), 3);
         }
+    }
+}
+
+/// Reviews list and read transcripts too: a stray file, a damaged name or an
+/// unsafe transcript must not stop the others.
+#[test]
+fn backfill_lists_and_plans_the_healthy_sessions() {
+    let f = Fixture::new();
+    f.write("good.jsonl", f.say("the zeppelin hangar").repeat(6));
+    let bad = f.write("bad.jsonl", f.say("neverread"));
+    fs::hard_link(bad, f.home.join("second-link")).unwrap();
+    fs::write(f.home.join("projects/.DS_Store"), "").unwrap();
+    fs::create_dir(f.home.join("projects/no..project")).unwrap();
+    let codex = f.home.join("codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("rollout.jsonl"), "{}").unwrap();
+    fs::hard_link(codex.join("rollout.jsonl"), f.home.join("third-link")).unwrap();
+    let said = |i: usize| format!("the zeppelin hangar {i}");
+    let mut rollout = line(json!({"type":"session_meta","payload":{"id":"codex-thread","cwd":f.cwd}}));
+    let mut omp = line(json!({"type":"session","version":3,"id":"omp-session","timestamp":"2026-12-01T10:00:00Z","cwd":f.cwd}));
+    for i in 0..6 {
+        rollout += &line(json!({"type":"response_item","timestamp":"2026-12-01T10:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":said(i)}]}}));
+        omp += &line(json!({"type":"message","id":format!("m{i}"),"timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","attribution":"user","content":[{"type":"text","text":said(i)}]}}));
+    }
+    fs::create_dir_all(codex.join("2026/12/01")).unwrap();
+    fs::write(codex.join("2026/12/01/good.jsonl"), rollout).unwrap();
+    fs::create_dir_all(f.home.join("omp/bucket")).unwrap();
+    fs::write(f.home.join("omp/bucket/good.jsonl"), omp).unwrap();
+    let slug = config::project_slug(&f.cwd);
+    let list = f.json(&["backfill", "--list"]);
+    assert_eq!(list["projects"], json!({&slug:4}));
+    let out = f.run(&["backfill", "--project", &slug, "--dry-run"]);
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((&plan["planned"], &plan["failed"]), (&json!(3), &json!(1)));
+    assert_eq!(plan["projects"][0]["failures"], json!([{"session":"bad","error":"unsafe_path","may_have_applied":false}]));
+    // The latest one is reviewed, whichever harness wrote it.
+    let hour = |n: u64| std::time::SystemTime::now() + std::time::Duration::from_secs(3600 * n);
+    for (n, path, id) in [
+        (1, f.sessions.join("good.jsonl"), "good"),
+        (2, codex.join("2026/12/01/good.jsonl"), "codex-thread"),
+        (3, f.home.join("omp/bucket/good.jsonl"), "omp-session"),
+    ] {
+        fs::File::open(&path).unwrap().set_modified(hour(n)).unwrap();
+        assert_eq!(f.json(&["review", "--latest", "--dry-run"])["session_id"], id);
     }
 }

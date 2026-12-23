@@ -357,10 +357,10 @@ fn stage(cfg: &Config, item: &Value, uid: &str) -> Result<bool> {
     let _lock = files::Locks::acquire(&cfg.root, &[dir.join(".sync-stage")], cfg.timeout)?;
     let _namespace = pending::namespace_lock(cfg)?;
     for path in proposal_files(cfg, true)? {
-        let value: Value =
-            serde_json::from_slice(&files::read_regular(&path, crate::MAX_FRAME_BYTES)?)
-                .map_err(|_| Error::InvalidRequest)?;
-        if value["uid"] == uid {
+        // A damaged file tells no uid. At worst its proposal is staged again.
+        let known = files::read_regular(&path, crate::MAX_FRAME_BYTES)
+            .is_ok_and(|raw| serde_json::from_slice::<Value>(&raw).is_ok_and(|v| v["uid"] == uid));
+        if known {
             return Ok(false);
         }
     }
@@ -1667,6 +1667,20 @@ mod tests {
     fn imported(conn: &Connection) -> Vec<Value> {
         let mut stmt=conn.prepare("SELECT op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac,created FROM sync_ops ORDER BY seq").unwrap();
         stmt.query_map([],|r|Ok(json!({"op_id":r.get::<_,String>(0)?,"machine_id":r.get::<_,String>(1)?,"machine_seq":r.get::<_,i64>(2)?,"lamport":r.get::<_,i64>(3)?,"class":r.get::<_,String>(4)?,"op":r.get::<_,String>(5)?,"project_key":r.get::<_,Option<String>>(6)?,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(7)?).unwrap(),"mac":r.get::<_,Option<String>>(8)?,"created":r.get::<_,String>(9)?}))).unwrap().collect::<std::result::Result<_,_>>().unwrap()
+    }
+    #[test]
+    fn a_damaged_proposal_file_does_not_stop_new_ones() {
+        let (_temp, cfg) = fixture();
+        let item = json!({"kind":"memory","scope":"user","action":"add","text":"Owned fact"});
+        for dir in ["pending", "pending/archive", "pending/.claimed"] {
+            files::private_dir(&cfg.root.join(dir)).unwrap();
+            fs::write(cfg.root.join(dir).join("cut.json"), "{\"uid\":\"on").unwrap();
+        }
+        assert!(stage(&cfg, &item, "one").unwrap());
+        // Readable files still tell a proposal that is there already.
+        assert!(!stage(&cfg, &item, "one").unwrap());
+        assert!(stage(&cfg, &item, "two").unwrap());
+        assert_eq!(proposal_files(&cfg, true).unwrap().len(), 5);
     }
     #[test]
     fn forged_slot_and_disabled_classes_cannot_move_clock_or_block_real_author() {
