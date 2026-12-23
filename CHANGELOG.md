@@ -6,8 +6,10 @@
 
 - **`lore ask`** shows up to 1,200 characters around the match for its best 8 messages and a 64-token passage for the
   other 16, instead of 16 tokens each; it leaves English filler words out of the message query.
-- On 100 unseen LongMemEval_S questions Sonnet 5.5 answered 83 right against 52 for 0.62.50, from about 2,700 tokens of
-  evidence; it answered 2 of 11 unanswerable questions that 0.62.50 declined.
+- With the prototype Sonnet 5.5 answered 83 of 100 unseen LongMemEval_S questions right against 52 for 0.62.50, from about
+  2,700 tokens of evidence, not 930; it answered 2 of 11 unanswerable questions that 0.62.50 declined.
+- On the coding benchmark's 1,187 confirmation questions it answered 89.0% right against 89.4% for 0.62.45 (5 gained, 10
+  lost, p = 0.30), with 58 wrong answers against 57 and 377 evidence tokens against 457.
 - **`lore ask`** scrubs a whole message before it cuts it and shows no `[ ]` match marks in messages. **`lore search`**,
   tool-call hits, beliefs, curated memory and all JSON field names are unchanged.
 

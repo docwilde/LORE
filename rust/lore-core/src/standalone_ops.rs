@@ -1950,9 +1950,11 @@ pub fn ask(cfg: &Config, req: &Value) -> Result<Value> {
     // against 87.7% (40 gained, 20 lost), with no significant rise in wrong
     // answers (57 against 50). Evidence grew from about 340 to 460 tokens.
     // Those hits showed 16 tokens each, which in a conversation often held the
-    // question's words and not the answer. With `widen` and `question_expr`,
-    // Sonnet 5.5 answered 83 of 100 unseen LongMemEval_S questions right
-    // against 52, from about 2,700 tokens of evidence.
+    // question's words and not the answer. With the prototype of `widen` and
+    // `question_expr`, Sonnet 5.5 answered 83 of 100 unseen LongMemEval_S
+    // questions right against 52, from about 2,700 tokens of evidence. On the
+    // 1,187 questions above this code scored 89.0% (5 gained, 10 lost, p=0.30);
+    // their messages are short, so they do not test long excerpts.
     let mut session_req = search_req.clone();
     session_req["limit"] = json!(ASK_SESSION_HITS);
     session_req["distinct"] = json!(true);
