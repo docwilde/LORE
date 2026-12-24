@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.62.53 — 2026-12-24
 
 **Damaged transcripts**
 
