@@ -1,5 +1,49 @@
 # Benchmark results
 
+Two benchmarks: [LongMemEval](#longmemeval), recall from chats with an
+assistant, and [LEDGER](#ledger), facts that changed over earlier coding
+sessions.
+
+## LongMemEval
+
+Six models answered the 500 questions of LongMemEval_S, a public benchmark of
+recall from chats with an assistant, with LORE 0.62.53 in two ways: from one
+`lore ask` (one-shot), and by running `lore search`, `lore session` and
+`lore ask` themselves (multi-turn), and with the full history (Sonnet 5.6 and
+Opus 5.6 in this run, the other four in the earlier run).
+[Method, all results and limits](benchmark-longmemeval.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53, one-shot and multi-turn, and the same model's full history. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%. Full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
+</picture>
+
+<details>
+<summary>What the numbers show</summary>
+
+- **One-shot LORE 0.62.53 scores 71.6–88.0%,** against 45.8–56.2% for LORE
+  0.62.50 in the earlier run. It sends 3,017 o200k tokens per question, 97.1%
+  fewer than the full history's 103,705; both are the same for every model.
+- **Multi-turn scores 67.4–98.8%** and beats one-shot for five of six models;
+  Opus 5.6 reaches 98.8% and Sonnet 5.6 98.0%. For Sonnet 5.6, Opus 5.6,
+  Haiku 5.5 and DeepSeek V4.1 Flash 1214 it shows no significant difference
+  from the same model's full history (p = 0.31–1), at 9.4–20.5% of its o200k
+  tokens; that is not proof that they are equal. GPT-6.2-Sol and GPT-6-Luna
+  stay below their full history, and one-shot is below it for all but
+  GPT-6-Luna. GPT-6-Luna ran about one command per question and scored lower
+  than one-shot (p = 0.029). Multi-turn sends 3.2–7.0
+  times as many o200k tokens as one-shot, because each model call resends the
+  conversation.
+- **One-shot LORE 0.62.53 answers more questions right than Mem0** on 150
+  questions for every model, by 9–30 (outside the noise for four of six),
+  with 2,731 o200k tokens of evidence against Mem0's 223.
+- **Earlier run (LORE 0.62.50, seven models):** 45.8–56.2% against
+  74.6–96.2% for the full history and 5.8–6.4% with no memory; Mem0 scored
+  higher than LORE 0.62.50 where both ran.
+
+</details>
+
+## LEDGER
 
 Ten models answered 300 synthetic questions about facts that changed over
 earlier coding sessions, once with LORE 0.62.44 session search and once with
@@ -8,8 +52,7 @@ also answered with LORE 0.62.45, Mem0 and Mem0g; the DeepSeek models (DeepSeek-V
 and DeepSeek-V4.1-Flash-1017) were added after the first publication. LORE 0.62.45 follows for the other models when
 their usage windows reset. Questions come from the [LEDGER](https://arxiv.org/abs/2611.20927)
 generator; some have no answer, and "don't know" is then right.
-[Method, limits and data](benchmark.md). Results on LongMemEval_S, a public
-benchmark of recall from chats, are [at the end](#longmemeval).
+[Method, limits and data](benchmark.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/tokens-dark.svg">
@@ -290,37 +333,3 @@ GPT-6.2-Sol follow when their usage windows reset. The 400,000-token history,
 about 416,000 of GPT-6-Luna's tokens, is over its 272,000-token context window,
 and Antigravity cuts the Gemini models' prompts above about 190 KB, so those
 sizes have no full history.
-
-### LongMemEval
-
-Six models answered the 500 questions of LongMemEval_S, a public benchmark of
-recall from chats with an assistant, with LORE 0.62.53 in two ways: from one
-`lore ask` (one-shot), and by running `lore search`, `lore session` and
-`lore ask` themselves (multi-turn), and with the full history (Sonnet 5.6 and
-Opus 5.6 in this run, the other four in the earlier run).
-[Method, all results and limits](benchmark-longmemeval.md)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53, one-shot and multi-turn, and the same model's full history. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%. Full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
-</picture>
-
-- **One-shot LORE 0.62.53 scores 71.6–88.0%,** against 45.8–56.2% for LORE
-  0.62.50 in the earlier run. It sends 3,017 o200k tokens per question, 97.1%
-  fewer than the full history's 103,705; both are the same for every model.
-- **Multi-turn scores 67.4–98.8%** and beats one-shot for five of six models;
-  Opus 5.6 reaches 98.8% and Sonnet 5.6 98.0%. For Sonnet 5.6, Opus 5.6,
-  Haiku 5.5 and DeepSeek V4.1 Flash 1214 it shows no significant difference
-  from the same model's full history (p = 0.31–1), at 9.4–20.5% of its o200k
-  tokens; that is not proof that they are equal. GPT-6.2-Sol and GPT-6-Luna
-  stay below their full history, and one-shot is below it for all but
-  GPT-6-Luna. GPT-6-Luna ran about one command per question and scored lower
-  than one-shot (p = 0.029). Multi-turn sends 3.2–7.0
-  times as many o200k tokens as one-shot, because each model call resends the
-  conversation.
-- **One-shot LORE 0.62.53 answers more questions right than Mem0** on 150
-  questions for every model, by 9–30 (outside the noise for four of six),
-  with 2,731 o200k tokens of evidence against Mem0's 223.
-- **Earlier run (LORE 0.62.50, seven models):** 45.8–56.2% against
-  74.6–96.2% for the full history and 5.8–6.4% with no memory; Mem0 scored
-  higher than LORE 0.62.50 where both ran.
