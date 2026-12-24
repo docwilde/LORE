@@ -49,7 +49,7 @@
       "sessions_max": 62,
       "sessions_mean": 47.7,
       "through_anthropic_api": 15,
-      "consolidated_by_sonnet": 450,
+      "stores_with_a_sonnet_reviewer_call": 450,
       "reviews_retried_once": 2,
       "review_failures": 0,
       "approved_memory_lines": 0,
@@ -2506,7 +2506,8 @@
           "input_tokens": 2291.0,
           "output_tokens": 151.3,
           "evidence_o200k": 929.0,
-          "prompt_o200k": 1155.5
+          "prompt_o200k": 1155.5,
+          "lore": "0.62.50"
         },
         "lore_0_62_52": {
           "right": 83,
@@ -2547,6 +2548,7 @@
           "output_tokens": 115.8,
           "evidence_o200k": 2733.9,
           "prompt_o200k": 2960.9,
+          "lore": "0.62.52's lore ask (prototype; a build of the same code scored the same)",
           "binary_check": {
             "right": 83,
             "n": 100,
@@ -2590,6 +2592,7 @@
           "transport": "Claude Code CLI, one Bash tool",
           "input_tokens": 38681.1,
           "output_tokens": 375.3,
+          "lore": "0.62.50, stores rebuilt with every memory proposal approved",
           "lore_commands_mean": 2.7,
           "lore_commands_median": 2.0,
           "hit_10_command_cap": 2,
@@ -2635,7 +2638,8 @@
           "input_tokens": 2450.1,
           "output_tokens": 113.3,
           "evidence_o200k": 1021.8,
-          "prompt_o200k": 1251.7
+          "prompt_o200k": 1251.7,
+          "lore": "0.62.50, stores rebuilt with every memory proposal approved"
         },
         "approved_store_without_memory": {
           "right": 52,
@@ -2675,7 +2679,8 @@
           "input_tokens": 2198.3,
           "output_tokens": 110.6,
           "evidence_o200k": 872.1,
-          "prompt_o200k": 1097.1
+          "prompt_o200k": 1097.1,
+          "lore": "0.62.50, stores rebuilt with every memory proposal approved"
         },
         "full": {
           "right": 86,
@@ -2802,6 +2807,7 @@
               7
             ]
           },
+          "lore": "0.62.50, stores rebuilt with every memory proposal approved",
           "input_tokens": 2271.2,
           "evidence_o200k": 916.2
         },
@@ -2839,6 +2845,7 @@
               7
             ]
           },
+          "lore": "0.62.50, stores rebuilt with every memory proposal approved",
           "input_tokens": 2127.4,
           "evidence_o200k": 830.4
         }

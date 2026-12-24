@@ -311,4 +311,5 @@ the full history, and with no memory.
   2–7 of 49, within the noise, for four.
 - **A wider `lore ask` (LORE 0.62.52)** scored 83 of 100 unseen questions with
   Sonnet 5.5, against 52 for 0.62.50 and 86 for the full history. Letting the
-  model run `lore` itself scored 90. These are subsets, not LongMemEval scores.
+  model run LORE 0.62.50 itself scored 90. These are subsets, not LongMemEval
+  scores.

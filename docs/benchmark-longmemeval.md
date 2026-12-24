@@ -28,8 +28,10 @@ was built for coding sessions. See the [limits](#limits).
 - **No memory scores 5.8–6.4%.** The models then say that nothing was
   mentioned, which is right on the 30 abstention questions and wrong almost
   everywhere else.
-- **The 448 questions not seen before the run** give the same results, within
-  one point.
+- **The 448 questions not seen before the run** give the same results: LORE
+  within 0.6 points of its score on all 500, the full history within 1.0. No
+  memory scores 1.5–1.8 points lower on them, because 10 of the 52 seen
+  questions are abstention questions.
 
 | Model | No memory | LORE 0.62.50 | Full history | LORE, 448 unseen | Full history, 448 unseen |
 |---|---:|---:|---:|---:|---:|
@@ -153,11 +155,13 @@ session and does not retry. This was not counted for the other histories.
 ## LORE variants, Sonnet 5.5
 
 Three variants ran on Sonnet 5.5 only, on subsets. **They are not LongMemEval
-scores.**
+scores.** The first uses the `lore ask` of LORE 0.62.52; the other two use the
+same LORE 0.62.50 binary as the full run, on stores rebuilt with every memory
+proposal approved.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-variants-dark.svg">
-  <img src="../assets/benchmark/longmemeval-variants.svg" width="900" alt="Bar chart of right answers out of 100 unseen questions for Sonnet 5.5: no memory 11, LORE 0.62.50 52, LORE 0.62.52's wider lore ask 83, LORE with the model running lore itself 90, the full history 86 with one question unanswered. Input tokens per question: 317, 2,291, 5,153, 38,681 and 168,222.">
+  <img src="../assets/benchmark/longmemeval-variants.svg" width="900" alt="Bar chart of right answers out of 100 unseen questions for Sonnet 5.5: no memory 11, LORE 0.62.50 52, LORE 0.62.52's wider lore ask 83, LORE 0.62.50 with the model running lore itself 90, the full history 86 with one question unanswered. Input tokens per question: 317, 2,291, 5,153, 38,681 and 168,222.">
 </picture>
 
 | Arm | Right of 100 | Input tokens per question | Against LORE 0.62.50: gained / lost, p | Against the full history: gained / lost, p |
@@ -165,7 +169,7 @@ scores.**
 | No memory | 11 | 317 |  |  |
 | LORE 0.62.50, one `lore ask` | 52 | 2,291 |  |  |
 | LORE 0.62.52, wider `lore ask` | 83 | 5,153 | 35 / 4, p = 3.4 × 10⁻⁷ | 6 / 9, p = 0.61 |
-| LORE, the model runs `lore` itself | 90 | 38,681 | 41 / 3, p = 1.6 × 10⁻⁹ | 10 / 6, p = 0.45 |
+| LORE 0.62.50, the model runs `lore` itself | 90 | 38,681 | 41 / 3, p = 1.6 × 10⁻⁹ | 10 / 6, p = 0.45 |
 | Full history | 86 ¹ | 168,222 |  |  |
 
 The first 100 questions of the run order that were not seen before. ¹ One
@@ -188,8 +192,8 @@ turns and includes cache reads.
   96 of the 100 questions; with its hits the other four were answered again,
   and the score stayed 83. On the coding benchmark the change is not
   significant (1,187 questions, 5 gained, 10 lost, p = 0.30).
-- **The model runs `lore` itself: 90.** Sonnet 5.5 got one Bash tool that runs
-  only `lore search`, `lore session` and `lore ask`, at most 10 commands, and
+- **The model runs `lore` itself (LORE 0.62.50): 90.** Sonnet 5.5 got one Bash
+  tool that runs only `lore search`, `lore session` and `lore ask`, at most 10 commands, and
   the output of `lore snapshot` as its notes. It ran 2.7 commands per question
   (median 2), read a session with `lore session` for 69 questions, and hit the
   cap twice. It uses 7.5 times the tokens of the wider `lore ask`; against it,
@@ -197,9 +201,10 @@ turns and includes cache reads.
   memory proposal approved (next item), and its system text differs from the
   answer prompt: it adds the three commands. No hand check of its 100 verdicts
   is recorded.
-- **Approving every memory proposal changes nothing measurable.** The stores
-  were rebuilt with every memory proposal approved, then each question was
-  answered from one `lore ask` with and without the approved memory lines.
+- **Approving every memory proposal changes nothing measurable (LORE
+  0.62.50).** The stores were rebuilt with every memory proposal approved, then
+  each question was answered from one `lore ask` with and without the approved
+  memory lines.
 
 | Questions | Approved memory in the evidence | Same store, memory lines left out | Gained / lost | p | Input tokens per question |
 |---|---:|---:|---|---:|---|
@@ -214,7 +219,7 @@ enter this comparison.
 <details>
 <summary>Right answers by question type, 100 unseen questions</summary>
 
-| Question type | Questions | No memory | LORE 0.62.50, one `lore ask` | LORE 0.62.52, wider `lore ask` | LORE, the model runs `lore` itself | Full history |
+| Question type | Questions | No memory | LORE 0.62.50, one `lore ask` | LORE 0.62.52, wider `lore ask` | LORE 0.62.50, the model runs `lore` itself | Full history |
 |---|---:|---:|---:|---:|---:|---:|
 | single-session-user | 15 | 0 | 9 | 15 | 15 | 15 |
 | single-session-assistant | 15 | 0 | 1 | 12 | 14 | 15 |
@@ -288,9 +293,9 @@ written on 21–23 December 2026, after DeepSeek V4.1 Flash 1214 was released.
   `v0.62.50`). Each session became a transcript, was indexed with `lore index`
   and reviewed with `lore review --foreground`, one session at a time, as
   LORE's session-end hook does. Haiku 5.5 reviewed every session; Sonnet 5.5
-  consolidated beliefs in the 450 stores where that step ran. The reviewer ran
-  through Claude Code on a Claude subscription for 485 stores and through the
-  Anthropic API for 15. Memory proposals stayed pending.
+  consolidated beliefs when that step ran. The reviewer ran through Claude
+  Code, logged in to a Claude subscription for 485 stores and with Anthropic
+  API access for 15. Memory proposals stayed pending.
 - **Exceptions.** In the store of `gpt4_d31cdae3` one of 50 sessions has no
   review: the reviewer model refused that conversation in 8 of 8 tries. The
   session is indexed. Two other reviews failed once with `invalid_request` and
