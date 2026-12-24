@@ -101,8 +101,8 @@ histories and 95% fewer on long ones (o200k). The full history scored
 with histories padded to 200,000 tokens, LORE 0.62.53 scored 84.4–93.8% with
 1/166 of the full history's tokens: no significant difference for four
 models, ahead for Haiku 5.5 and, borderline, for GPT-6-Luna. These questions
-shaped LORE 0.62.45, and the three models that answered with both versions
-scored the same with 0.62.53.
+shaped LORE 0.62.45, and no model scored higher on them with 0.62.53. Mem0
+scored 65.0–66.0% on the 300 and 58.3–59.4% on the 96.
 
 See the [results and comparisons](docs/benchmark-results.md) and the
 [method and limitations](docs/benchmark.md).

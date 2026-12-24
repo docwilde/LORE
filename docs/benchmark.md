@@ -182,10 +182,13 @@ DeepSeek API.
 - **Sonnet 5.6 and Opus 5.6** are new model versions. They answered every
   condition: LORE 0.62.53, the full history and no memory on the 300, and
   LORE 0.62.53, the full history and the stored Mem0 memories of the
-  [Mem0 run](#mem0-on-padded-histories) at 200,000 tokens. Their LORE
-  0.62.45 and 0.62.44 comparisons use Sonnet 5.5 and Opus 5.5, a different
-  model.
-- **DeepSeek V4.1 Flash 1214** answered the same conditions. The earlier
+  [Mem0 run](#mem0-on-padded-histories) at 200,000 tokens. Later that day,
+  when the other results were known, they also answered the stored LORE
+  0.62.45 evidence of both sets and the stored Mem0 memories (coding prompt)
+  of the 300. They have no LORE 0.62.44 answers; those rows use Sonnet 5.5
+  and Opus 5.5, a different model.
+- **DeepSeek V4.1 Flash 1214** answered the same conditions, the later ones
+  included. The earlier
   DeepSeek rows are V4.1 Flash 1017, an earlier version that the API served
   under the same alias; comparisons with them are labelled so.
 - **GPT-6.2-Sol** also answered the 96 with the full history, as GPT-6-Luna
@@ -206,9 +209,11 @@ condition got right, with an exact two-sided sign test, uncorrected.
 
 | Model | Against | All 300 | Long histories (150) | Wrong answers, LORE 0.62.53 / other |
 |---|---|---|---|---|
+| Sonnet 5.6 | LORE 0.62.45 | 3 / 3, p = 1 | 3 / 2, p = 1 | 7 / 7 |
 | Sonnet 5.6 | Own full history | 10 / 18, p = 0.18 | 3 / 10, p = 0.09 | 7 / 13 |
 | Sonnet 5.6 | Sonnet 5.5, LORE 0.62.45 (different model) | 8 / 6, p = 0.79 | 6 / 5, p = 1 | 7 / 13 |
 | Sonnet 5.6 | Sonnet 5.5, LORE 0.62.44 (different model) | 12 / 3, p = 0.035 | 11 / 2, p = 0.022 | 7 / 13 |
+| Opus 5.6 | LORE 0.62.45 | 5 / 1, p = 0.22 | 5 / 1, p = 0.22 | 6 / 7 |
 | Opus 5.6 | Own full history | 1 / 17, p = 0.0001 | 0 / 10, p = 0.002 | 6 / 3 |
 | Opus 5.6 | Opus 5.5, LORE 0.62.45 (different model) | 14 / 2, p = 0.004 | 8 / 1, p = 0.039 | 6 / 14 |
 | Opus 5.6 | Opus 5.5, LORE 0.62.44 (different model) | 20 / 1, p < 0.0001 | 15 / 0, p < 0.0001 | 6 / 17 |
@@ -221,12 +226,15 @@ condition got right, with an exact two-sided sign test, uncorrected.
 | GPT-6-Luna | LORE 0.62.45 | 12 / 9, p = 0.66 | 8 / 4, p = 0.39 | 19 / 21 |
 | GPT-6-Luna | LORE 0.62.44 | 17 / 8, p = 0.11 | 13 / 4, p = 0.049 | 19 / 26 |
 | GPT-6-Luna | Full history | 27 / 26, p = 1 | 11 / 13, p = 0.84 | 19 / 27 |
+| DeepSeek V4.1 Flash 1214 | LORE 0.62.45 | 5 / 3, p = 0.73 | 3 / 1, p = 0.62 | 10 / 10 |
 | DeepSeek V4.1 Flash 1214 | Own full history | 24 / 16, p = 0.27 | 10 / 8, p = 0.81 | 10 / 29 |
 | DeepSeek V4.1 Flash 1214 | V4.1 Flash 1017, LORE 0.62.45 (earlier version) | 3 / 4, p = 1 | 3 / 2, p = 1 | 10 / 9 |
 | DeepSeek V4.1 Flash 1214 | V4.1 Flash 1017, LORE 0.62.44 (earlier version) | 13 / 4, p = 0.049 | 11 / 1, p = 0.006 | 10 / 16 |
 
 - **No model improves significantly over its own LORE 0.62.45 answers.**
-  Haiku 5.5, GPT-6.2-Sol and GPT-6-Luna gain 2–3 questions net on the 300.
+  The six models gain 0–4 questions net on the 300 (p ≥ 0.22).
+- **Against Mem0** with the coding prompt every model is 21–28 points ahead
+  on the 300 (p < 0.0001 each); Mem0 scores 65.0–66.0%.
 - **Against the full history** only Opus 5.6 differs significantly: its full
   history scores 99.0%, and LORE misses 10 long-history questions that the
   full history answers. LORE states fewer wrong values than the full history
@@ -240,9 +248,11 @@ condition, the 21 histories weighted equally, 95% intervals:
 
 | Model | Against | Difference | Questions gained / lost |
 |---|---|---|---|
+| Sonnet 5.6 | LORE 0.62.45 | 0.0 (0.0 to 0.0) | 0 / 0 |
 | Sonnet 5.6 | Own full history | −3.1 (−9.6 to 3.4) | 3 / 6 |
 | Sonnet 5.6 | Mem0 | +32.1 (23.0 to 41.3) | 32 / 1 |
 | Sonnet 5.6 | Sonnet 5.5, LORE 0.62.45 (different model) | 0.0 (−2.9 to 2.9) | 1 / 1 |
+| Opus 5.6 | LORE 0.62.45 | 0.0 (0.0 to 0.0) | 0 / 0 |
 | Opus 5.6 | Own full history | −4.0 (−9.4 to 1.3) | 1 / 5 |
 | Opus 5.6 | Mem0 | +34.0 (25.5 to 42.6) | 34 / 1 |
 | Opus 5.6 | Opus 5.5, LORE 0.62.45 (different model) | +2.9 (−1.5 to 7.2) | 3 / 0 |
@@ -257,12 +267,14 @@ condition, the 21 histories weighted equally, 95% intervals:
 | GPT-6-Luna | LORE 0.62.44 | +6.2 (−0.3 to 12.7) | 7 / 1 |
 | GPT-6-Luna | Full history | +12.9 (0.6 to 25.1) | 18 / 6 |
 | GPT-6-Luna | Mem0 | +25.5 (16.5 to 34.5) | 27 / 3 |
+| DeepSeek V4.1 Flash 1214 | LORE 0.62.45 | −1.0 (−2.9 to 1.0) | 0 / 1 |
 | DeepSeek V4.1 Flash 1214 | Own full history | +1.4 (−7.0 to 9.8) | 8 / 6 |
 | DeepSeek V4.1 Flash 1214 | Mem0 | +31.2 (23.4 to 38.9) | 32 / 2 |
 | DeepSeek V4.1 Flash 1214 | V4.1 Flash 1017, LORE 0.62.45 (earlier version) | +1.2 (−1.3 to 3.7) | 1 / 0 |
 
-- **0.62.53 is no improvement over 0.62.45 here.** The three models with
-  their own 0.62.45 answers score exactly what they scored before.
+- **0.62.53 is no improvement over 0.62.45 here.** Five models score
+  exactly what they score with 0.62.45, and DeepSeek V4.1 Flash 1214 answers
+  one question less.
 - **Against the full history** Sonnet 5.6, Opus 5.6, GPT-6.2-Sol and
   DeepSeek V4.1 Flash 1214 show no significant difference, with 1,199 o200k
   tokens of evidence against 199,372, 1/166 of the full history's; that is
@@ -279,9 +291,11 @@ condition, the 21 histories weighted equally, 95% intervals:
 - The 96 questions at 200,000 tokens shaped 0.62.45; the 300 did not shape
   0.62.45 or 0.62.53, but the rule that leaves file reads out of search was
   chosen on them.
-- Sonnet 5.6, Opus 5.6 and DeepSeek V4.1 Flash 1214 have no LORE 0.62.45
+- Sonnet 5.6, Opus 5.6 and DeepSeek V4.1 Flash 1214 have no LORE 0.62.44
   answers; their comparisons with the 5.5 models and with V4.1 Flash 1017 mix
   the model and the LORE version.
+- Those three models' LORE 0.62.45 answers, and their Mem0 answers on the 300,
+  were added after the other results were known, on the stored evidence.
 - The question comes before the history in the prompt, as in the earlier
   runs, which favours LORE more as the history grows.
 - Each answer was produced once, at low reasoning effort. With 300 questions
