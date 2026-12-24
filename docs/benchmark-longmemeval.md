@@ -1,7 +1,7 @@
 # Benchmark: LongMemEval_S
 
-[LongMemEval](https://arxiv.org/abs/2410.10813) asks questions about a
-user's earlier chats with an assistant. In its LongMemEval_S set, each of the
+[LongMemEval](https://arxiv.org/abs/2410.10813) (Wu et al., ICLR 2025) asks
+questions about a user's earlier chats with an assistant. In its LongMemEval_S set, each of the
 500 questions comes with its own history: 38–62 chat sessions, about 103,000
 tokens (o200k). This page reports two runs on all 500 questions.
 

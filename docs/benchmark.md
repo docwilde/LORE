@@ -234,7 +234,8 @@ condition got right, with an exact two-sided sign test, uncorrected.
 - **No model improves significantly over its own LORE 0.62.45 answers.**
   The six models gain 0–4 questions net on the 300 (p ≥ 0.22).
 - **Against Mem0** with the coding prompt every model is 21–28 points ahead
-  on the 300 (p < 0.0001 each); Mem0 scores 65.0–66.0%.
+  on the 300 (p < 0.0001 each), with 10 memories or 30; see
+  [below](#mem0-with-30-memories).
 - **Against the full history** only Opus 5.6 differs significantly: its full
   history scores 99.0%, and LORE misses 10 long-history questions that the
   full history answers. LORE states fewer wrong values than the full history
@@ -283,6 +284,32 @@ condition, the 21 histories weighted equally, 95% intervals:
   GPT-6-Luna, whose full history degrades at this size, LORE leads.
 - **Against Mem0** every model is 25–34 points ahead with LORE; Mem0 scores
   58.3–59.4%, the same as for the 5.5 models.
+
+### Mem0 with 30 memories
+
+The Mem0 answers above use 10 memories per question. On 24 December 2026,
+after those results were known, all six models answered the same 396
+questions again with up to 30, the depth Mem0's own LoCoMo evaluation uses
+per speaker. The stores were rebuilt from the saved responses of the first
+build, without new requests, and return the published 10 memories first for
+every question. With 30 places Mem0 returned 10.1 memories per question on
+short histories, where it holds few, 24.7 on long ones and 28.2 at 200,000
+tokens: 182, 439 and 522 o200k tokens.
+
+| Model | 300 questions: Mem0, 10 | Mem0, 30 | LORE 0.62.53 | LORE vs Mem0, 30 | 200,000 tokens: Mem0, 10 | Mem0, 30 | LORE 0.62.53 | LORE vs Mem0, 30 |
+|---|---:|---:|---:|---|---:|---:|---:|---|
+| Opus 5.6 | 66.0 | 66.7 | 93.7 | 90 / 9 | 59.4 | 60.4 | 93.8 | 33 / 1 |
+| GPT-6.2-Sol | 65.0 | 65.3 | 92.7 | 92 / 10 | 58.3 | 59.4 | 91.7 | 32 / 1 |
+| Haiku 5.5 | 65.3 | 65.3 | 92.3 | 91 / 10 | 58.3 | 58.3 | 87.5 | 31 / 3 |
+| Sonnet 5.6 | 66.0 | 66.3 | 92.0 | 88 / 11 | 59.4 | 60.4 | 91.7 | 31 / 1 |
+| DeepSeek V4.1 Flash 1214 | 66.0 | 66.0 | 91.0 | 86 / 11 | 59.4 | 61.5 | 90.6 | 30 / 2 |
+| GPT-6-Luna | 65.0 | 65.3 | 86.0 | 80 / 18 | 59.4 | 59.4 | 84.4 | 27 / 3 |
+
+Accuracy in percent; questions only LORE 0.62.53 got right / only Mem0 with
+30 memories (p < 0.0001 for every model on both sets). 30 memories gain 0–2
+right answers net per model and set over 10, none significant. On the 220 questions of the
+300 that have an answer, Mem0 with 30 memories says "don't know" 71–76 times
+and LORE 13–23 times; more places do not supply the missing facts.
 
 ### Limits of the LORE 0.62.53 run
 
