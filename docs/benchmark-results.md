@@ -296,24 +296,27 @@ sizes have no full history.
 Six models answered the 500 questions of LongMemEval_S, a public benchmark of
 recall from chats with an assistant, with LORE 0.62.53 in two ways: from one
 `lore ask` (one-shot), and by running `lore search`, `lore session` and
-`lore ask` themselves (multi-turn).
+`lore ask` themselves (multi-turn), and with the full history (Sonnet 5.6 and
+Opus 5.6 in this run, the other four in the earlier run).
 [Method, all results and limits](benchmark-longmemeval.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%; Opus 5.6 98.8%, Sonnet 5.6 98.0%. The earlier run's full history, for the four models it ran with: Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
+  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53, one-shot and multi-turn, and the same model's full history. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%. Full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
 </picture>
 
 - **One-shot LORE 0.62.53 scores 71.6–88.0%,** against 45.8–56.2% for LORE
   0.62.50 in the earlier run. Its prompt is 2,995 o200k tokens per question,
   97.1% fewer than the full history's 103,683.
 - **Multi-turn scores 67.4–98.8%** and beats one-shot for five of six models;
-  Opus 5.6 reaches 98.8% and Sonnet 5.6 98.0%. DeepSeek V4.1 Flash 1214 and
-  Haiku 5.5 are level with their full history from the earlier run (p = 0.31
-  and 0.83) at 23% and 13% of its input tokens. GPT-6-Luna ran about one
-  command per question and scored lower than one-shot (p = 0.029). Multi-turn
-  sends 2.0–7.9 times the one-shot input, because each command resends the
-  conversation.
+  Opus 5.6 reaches 98.8% and Sonnet 5.6 98.0%. For Sonnet 5.6, Opus 5.6,
+  Haiku 5.5 and DeepSeek V4.1 Flash 1214 it shows no significant difference
+  from the same model's full history (p = 0.31–1), at 13–23% of its input
+  tokens; that is not proof that they are equal. GPT-6.2-Sol and GPT-6-Luna
+  stay below their full history, and one-shot is below it for all but
+  GPT-6-Luna. GPT-6-Luna ran about one command per question and scored lower
+  than one-shot (p = 0.029). Multi-turn sends 2.0–7.9 times the one-shot
+  input, because each command resends the conversation.
 - **One-shot LORE 0.62.53 answers more questions right than Mem0** on 150
   questions for every model, by 9–30 (outside the noise for four of six),
   with 2,731 o200k tokens of evidence against Mem0's 223.

@@ -91,10 +91,12 @@ long histories. The long-history questions helped shape 0.62.45.
 
 On LongMemEval_S, a public benchmark of recall from chats with an assistant,
 LORE 0.62.53 scored 71.6–88.0% across six models with one `lore ask` per
-question and 67.4–98.8% when the model ran `lore` itself. In the earlier run,
-LORE 0.62.50 scored 45.8–56.2% and the full history 74.6–96.2%. On 150 of the
-questions, one-shot LORE 0.62.53 answered more right than Mem0 for every model,
-outside the noise for four of six, with twelve times Mem0's evidence
+question and 67.4–98.8% when the model ran `lore` itself (LORE 0.62.50:
+45.8–56.2%). For four of the six models, the model running `lore` showed no
+significant difference from the same model with the full history, at 13–23%
+of its input tokens; one-shot LORE stayed below the full history for five of
+six. On 150 of the questions, one-shot LORE 0.62.53 answered more right than
+Mem0 for every model, outside the noise for four of six
 ([LongMemEval](docs/benchmark-longmemeval.md)).
 
 See the [results and comparisons](docs/benchmark-results.md) and the
