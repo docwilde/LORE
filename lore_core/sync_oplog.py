@@ -81,6 +81,9 @@ CLASS_CONFIG_NAMES = {
     "pending": "pending",
     "skill": "skills",
     "session": "sessions",
+    "transcript": "transcripts",
+    "tabset": "tabsets",
+    "worktree": "worktrees",
     "skill_usage": "skill_usage",
 }
 
@@ -218,9 +221,13 @@ def observe_lamport(conn: sqlite3.Connection, machine_id: str, seen: int) -> int
 
 
 def _next_machine_seq(conn: sqlite3.Connection, machine_id: str) -> int:
-    """Gap-free per machine_id, starting at 1 (docs/sync-protocol.md S3)."""
+    """Gap-free per machine_id, starting at 1 (docs/sync-protocol.md S3).
+
+    `applied = 2` rows only CLAIM this id: they did not verify, and one with
+    the highest number there is would stop every later write."""
     row = conn.execute(
-        "SELECT max(machine_seq) FROM sync_ops WHERE machine_id = ?", (machine_id,)
+        "SELECT max(machine_seq) FROM sync_ops WHERE machine_id = ?"
+        " AND applied != 2", (machine_id,)
     ).fetchone()
     return (row[0] or 0) + 1
 
@@ -249,7 +256,7 @@ def resolve_project_key_for_slug(conn: sqlite3.Connection, slug: "str | None") -
 
 
 def _scrub_payload(value):
-    """Recursively scrub every string leaf of a payload (sync spec PR 3
+    """Recursively scrub every string and key of a payload (sync spec PR 3
     scope item 4: "Payloads are scrubbed through scrub_secrets before they
     are written to the log") -- idempotent on text already scrubbed at
     ingest (scrub.py's own contract), so this is a second pass, not a
@@ -257,7 +264,10 @@ def _scrub_payload(value):
     if isinstance(value, str):
         return scrub_secrets(value)
     if isinstance(value, dict):
-        return {k: _scrub_payload(v) for k, v in value.items()}
+        out = {scrub_secrets(k): _scrub_payload(v) for k, v in value.items()}
+        if len(out) != len(value):
+            raise ValueError("two keys of a payload differ only in what is scrubbed")
+        return out
     if isinstance(value, list):
         return [_scrub_payload(v) for v in value]
     return value
@@ -357,7 +367,8 @@ def unpushed_op_count(conn: sqlite3.Connection, machine_id: str) -> int:
     yet -- PR 5), every local op is unpushed by definition."""
     floor = conn.execute("SELECT coalesce(max(pushed_seq), 0) FROM sync_peers").fetchone()[0]
     return conn.execute(
-        "SELECT count(*) FROM sync_ops WHERE machine_id = ? AND seq > ?",
+        "SELECT count(*) FROM sync_ops WHERE machine_id = ? AND seq > ?"
+        " AND applied != 2",
         (machine_id, floor),
     ).fetchone()[0]
 

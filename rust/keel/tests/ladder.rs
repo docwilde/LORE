@@ -712,3 +712,52 @@ fn re_approval_keeps_the_cumulative_block_count_and_opens_a_new_window() {
     rig.stop();
     assert_eq!(rig.run().total_blocks, 3);
 }
+
+/// Runs the commands of one Stop. Before the first of them, another session of
+/// the same project comes to its own Stop.
+struct Meanwhile<'a, F: Fn()> {
+    rig: &'a Rig,
+    other: std::cell::Cell<Option<F>>,
+}
+impl<F: Fn()> keel::checks::CheckRunner for Meanwhile<'_, F> {
+    fn run(&self, command: &str, cwd: &std::path::Path, timeout: Duration) -> keel::checks::RunOutput {
+        if let Some(other) = self.other.take() {
+            other();
+        }
+        self.rig.runner.run(command, cwd, timeout)
+    }
+}
+
+#[test]
+fn stops_of_two_sessions_at_once_are_both_counted_and_a_pass_stays() {
+    let rig = Rig::new("max_blocks = 9\nmax_minutes = 90\nmax_no_progress = 9");
+    rig.plan();
+    let paths = rig.env.paths();
+    let stop_while = |other: &dyn Fn()| {
+        let runner = Meanwhile { rig: &rig, other: std::cell::Cell::new(Some(other)) };
+        decide(&GateCtx { runner: &runner, ..rig.ctx(&paths) }, &StopInput::default())
+    };
+    let d = stop_while(&|| assert_eq!(rig.stop().verdict, Verdict::Unmet));
+    assert_eq!(d.verdict, Verdict::Unmet);
+    let run = rig.run();
+    assert_eq!((run.iteration, run.window_blocks, run.total_blocks, run.no_progress), (2, 2, 2, 1));
+    let numbers: String = rig
+        .db()
+        .conn()
+        .query_row("SELECT group_concat(n) FROM iterations WHERE verdict='unmet'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(numbers, "1,2");
+    let told = d.reason.unwrap();
+    assert!(told.contains("2 of 9"), "{told}");
+
+    // The other session passes while this one still looks at what was before.
+    let d = stop_while(&|| {
+        rig.pass_everything();
+        assert_eq!(rig.stop().verdict, Verdict::Pass);
+        rig.runner.set("spec", 1, "still failing\n");
+    });
+    assert_eq!((d.verdict, d.reason), (Verdict::Done, None));
+    assert_eq!((rig.run().status.as_str(), rig.run().window_blocks), ("done", 2));
+    let (n, verdict, _) = rig.db().last_iteration_report(run.id).unwrap().unwrap();
+    assert_eq!((n, verdict.as_str()), (3, "pass"));
+}

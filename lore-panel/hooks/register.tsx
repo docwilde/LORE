@@ -118,7 +118,7 @@ async function loadCounts($: EngineInterface) {
   const cwd = await $.session.cwd()
   const [store, status, slug] = await Promise.all([
     readStore($, cwd).catch(() => null),
-    readStatus($).catch(() => null),
+    readStatus($, cwd).catch(() => null),
     readSlug($, cwd).catch(() => null),
   ])
   // A read that failed leaves no number standing from before, and says so.

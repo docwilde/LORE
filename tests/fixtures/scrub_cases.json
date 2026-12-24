@@ -468,5 +468,170 @@
   "name": "git sha is still redacted",
   "input": "commit deadbeefdeadbeefdeadbeefdeadbeefdeadbeef pushed",
   "expected": "commit [REDACTED:hex] pushed"
+ },
+ {
+  "name": "curl user",
+  "input": "curl -u alice:s3cret https://h/x",
+  "expected": "curl -u alice:[REDACTED:value] https://h/x"
+ },
+ {
+  "name": "curl user attached",
+  "input": "curl -ualice:s3cret https://h/x",
+  "expected": "curl -ualice:[REDACTED:value] https://h/x"
+ },
+ {
+  "name": "curl user among other short options",
+  "input": "curl -sSu alice:s3cret https://h/x",
+  "expected": "curl -sSu alice:[REDACTED:value] https://h/x"
+ },
+ {
+  "name": "curl user long option",
+  "input": "curl --user alice:s3cret https://h/x",
+  "expected": "curl --user alice:[REDACTED:value] https://h/x"
+ },
+ {
+  "name": "curl user long option equals",
+  "input": "curl --user=alice:s3cret https://h/x",
+  "expected": "curl --user=alice:[REDACTED:value] https://h/x"
+ },
+ {
+  "name": "curl proxy user",
+  "input": "curl -x p:80 --proxy-user alice:s3cret https://h/x",
+  "expected": "curl -x p:80 --proxy-user alice:[REDACTED:value] https://h/x"
+ },
+ {
+  "name": "curl user after the url",
+  "input": "curl -X POST https://h/x -d a=b -u alice:s3cret",
+  "expected": "curl -X POST https://h/x -d a=b -u alice:[REDACTED:value]"
+ },
+ {
+  "name": "curl user double-quoted",
+  "input": "curl -u \"alice:long secret\" https://h/x",
+  "expected": "curl -u \"alice:[REDACTED:value]\" https://h/x"
+ },
+ {
+  "name": "curl user single-quoted",
+  "input": "curl -u 'alice:s3cret' https://h/x",
+  "expected": "curl -u 'alice:[REDACTED:value]' https://h/x"
+ },
+ {
+  "name": "curl user on a continuation line",
+  "input": "curl -s \\\n  -u alice:s3cret \\\n  https://h/x",
+  "expected": "curl -s \\\n  -u alice:[REDACTED:value] \\\n  https://h/x"
+ },
+ {
+  "name": "curl twice in one line",
+  "input": "curl -u a:b1 u; curl -u c:d2 u",
+  "expected": "curl -u a:[REDACTED:value] u; curl -u c:[REDACTED:value] u"
+ },
+ {
+  "name": "curl user with pointer password",
+  "input": "curl -u \"alice:$PASS\" -s u; curl -u $U:$P u",
+  "expected": "curl -u \"alice:$PASS\" -s u; curl -u $U:$P u"
+ },
+ {
+  "name": "curl user without a password",
+  "input": "curl -u alice https://h:8080/x",
+  "expected": "curl -u alice https://h:8080/x"
+ },
+ {
+  "name": "curl user agent is not a user",
+  "input": "curl --user-agent Mozilla/5.0 -A x:y https://h/x",
+  "expected": "curl --user-agent Mozilla/5.0 -A x:y https://h/x"
+ },
+ {
+  "name": "user option of another command",
+  "input": "docker run --rm -u 1000:1000 -v /a:/b img",
+  "expected": "docker run --rm -u 1000:1000 -v /a:/b img"
+ },
+ {
+  "name": "curl in a longer name",
+  "input": "libcurl -u a:b my-curl -u a:b",
+  "expected": "libcurl -u a:b my-curl -u a:b"
+ },
+ {
+  "name": "mysql password",
+  "input": "mysql -h db -uroot -ps3cret shop",
+  "expected": "mysql -h db -uroot -p[REDACTED:value] shop"
+ },
+ {
+  "name": "mysql password quoted",
+  "input": "mysqldump -uroot -p'long secret' shop > d.sql",
+  "expected": "mysqldump -uroot -p'[REDACTED:value]' shop > d.sql"
+ },
+ {
+  "name": "mariadb password",
+  "input": "mariadb-dump -ps3cret shop",
+  "expected": "mariadb-dump -p[REDACTED:value] shop"
+ },
+ {
+  "name": "mysql inside docker exec",
+  "input": "docker exec db mysql -uroot -ps3cret -e \"select 1\"",
+  "expected": "docker exec db mysql -uroot -p[REDACTED:value] -e \"select 1\""
+ },
+ {
+  "name": "mysql asks for the password",
+  "input": "mysql -uroot -p shop",
+  "expected": "mysql -uroot -p shop"
+ },
+ {
+  "name": "mysql password pointer",
+  "input": "mysql -p$DB_PASS shop; mysql -p\"${DB_PASS}\" shop",
+  "expected": "mysql -p$DB_PASS shop; mysql -p\"${DB_PASS}\" shop"
+ },
+ {
+  "name": "mysql port is not a password",
+  "input": "mysql -h db -P3306 shop",
+  "expected": "mysql -h db -P3306 shop"
+ },
+ {
+  "name": "short option p of another command",
+  "input": "mkdir -pv a/b && ssh -p2222 host",
+  "expected": "mkdir -pv a/b && ssh -p2222 host"
+ },
+ {
+  "name": "token as the user of a git url",
+  "input": "git clone https://A1b2C3d4E5f6G7h8I9j0@git.example.org/o/r.git",
+  "expected": "git clone [REDACTED:url-token]git.example.org/o/r.git"
+ },
+ {
+  "name": "user name in a git url",
+  "input": "git clone https://alice@git.example.org/o/r.git",
+  "expected": "git clone https://alice@git.example.org/o/r.git"
+ },
+ {
+  "name": "at sign in a url path",
+  "input": "see https://example.org/users/@alice-and-more-people",
+  "expected": "see https://example.org/users/@alice-and-more-people"
+ },
+ {
+  "name": "gitlab token",
+  "input": "use glpat-xxxxxxxxxxxxxxxxxxxx here",
+  "expected": "use [REDACTED:gitlab] here"
+ },
+ {
+  "name": "gitlab routable token",
+  "input": "use glpat-xxxxxxxxxxxxxxxxxxxxxxxxxxx.01.xxxxxxxxx here",
+  "expected": "use [REDACTED:gitlab] here"
+ },
+ {
+  "name": "gitlab deploy token in a url",
+  "input": "https://u:gldt-xxxxxxxxxxxxxxxxxxxx@gitlab.com/o/r",
+  "expected": "[REDACTED:conn-string]gitlab.com/o/r"
+ },
+ {
+  "name": "huggingface token",
+  "input": "login hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx now",
+  "expected": "login [REDACTED:huggingface] now"
+ },
+ {
+  "name": "huggingface identifier",
+  "input": "call hf_hub_download and hf_transfer",
+  "expected": "call hf_hub_download and hf_transfer"
+ },
+ {
+  "name": "aws temporary key",
+  "input": "id ASIAIOSFODNN7EXAMPLE here",
+  "expected": "id [REDACTED:aws] here"
  }
 ]

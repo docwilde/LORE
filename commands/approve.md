@@ -4,7 +4,7 @@ argument-hint: <id>
 allowed-tools: Bash
 ---
 
-Read `"${CLAUDE_PLUGIN_ROOT}/bin/lore" pending show <id>` and show the complete
+Read `lore pending show <id>` and show the complete
 proposal, destination and resulting memory usage. Verify checkable claims against
 their source before recommending acceptance. Explain any conflict or provenance
 warning. Approval must bind the proposal's current SHA-256 and inode; changed
@@ -23,3 +23,5 @@ stage the replacement for its own review, or, when the user asked for the change
 in this live session, write the corrected entry directly with `memory add` or
 `memory replace`, say so, and put the original among the rejections. Never
 substitute a direct curated write silently.
+
+If Bash does not find `lore`, run `"${CLAUDE_PLUGIN_ROOT}/bin/lore"` instead.

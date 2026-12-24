@@ -29,6 +29,10 @@ __all__ = [
     'HEADER_SECRET',
     'FLAG_SECRET_QUOTED',
     'FLAG_SECRET',
+    'CURL_USER_QUOTED',
+    'CURL_USER',
+    'MYSQL_PASS_QUOTED',
+    'MYSQL_PASS',
     'KV_SECRET_QUOTED',
     'KV_SECRET',
     'REFERENCE_SHAPES',
@@ -59,9 +63,15 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     # base64 rule, which redacted the body and left `sk-proj_` standing --
     # and, under 40 characters of body, left the whole key standing.
     ("api-key", re.compile(r"sk-[A-Za-z0-9_-]{16,}")),
-    ("aws", re.compile(r"AKIA[A-Z0-9]{16}")),
+    # AKIA: a long-term access key. ASIA: a temporary one.
+    ("aws", re.compile(r"A(?:KIA|SIA)[A-Z0-9]{16}")),
     ("github-pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}")),
     ("github", re.compile(r"gh[posru]_[A-Za-z0-9]{36,}")),
+    # Personal, deploy, runner, CI job, trigger, feed, SCIM, agent and mail
+    # tokens. A routable one goes on after a dot.
+    ("gitlab", re.compile(
+        r"\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|agent|imt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*")),
+    ("huggingface", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
     ("gcp", re.compile(r"AIza[A-Za-z0-9_-]{35}")),
     ("slack", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
     ("slack-app", re.compile(r"xapp-[0-9]-[A-Za-z0-9-]{20,}")),
@@ -70,6 +80,9 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("cloudflare", re.compile(r"cfat_[A-Za-z0-9]{20,}")),
     ("bearer", re.compile(r"Bearer\s+[A-Za-z0-9._~+/-]{20,}")),
     ("basic-auth", re.compile(r"Basic\s+[A-Za-z0-9+/]{16,}={0,2}")),
+    # `https://TOKEN@host/repo.git`: a token in place of the user name, with no
+    # colon that `conn-string` could go by. Shorter ones are user names.
+    ("url-token", re.compile(r"https?://[A-Za-z0-9_.~%+-]{16,}@(?=[A-Za-z0-9\[])")),
 ]
 
 
@@ -128,6 +141,36 @@ FLAG_SECRET = re.compile(
     r"(?![\"'])(?!--)(\S+)",
     re.IGNORECASE,
 )
+
+# Commands that take a password in a short option.
+#
+#   * CURL_USER[_QUOTED]. `curl -u name:password`, also `-sSu`, `--user` and
+#     `--proxy-user`. The name stays. Only after `curl` on the same line:
+#     `docker run -u 1000:1000` is no secret.
+#   * MYSQL_PASS[_QUOTED]. `mysql -pPASSWORD`, `mysqldump`, `mariadb-dump` and
+#     so on. The password follows `-p` with no space: `-p name` asks for one.
+#
+# _to_option goes from the command to its option without passing the same
+# command again, so that no part of a line is read twice.
+def _to_option(command: str) -> str:
+    return r"(?:\\\r?\n|(?!" + command + r")[^\r\n])*?"
+
+
+_CURL = r"(?<![\w-])curl(?![\w-])"
+_CURL_USER = (
+    r"(" + _CURL + _to_option(_CURL) +
+    r"(?<![\w-])(?:-[sSkLfiIvgGnNOJjlRaZ#0-46]*[uU]|--(?:proxy-)?user(?![\w-])))"
+    r"((?:[ \t]*(?:\\\r?\n[ \t]*)?|=))"
+)
+CURL_USER_QUOTED = re.compile(
+    _CURL_USER + r"([\"'])([^:\"'\r\n]*:)((?:\\.|(?!\3)[^\\\r\n])*)\3"
+)
+CURL_USER = re.compile(_CURL_USER[:-1] + r"(?![\"'])[^\s:]*:)(\S+)")
+
+_MYSQL = r"(?<![\w-])(?:mysql|mariadb)"
+_MYSQL_PASS = r"(" + _MYSQL + r"[\w-]*(?![\w-])" + _to_option(_MYSQL) + r"(?<=\s))(-p)"
+MYSQL_PASS_QUOTED = re.compile(_MYSQL_PASS + r"([\"'])((?:\\.|(?!\3)[^\\\r\n])*)\3")
+MYSQL_PASS = re.compile(_MYSQL_PASS + r"(?![\"'])(\S+)")
 
 # `<key-ish name> = <value>` in any of the spellings a transcript actually
 # carries. Three things this has to get right, each of which it used to get
@@ -250,7 +293,8 @@ def _is_ssh_fingerprint(m: re.Match) -> bool:
 _MARKER_KINDS = frozenset(
     {kind for kind, _ in SECRET_PATTERNS}
     | {"KV_SECRET_QUOTED", "KV_SECRET", "COOKIE_HEADER", "HEADER_SECRET",
-       "FLAG_SECRET_QUOTED", "FLAG_SECRET", "HEX_RUN", "HEX_KEY", "BASE64_RUN",
+       "FLAG_SECRET_QUOTED", "FLAG_SECRET", "CURL_USER_QUOTED", "CURL_USER",
+       "MYSQL_PASS_QUOTED", "MYSQL_PASS", "HEX_RUN", "HEX_KEY", "BASE64_RUN",
        "value", "hex", "base64", "cookie"}
 )
 
@@ -298,6 +342,13 @@ def _flag_quoted_sub(m: re.Match) -> str:
     if not value.strip() or any(pat.fullmatch(value) for pat in REFERENCE_SHAPES):
         return m.group(0)
     return f"{key}{sep}{quote}[REDACTED:value]{quote}"
+
+
+def _curl_quoted_sub(m: re.Match) -> str:
+    key, sep, quote, user, value = m.groups()
+    if not value.strip() or any(pat.fullmatch(value) for pat in REFERENCE_SHAPES):
+        return m.group(0)
+    return f"{key}{sep}{quote}{user}[REDACTED:value]{quote}"
 
 
 def _cookie_sub(m: re.Match) -> str:
@@ -352,6 +403,10 @@ def scrub_secrets(text: str) -> str:
     text = HEADER_SECRET.sub(_kv_sub, text)
     text = FLAG_SECRET_QUOTED.sub(_flag_quoted_sub, text)
     text = FLAG_SECRET.sub(_kv_sub, text)
+    text = CURL_USER_QUOTED.sub(_curl_quoted_sub, text)
+    text = CURL_USER.sub(_kv_sub, text)
+    text = MYSQL_PASS_QUOTED.sub(_flag_quoted_sub, text)
+    text = MYSQL_PASS.sub(_kv_sub, text)
     text = KV_SECRET_QUOTED.sub(_quoted_kv_sub, text)
     text = KV_SECRET.sub(_kv_sub, text)
     text = HEX_RUN.sub("[REDACTED:hex]", text)

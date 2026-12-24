@@ -134,19 +134,25 @@ fn review_one(cfg: &Config, req: &Value) -> Result<Value> {
         return Ok(json!({"prompt":job.prompt(),"session_id":job.session_id()}));
     }
     let response = provider(cfg, req, job.prompt(), Role::Deriver)?;
-    let result = crate::review::process_result(cfg, &job, &response)?;
+    let mut result = crate::review::process_result(cfg, &job, &response)?;
     if result["beliefs"]["derived"].as_u64().unwrap_or(0) > 0
         && req["defer_dream"] != true
         && !cfg
             .var("LORE_DEFER_DREAM")
             .is_ok_and(|s| !matches!(s.as_str(), "" | "0"))
     {
-        if let Some(dream) =
-            crate::dream::build(cfg, gate::cwd(req)?, &auth).map_err(|_| Error::MayHaveApplied)?
-        {
-            let response = provider(cfg, req, dream.prompt(), Role::Dreamer)
-                .map_err(|_| Error::MayHaveApplied)?;
-            crate::dream::process(cfg, &dream, &response).map_err(|_| Error::MayHaveApplied)?;
+        // The review has landed, whatever becomes of this. Pairs that are not
+        // settled now come up again in the next dream.
+        let dreamt = (|| {
+            if let Some(dream) = crate::dream::build(cfg, gate::cwd(req)?, &auth)? {
+                let response = provider(cfg, req, dream.prompt(), Role::Dreamer)?;
+                crate::dream::process(cfg, &dream, &response)?;
+            }
+            Ok::<(), Error>(())
+        })();
+        if let Err(error) = dreamt {
+            eprintln!("lore-rs: the review is saved, the dream after it failed: {}", error.code());
+            result["dream"] = json!({"error":error.code()});
         }
     }
     let conn = store::connect(cfg).map_err(|_| Error::MayHaveApplied)?;
@@ -214,9 +220,8 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
         }
     }
     let (file, proof) = crate::review::snapshot_source(path)?;
-    let count = format
-        .parse(&file, proof["size"].as_u64().ok_or(Error::InvalidRequest)?)?
-        .len();
+    let messages = format.parse(&file, proof["size"].as_u64().ok_or(Error::InvalidRequest)?)?;
+    let count = messages.len();
     let sid = req["session_id"].as_str().ok_or(Error::InvalidRequest)?;
     let stamp = cfg
         .root
@@ -237,28 +242,29 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
     } else {
         None
     };
-    if req["incremental"] == true && req["full"] != true {
-        let previous: Value = if stamp.try_exists()? {
-            serde_json::from_slice(&files::read_regular(&stamp, 4096)?)
-                .map_err(|_| Error::InvalidRequest)?
-        } else {
-            json!({})
-        };
+    // How many messages of this session an earlier review has read.
+    let seen = || -> Result<usize> {
+        if !stamp.try_exists()? {
+            return Ok(0);
+        }
+        let previous: Value = serde_json::from_slice(&files::read_regular(&stamp, 4096)?)
+            .map_err(|_| Error::InvalidRequest)?;
         let previous_size = previous["size"].as_u64().unwrap_or(0);
         let previous_count = previous["count"].as_u64().unwrap_or(0) as usize;
-        let lo = if previous_size <= proof["size"].as_u64().unwrap_or(0)
+        let same = previous_size <= proof["size"].as_u64().unwrap_or(0)
             && previous_count <= count
             && previous["sha256"].as_str().is_some_and(|hash| {
                 watermark_hash(format, &file, previous_size).is_ok_and(|actual| hash == actual)
-            }) {
-            previous_count
-        } else {
-            0
-        };
-        if lo == count {
-            return Ok(json!({"skipped":true,"reason":"no_new_messages"}));
-        }
-        req["span"] = json!([lo, count]);
+            });
+        Ok(if same { previous_count } else { 0 })
+    };
+    let incremental = req["incremental"] == true && req["full"] != true;
+    let lo = if incremental { seen()? } else { seen().unwrap_or(0) };
+    if incremental && lo == count {
+        return Ok(json!({"skipped":true,"reason":"no_new_messages"}));
+    }
+    if req["full"] != true {
+        req["span"] = json!([if incremental { lo } else { 0 }, count]);
     }
     if req.get("expected_source").is_none() {
         // A caller that names the provider's thread relies on the whole
@@ -288,6 +294,16 @@ pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
             &serde_json::to_vec(&watermark).map_err(|_| Error::MayHaveApplied)?,
         )
         .map_err(|_| Error::MayHaveApplied)?;
+        // Counted here, so that a failed or repeated review counts no use twice.
+        let auth = Authority::Derived {
+            agent: "lore-review".into(),
+            engine: req["engine"].as_str().unwrap_or("claude").into(),
+        };
+        for new in messages[lo..].chunks(20000) {
+            if let Err(error) = crate::skills::record_usage(cfg, new, &auth) {
+                eprintln!("lore-rs: the review is saved, skill uses are not: {}", error.code());
+            }
+        }
     }
     Ok(result)
 }
@@ -750,8 +766,13 @@ pub fn audit(cfg: &Config, req: &Value) -> Result<Value> {
             )
         } else if let Some(token) = tokens.find(&claim) {
             let token = token.as_str().trim_end_matches(['.', ',', ';', ':']);
+            // The folder may be anyone's. Its git configuration can name a
+            // program to start and a remote to fetch missing objects from.
             let mut child = Command::new("git")
-                .args(["grep", "-q", "-F", "-e", token, "--"])
+                .args(["-c", "core.fsmonitor=false", "grep", "--no-textconv"])
+                .args(["--no-recurse-submodules", "-q", "-F", "-e", token, "--"])
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_OPTIONAL_LOCKS", "0")
                 .current_dir(cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -931,9 +952,51 @@ fn resolve(raw: &str, known: &BTreeSet<String>) -> Result<String> {
         _ => Err(Error::AmbiguousMatch),
     }
 }
+/// Folders that sync made for projects it knew no checkout of. No session reads
+/// them until `lore project move` files them under the checkout.
+pub(crate) fn synced_without_checkout(cfg: &Config, conn: &Connection) -> Result<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT project_key,slug,(SELECT count(*) FROM beliefs WHERE subject='project:'||slug)
+         FROM sync_projects WHERE slug LIKE 'sync-%' ORDER BY slug LIMIT 1000",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut waiting = Vec::new();
+    for (key, slug, beliefs) in rows {
+        let memory = memory::read_entries(&Scope::Project.path(cfg, &slug)?)?.len();
+        let filemap = memory::read_entries(&crate::filemap::path(cfg, &slug)?)?.len();
+        if memory + filemap > 0 || beliefs > 0 {
+            waiting.push(json!({"slug":slug,"project_key":crate::scrub::scrub(&key)?,"memory":memory,"filemap":filemap,"beliefs":beliefs}));
+        }
+    }
+    Ok(waiting)
+}
 pub fn resolve_destination(cfg: &Config, raw: &str) -> Result<String> {
     let conn = store::connect(cfg)?;
     resolve(raw, &known(cfg, &conn)?)
+}
+/// Projects that only a staged proposal names, one from another machine for
+/// example.
+fn staged_projects(cfg: &Config) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for id in crate::pending::ids(cfg)? {
+        let path = cfg.root.join("pending").join(format!("{id}.json"));
+        let Ok(proposal) = crate::pending::snapshot(&path) else {
+            continue;
+        };
+        let subject = proposal.item["subject"].as_str().and_then(|s| s.strip_prefix("project:"));
+        found.extend(
+            [proposal.item["project"].as_str(), subject]
+                .into_iter()
+                .flatten()
+                .filter(|slug| config::valid_slug(slug))
+                .map(str::to_owned),
+        );
+    }
+    Ok(found)
 }
 pub fn relocate(cfg: &Config, req: &Value, p: &[String], auth: &Authority) -> Result<Value> {
     let old = req["old"]
@@ -964,7 +1027,10 @@ pub fn relocate(cfg: &Config, req: &Value, p: &[String], auth: &Authority) -> Re
     let source = if bare {
         old.into()
     } else {
-        resolve(old, &projects)?
+        match resolve(old, &projects) {
+            Err(Error::NoMatch) => resolve(old, &staged_projects(cfg)?)?,
+            found => found?,
+        }
     };
     if !bare && source == target {
         return Err(Error::InvalidRequest);
@@ -1019,15 +1085,23 @@ pub fn relocate(cfg: &Config, req: &Value, p: &[String], auth: &Authority) -> Re
     report["beliefs"] = json!(count);
     report["duplicates_superseded"] = json!(duplicates);
     if !bare {
-        for table in ["belief_evidence", "sessions", "msg", "reviewed"] {
+        // An external event keeps the project it was appended under: its table
+        // refuses updates, and it is found by its session.
+        for table in [
+            "belief_evidence", "sessions", "msg", "reviewed", "tool_actions", "tool_observations",
+        ] {
+            if !tx.table_exists(None::<&str>, table)? {
+                continue;
+            }
             let n = tx.query_row(
                 &format!("SELECT count(*) FROM {table} WHERE project=?"),
                 [&source],
                 |r| r.get::<_, i64>(0),
             )?;
             if !dry {
+                // The target can already hold the same observation.
                 tx.execute(
-                    &format!("UPDATE {table} SET project=? WHERE project=?"),
+                    &format!("UPDATE OR IGNORE {table} SET project=? WHERE project=?"),
                     params![target, source],
                 )?;
             }
@@ -1039,10 +1113,7 @@ pub fn relocate(cfg: &Config, req: &Value, p: &[String], auth: &Authority) -> Re
             |r| r.get::<_, i64>(0),
         )?;
         if !dry {
-            tx.execute(
-                "UPDATE sync_projects SET slug=? WHERE slug=?",
-                params![target, source],
-            )?;
+            store::move_project_keys(&tx, &source, &target)?;
         }
         report["sync_projects"] = json!(mappings);
     }
@@ -1056,6 +1127,11 @@ pub fn relocate(cfg: &Config, req: &Value, p: &[String], auth: &Authority) -> Re
     }
     let mut left = Vec::new();
     let mut pending = 0;
+    // Which folder holds a project is this machine's own affair. On others the
+    // project has a folder of theirs, and its key has moved along here.
+    let mut local = cfg.clone();
+    local.sync.enabled = false;
+    let cfg = &local;
     let pdir = cfg.root.join("pending");
     for name in names(&pdir).map_err(|error| if dry { error } else { Error::MayHaveApplied })? {
         if !name.to_str().is_some_and(|s| s.ends_with(".json")) {
@@ -1069,8 +1145,11 @@ pub fn relocate(cfg: &Config, req: &Value, p: &[String], auth: &Authority) -> Re
             let mut item: Value =
                 serde_json::from_slice(&raw).map_err(|_| Error::InvalidRequest)?;
             if item["project"] != source && item["origin_project"] != source
-                && item["source_project"] != source {
+                && item["source_project"] != source && item["subject"] != old_subject {
                 return Ok(false);
+            }
+            if item["subject"] == old_subject {
+                item["subject"] = json!(new_subject);
             }
             for key in ["project", "origin_project", "source_project"] {
                 if item[key] == source {
@@ -1186,11 +1265,35 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
     if req["all"] != true && req["index"] != true && req["beliefs"] != true {
         return Err(Error::InvalidRequest);
     }
+    if req["dry_run"] == true {
+        let conn = store::read_only(cfg)?;
+        let mut plan = json!({});
+        for table in reset_tables(&conn, req)? {
+            if conn.table_exists(None::<&str>, &table)? {
+                plan[&table] = json!(conn.query_row(
+                    &format!("SELECT count(*) FROM \"{table}\""),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?);
+            }
+        }
+        return Ok(json!({"dry_run":true,"would_drop":plan,"curated_memory_preserved":true}));
+    }
     let mut conn = store::connect(cfg)?;
     let backup = crate::sync_admin::backup(cfg, &conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tables = reset_tables(&tx, req)?;
+    for table in &tables {
+        tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\""))?;
+    }
+    tx.commit()?;
+    drop(conn);
+    store::connect(cfg).map_err(|_| Error::MayHaveApplied)?;
+    Ok(json!({"dropped":tables,"backup":backup,"curated_memory_preserved":true}))
+}
+fn reset_tables(conn: &Connection, req: &Value) -> Result<Vec<String>> {
     let tables = if req["all"] == true {
-        let mut stmt=tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'msg_%' AND name NOT LIKE 'belief_fts_%' AND name NOT LIKE 'tool_action_fts_%' ORDER BY name LIMIT 101")?;
+        let mut stmt=conn.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'msg_%' AND name NOT LIKE 'belief_fts_%' AND name NOT LIKE 'tool_action_fts_%' ORDER BY name LIMIT 101")?;
         let names = stmt
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1206,6 +1309,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
                     "msg",
                     "sessions",
                     "files",
+                    "index_prefix",
                     "codex_files",
                     "index_refused",
                     "tool_action_fts",
@@ -1225,6 +1329,7 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
                     "belief_evidence",
                     "belief_call_evidence",
                     "dream_reviewed",
+                    "sync_belief_aliases",
                     "beliefs",
                 ]
                 .map(String::from),
@@ -1239,12 +1344,8 @@ pub fn reset(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
         {
             return Err(Error::InvalidRequest);
         }
-        tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\""))?;
     }
-    tx.commit()?;
-    drop(conn);
-    store::connect(cfg).map_err(|_| Error::MayHaveApplied)?;
-    Ok(json!({"dropped":tables,"backup":backup,"curated_memory_preserved":true}))
+    Ok(tables)
 }
 pub fn motd(cfg: &Config, req: &Value) -> Result<Value> {
     let conn = store::connect(cfg)?;
@@ -1287,6 +1388,44 @@ pub fn statusline(cfg: &Config) -> Result<Value> {
         .unwrap_or(0);
     Ok(json!(format!("lore {beliefs} beliefs · {pending} pending")))
 }
+/// The rules that let Claude Code run everyday `lore` commands without asking,
+/// and the rule of earlier versions that they replace. They name the bare
+/// command, which Claude Code finds in the plugin's `bin`: a path would hold
+/// the plugin version, and a wildcard there matches any other subcommand.
+pub(crate) fn permissions() -> Result<(Vec<Value>, Vec<Value>)> {
+    let rules: Value =
+        serde_json::from_str(include_str!("permissions.json")).map_err(|_| Error::Unavailable)?;
+    let list = |key: &str| rules[key].as_array().cloned().ok_or(Error::Unavailable);
+    Ok((list("allow")?, list("replaced")?))
+}
+/// What setup changes in Claude Code's settings. Returns the rules it replaced.
+fn wire(settings: &mut Value) -> Result<Vec<Value>> {
+    if !settings.is_object() {
+        return Err(Error::InvalidRequest);
+    }
+    settings["autoMemoryEnabled"] = json!(false);
+    if settings.get("permissions").is_none() {
+        settings["permissions"] = json!({});
+    }
+    if !settings["permissions"].is_object() {
+        return Err(Error::InvalidRequest);
+    }
+    if settings["permissions"].get("allow").is_none() {
+        settings["permissions"]["allow"] = json!([]);
+    }
+    let allow = settings["permissions"]["allow"]
+        .as_array_mut()
+        .ok_or(Error::InvalidRequest)?;
+    let (rules, old) = permissions()?;
+    let replaced = old.into_iter().filter(|rule| allow.contains(rule)).collect::<Vec<_>>();
+    allow.retain(|rule| !replaced.contains(rule));
+    for rule in rules {
+        if !allow.contains(&rule) {
+            allow.push(rule);
+        }
+    }
+    Ok(replaced)
+}
 pub fn teardown(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
     let dry = req["dry_run"] == true;
     if !dry && !auth.may_write() {
@@ -1317,6 +1456,13 @@ pub fn teardown(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
         settings["autoMemoryEnabled"] = json!(true);
         if let Some(env) = settings["env"].as_object_mut() {
             env.retain(|k, _| !k.starts_with("LORE_"));
+        }
+        if let Some(allow) = settings
+            .pointer_mut("/permissions/allow")
+            .and_then(Value::as_array_mut)
+        {
+            let (rules, old) = permissions()?;
+            allow.retain(|rule| !rules.contains(rule) && !old.contains(rule));
         }
         saved_settings = Some(settings);
     }
@@ -1426,26 +1572,7 @@ pub fn setup(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
     } else {
         json!({})
     };
-    if !settings.is_object() {
-        return Err(Error::InvalidRequest);
-    }
-    settings["autoMemoryEnabled"] = json!(false);
-    if settings.get("permissions").is_none() {
-        settings["permissions"] = json!({})
-    }
-    if !settings["permissions"].is_object() {
-        return Err(Error::InvalidRequest);
-    }
-    if settings["permissions"].get("allow").is_none() {
-        settings["permissions"]["allow"] = json!([])
-    }
-    let allow = settings["permissions"]["allow"]
-        .as_array_mut()
-        .ok_or(Error::InvalidRequest)?;
-    let permission = "Bash(*/plugins/*/bin/lore *)";
-    if !allow.iter().any(|p| p == permission) {
-        allow.push(json!(permission));
-    }
+    let mut replaced = wire(&mut settings)?;
     let mut candidates = Vec::new();
     let source = cfg.projects.join(&slug).join("memory");
     for name in names(&source)? {
@@ -1503,25 +1630,7 @@ pub fn setup(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
             serde_json::from_slice::<Value>(&before).map_err(|_| Error::InvalidRequest)?
         };
         let mut merged = current;
-        if !merged.is_object() {
-            return Err(Error::InvalidRequest);
-        }
-        merged["autoMemoryEnabled"] = json!(false);
-        if merged.get("permissions").is_none() {
-            merged["permissions"] = json!({});
-        }
-        if !merged["permissions"].is_object() {
-            return Err(Error::InvalidRequest);
-        }
-        if merged["permissions"].get("allow").is_none() {
-            merged["permissions"]["allow"] = json!([]);
-        }
-        let permissions = merged["permissions"]["allow"]
-            .as_array_mut()
-            .ok_or(Error::InvalidRequest)?;
-        if !permissions.iter().any(|p| p == permission) {
-            permissions.push(json!(permission));
-        }
+        replaced = wire(&mut merged)?;
         files::atomic_write(
             &settings_path,
             &serde_json::to_vec_pretty(&merged).map_err(|_| Error::Unavailable)?,
@@ -1539,7 +1648,7 @@ pub fn setup(cfg: &Config, req: &Value, auth: &Authority) -> Result<Value> {
         crate::index::index(cfg, &json!({"force":false})).map_err(|_| Error::MayHaveApplied)?;
     }
     Ok(
-        json!({"root":cfg.root,"settings":settings_path,"auto_memory_enabled":false,"permission":permission,"migration_candidates":candidates,"staged":staged,"dry_run":dry,"backlog_command":"lore backfill --list","restart_required":!dry}),
+        json!({"root":cfg.root,"settings":settings_path,"auto_memory_enabled":false,"permissions":permissions()?.0,"replaced_permissions":replaced,"migration_candidates":candidates,"staged":staged,"dry_run":dry,"backlog_command":"lore backfill --list","restart_required":!dry}),
     )
 }
 pub fn belief_list(cfg: &Config, req: &Value, search: bool) -> Result<Value> {

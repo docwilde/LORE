@@ -198,7 +198,8 @@ def cmd_sync_status(args) -> int:
             print("peers:        none configured")
         return 0
     max_seq = conn.execute(
-        "SELECT coalesce(max(seq), 0) FROM sync_ops WHERE machine_id = ?", (machine_id,)
+        "SELECT coalesce(max(seq), 0) FROM sync_ops WHERE machine_id = ?"
+        " AND applied != 2", (machine_id,)
     ).fetchone()[0]
     for peer, pushed_seq, cursor, last_push, last_pull, last_error in peers:
         error = f"  ERROR: {last_error}" if last_error else ""
@@ -318,6 +319,25 @@ def config_env_write(var: str, value: "str | None", *, secret: bool = False) -> 
     return 0
 
 
+def person_only(var: str) -> bool:
+    """Settings that name a program LORE starts, open the write gate, or say
+    who gets this machine's memory and whose operations it applies. The native
+    carrier has the same list (`person_only` in standalone.rs)."""
+    return (var.endswith("_BIN") or var.startswith("LORE_TEAM_")
+            or var in ("LORE_RS", "LORE_NATIVE_CACHE", "LORE_WRITE_GATE",
+                       "LORE_SYNC_URL", "LORE_SYNC_AUTH", "LORE_SYNC_TOKEN",
+                       "LORE_SYNC_HMAC_KEY", "LORE_SYNC_PEER", "LORE_SYNC_PEER_SECRET",
+                       "LORE_SYNC_PEER_AUTH", "LORE_SYNC_PEER_ALLOW"))
+
+
+def refused_to_agent(var: str) -> bool:
+    if not person_only(var) or writer_class() == WRITER_TERMINAL:
+        return False
+    print(f"only a person can change {var}: run this in your own terminal",
+          file=sys.stderr)
+    return True
+
+
 # Every class the op log knows, in the order `lore sync classes` prints them:
 # the six that are on by default (sync_oplog.DEFAULT_SYNC_CLASSES) and the
 # four sync.md's Configuration table lists as opt-in.
@@ -337,6 +357,8 @@ def cmd_sync_login(args) -> int:
     if not token:
         print("sync login: no token given — `lore sync login <token>`",
               file=sys.stderr)
+        return 1
+    if refused_to_agent("LORE_SYNC_TOKEN"):
         return 1
     rc = config_env_write("LORE_SYNC_TOKEN", token, secret=True)
     if rc:
@@ -400,6 +422,8 @@ def cmd_sync_classes(args) -> int:
 
 def cmd_config(args) -> int:
     ccmd = getattr(args, "ccmd", None)
+    if ccmd in ("set", "unset") and refused_to_agent(args.var):
+        return 1
     if ccmd == "set":
         return config_env_write(args.var, args.value)
     if ccmd == "unset":
@@ -541,6 +565,19 @@ def render_export(scope: str, slug: str, entries: list[str]) -> str:
     )
 
 
+# The permission rules `lore setup` adds, so that Claude Code runs everyday
+# `lore` commands without asking, and the one rule of earlier versions. The
+# native carrier has the same list in rust/lore-core/src/permissions.json.
+SETUP_PERMISSIONS = ("Bash(*/plugins/*/bin/lore *)", "Bash(lore pending)") + tuple(
+    f"Bash(lore {command} *)" for command in (
+        "memory show", "memory entries", "memory list", "memory usage", "memory review",
+        "memory add", "memory replace", "memory remove", "memory move",
+        "filemap show", "filemap add", "filemap replace", "filemap remove",
+        "belief list", "belief search", "belief show", "belief review", "belief edges",
+        "belief add", "belief retract", "search", "session", "ask", "status", "doctor",
+        "pending list", "pending page", "pending show"))
+
+
 def cmd_teardown(args) -> int:
     """Hand memory back to the built-in system; leave nothing load-bearing behind.
 
@@ -549,8 +586,8 @@ def cmd_teardown(args) -> int:
     project's built-in auto-memory dir (user scope files under the CURRENT
     project — built-in memory has no global tier to receive it), with a pointer
     appended to an existing MEMORY.md so the next session actually finds it;
-    (b) autoMemoryEnabled goes back to true and the LORE_* env keys setup added
-    disappear from ~/.claude/settings.json; (c) what stays on disk is printed
+    (b) autoMemoryEnabled goes back to true and the LORE_* env keys and the
+    permission rules setup added disappear from ~/.claude/settings.json; (c) what stays on disk is printed
     with the one-liner to remove it — deleting state.db is the user's call,
     never this command's. Idempotent: exports overwrite their own previous
     output, the pointer appends once, settings writes are skipped when already
@@ -619,13 +656,21 @@ def cmd_teardown(args) -> int:
     if isinstance(settings, dict):
         env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
         lore_keys = sorted(k for k in env if k.startswith("LORE_"))
+        permissions = settings.get("permissions")
+        allow = permissions.get("allow") if isinstance(permissions, dict) else None
+        rules = [rule for rule in allow if rule in SETUP_PERMISSIONS] \
+            if isinstance(allow, list) else []
         needs_flip = settings.get("autoMemoryEnabled") is not True
         if needs_flip:
             print(f"{dry}set autoMemoryEnabled: true in {settings_path}")
         for k in lore_keys:
             print(f"{dry}remove env.{k} from {settings_path}")
-        if not args.dry_run and (needs_flip or lore_keys):
+        if rules:
+            print(f"{dry}remove {len(rules)} lore permission rule(s) from {settings_path}")
+        if not args.dry_run and (needs_flip or lore_keys or rules):
             settings["autoMemoryEnabled"] = True
+            if rules:
+                permissions["allow"] = [rule for rule in allow if rule not in rules]
             for k in lore_keys:
                 del settings["env"][k]
             settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
@@ -680,7 +725,8 @@ def cmd_reset(args) -> int:
               f" / {n_files} file stamps.")
     if args.beliefs:
         n_bel, n_ev = count("beliefs"), count("belief_evidence")
-        for t in ("beliefs", "belief_evidence", "belief_fts", "dream_reviewed"):
+        for t in ("beliefs", "belief_evidence", "belief_fts", "dream_reviewed",
+                  "sync_belief_aliases"):
             conn.execute(f"DROP TABLE IF EXISTS {t}")
         print(f"beliefs reset — dropped {n_bel} beliefs / {n_ev} evidence rows.")
     conn.commit()

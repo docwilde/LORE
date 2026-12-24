@@ -75,6 +75,81 @@ fn resign_preserves_foreign_ops_and_backs_up_own_unsigned() {
         1
     );
 }
+/// Somebody else's operation under this machine's id, with a signature that
+/// does not verify here.
+fn claimed_op(machine: &str, id: &str, seq: i64) -> Value {
+    json!({"op_id":id,"machine_id":machine,"machine_seq":seq,"lamport":3,"class":"memory","op":"add","project_key":null,"payload":{"text":format!("claimed {id}"),"via":"direct","writer":"terminal"},"mac":null,"created":"2026-09-28T00:00:00Z"})
+}
+fn own_memory_op(cfg: &Config, text: &str) -> lore_core::Result<i64> {
+    let mut conn = store::connect(cfg)?;
+    let tx = conn.transaction()?;
+    store::append_op(cfg, &tx, "memory", "add", None, &json!({"text":text}))?;
+    let seq = tx.query_row(
+        "SELECT machine_seq FROM sync_ops ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.commit()?;
+    Ok(seq)
+}
+#[test]
+fn an_unverified_op_under_this_machines_id_is_never_signed_counted_or_approved() {
+    let (_t, cfg) = config();
+    assert_eq!(own_memory_op(&cfg, "one").unwrap(), 1);
+    let conn = store::connect(&cfg).unwrap();
+    let machine = store::machine_id(&conn).unwrap();
+    let ops = [
+        claimed_op(&machine, "claimed-next", 2),
+        claimed_op(&machine, "claimed-last", i64::MAX),
+    ];
+    assert_eq!(
+        lore_core::sync_apply::apply_ops(&cfg, &ops).unwrap()["unverified"],
+        2
+    );
+    // The next own write takes the next own number.
+    assert_eq!(own_memory_op(&cfg, "two").unwrap(), 2);
+    let report = sync_admin::resign(&cfg, true, true).unwrap();
+    assert_eq!(report["own_total"], 2);
+    assert_eq!(report["resigned"], 0);
+    // A person can judge the text, not who wrote it: approval would make the
+    // operation one of this machine's own.
+    let reviewer = Authority::HumanReview {
+        agent: "fixture".into(),
+        engine: "test".into(),
+    };
+    for op in &ops {
+        assert_eq!(
+            lore_core::sync_apply::approve(&cfg, op, &reviewer),
+            Err(lore_core::Error::Untrusted)
+        );
+    }
+    let unsigned: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sync_ops WHERE applied=2 AND mac IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unsigned, 2);
+    assert!(!cfg.root.join("USER.md").exists());
+    assert_eq!(own_memory_op(&cfg, "three").unwrap(), 3);
+    // The proposal says why it can only be rejected.
+    for id in lore_core::pending::ids(&cfg).unwrap() {
+        let raw = std::fs::read(cfg.root.join(format!("pending/{id}.json"))).unwrap();
+        let item: Value = serde_json::from_slice(&raw).unwrap();
+        assert!(item["reason"].as_str().unwrap().contains("this machine's own id"), "{item}");
+    }
+}
+#[test]
+fn own_ops_restored_from_a_hub_still_continue_the_machines_numbering() {
+    let (_t, cfg) = config();
+    let conn = store::connect(&cfg).unwrap();
+    let machine = store::machine_id(&conn).unwrap();
+    let mut op = claimed_op(&machine, "restored", 7);
+    op["mac"] = json!(lore_core::sync_apply::compute_mac(&op, KEY).unwrap());
+    assert_eq!(lore_core::sync_apply::apply_ops(&cfg, &[op]).unwrap()["applied"], 1);
+    assert_eq!(own_memory_op(&cfg, "after the restore").unwrap(), 8);
+}
 #[test]
 fn resign_refuses_unsigned_rows_the_receiver_cannot_accept() {
     let (_t, cfg) = config();
@@ -438,6 +513,71 @@ fn project_relocation_reports_cap_failure_and_preserves_provenance_on_retry() {
         lore_core::Error::Untrusted
     );
 }
+#[test]
+fn project_relocation_carries_proposals_calls_and_overlapping_memory() {
+    let (t, cfg) = config();
+    let (old, new) = (t.path().join("old"), t.path().join("new"));
+    std::fs::create_dir(&old).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    let (source, target) = (
+        lore_core::config::project_slug(&old),
+        lore_core::config::project_slug(&new),
+    );
+    // The second entry is part of the first one.
+    for text in ["Builds take two jobs on the server", "Builds take two jobs"] {
+        let request = json!({"cwd":old,"scope":"project","action":"add","text":text});
+        memory::direct_action(&cfg, &request, &interactive()).unwrap();
+    }
+    for item in [
+        json!({"kind":"belief","claim":"The server is slow","subject":format!("project:{source}"),"project":source}),
+        json!({"kind":"belief","claim":"Older ones name no project","subject":format!("project:{source}")}),
+    ] {
+        lore_core::gate::stage(&cfg, &item, &interactive()).unwrap();
+    }
+    for command in [["index"].as_slice(), &["tool-evidence", "list"]] {
+        assert!(native(&t, &cfg, command).status.success());
+    }
+    let conn = store::connect(&cfg).unwrap();
+    // Both checkouts have been opened, so both have a key.
+    store::record_project(&conn, &old).unwrap();
+    store::record_project(&conn, &new).unwrap();
+    conn.execute("INSERT INTO msg(session_id,project,ts,role,content) VALUES('s',?,'','user','words')", [&source]).unwrap();
+    conn.execute("INSERT INTO tool_actions(session_id,call_id,project,transcript,tool,action,call_line,call_ref) VALUES('s','c',?,'t','Bash','cargo test',1,'c1')", [&source]).unwrap();
+    conn.execute("INSERT INTO tool_observations(project,source,engine,session_id,call_id,tool,outcome) VALUES(?,'hook','claude','s','c','Bash','success')", [&source]).unwrap();
+
+    let request = json!({"cwd":new,"old":source,"new":new});
+    let moved = lore_core::standalone_ops::relocate(&cfg, &request, &[], &interactive()).unwrap();
+    assert_eq!(moved["left"], json!([]), "{moved}");
+    let path = memory::Scope::Project.path(&cfg, &target).unwrap();
+    assert_eq!(
+        memory::read_entries(&path).unwrap(),
+        ["Builds take two jobs", "Builds take two jobs on the server"]
+    );
+    let staged = lore_core::pending::list(&cfg, &json!({"cwd":new,"limit":50})).unwrap();
+    assert_eq!(staged.as_array().unwrap().len(), 2, "{staged}");
+    for table in ["msg", "tool_actions", "tool_observations"] {
+        let project: String = conn
+            .query_row(&format!("SELECT project FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(project, target, "{table}");
+        assert_eq!(moved[table], 1);
+    }
+}
+#[test]
+fn a_project_known_only_from_a_proposal_can_be_relocated() {
+    let (t, cfg) = config();
+    let new = t.path().join("new");
+    std::fs::create_dir(&new).unwrap();
+    // As an earlier version filed a proposal from another machine.
+    let foreign = "-home-somebody-fixture";
+    let item = json!({"kind":"memory","action":"add","scope":"project","project":foreign,"text":"A fact"});
+    lore_core::gate::stage(&cfg, &item, &interactive()).unwrap();
+    let request = json!({"cwd":new,"old":foreign,"new":new});
+    let moved = lore_core::standalone_ops::relocate(&cfg, &request, &[], &interactive()).unwrap();
+    assert_eq!(moved["pending"], 1);
+    let staged = lore_core::pending::list(&cfg, &json!({"cwd":new,"limit":50})).unwrap();
+    assert_eq!(staged.as_array().unwrap().len(), 1);
+}
 fn native(t: &tempfile::TempDir, cfg: &Config, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_lore-rs"))
         .args(args)
@@ -454,6 +594,86 @@ fn native(t: &tempfile::TempDir, cfg: &Config, args: &[&str]) -> std::process::O
         .env("TMPDIR", t.path())
         .output()
         .unwrap()
+}
+#[test]
+fn doctor_says_when_a_bare_lore_is_not_this_one() {
+    let (t, cfg) = config();
+    let bin = t.path().join("path");
+    std::fs::create_dir(&bin).unwrap();
+    let program = |text: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::remove_file(bin.join("lore"));
+        std::fs::write(bin.join("lore"), text).unwrap();
+        std::fs::set_permissions(bin.join("lore"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let doctor = || -> Value {
+        let run = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
+            .arg("doctor")
+            .env_clear()
+            .env("HOME", t.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("LORE_ROOT", &cfg.root)
+            .env("CLAUDE_CONFIG_DIR", t.path().join("claude"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        serde_json::from_slice::<Value>(&run.stdout).unwrap()["lore_on_path"].clone()
+    };
+    let own = env!("CARGO_PKG_VERSION");
+    assert_eq!(doctor()["path"], Value::Null);
+    let marker = t.path().join("was-run");
+    program(&format!("#!/bin/sh\ntouch '{}'\necho {own}\n", marker.display()));
+    assert!(doctor()["warning"].as_str().unwrap().contains("not this LORE carrier"));
+    assert!(!marker.exists(), "doctor started it");
+    std::fs::remove_file(bin.join("lore")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_lore-rs"), bin.join("lore")).unwrap();
+    let found = doctor();
+    assert_eq!((&found["version"], &found["warning"]), (&json!(own), &Value::Null));
+    // The plugin was updated, this program was not.
+    let installed = json!({"plugins":{"other@x":[{"version":"1"}],"lore@lore":[{"version":"99.0.0"}]}});
+    let record = t.path().join("claude/plugins/installed_plugins.json");
+    lore_core::files::atomic_write(&record, installed.to_string().as_bytes()).unwrap();
+    let found = doctor();
+    assert_eq!(found["plugin_version"], "99.0.0");
+    assert!(found["warning"].as_str().unwrap().contains("another version"));
+}
+#[test]
+fn reset_dry_run_reports_the_plan_and_changes_nothing() {
+    let (temp, cfg) = config();
+    let conn = store::connect(&cfg).unwrap();
+    conn.execute_batch(
+        "INSERT INTO beliefs(subject,claim,confidence,uid) VALUES('user','Kept by a preview',0.8,'preview-uid');
+         INSERT INTO sessions(session_id,project,cwd,messages) VALUES('preview-session','p','/p',1);
+         INSERT INTO msg(session_id,project,ts,role,content) VALUES('preview-session','p','','user','kept');
+         CREATE TABLE external_events(id INTEGER PRIMARY KEY, note TEXT);
+         INSERT INTO external_events(note) VALUES('cannot be rebuilt from a transcript');",
+    )
+    .unwrap();
+    let rows = || {
+        ["beliefs", "sessions", "msg", "external_events"].map(|table| {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        })
+    };
+    for (scope, table) in [("--index", "external_events"), ("--beliefs", "beliefs")] {
+        let run = native(&temp, &cfg, &["reset", scope, "--dry-run"]);
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let plan: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(rows(), [1; 4], "{scope}: {plan}");
+        assert_eq!(plan["dry_run"], true);
+        assert!(plan["would_drop"].get(table).is_some(), "{scope}: {plan}");
+        assert!(plan.get("dropped").is_none() && plan["backup"].is_null());
+    }
+    let backups = lore_core::files::directory_names(&cfg.root, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|name| name.to_string_lossy().starts_with("state.db.bak-"))
+        .count();
+    assert_eq!(backups, 0);
+    // Without the flag it does what the plan said.
+    let run = native(&temp, &cfg, &["reset", "--beliefs"]);
+    assert!(run.status.success());
+    assert_eq!(rows(), [0, 1, 1, 1]);
 }
 #[test]
 fn detached_project_belief_is_staged_only_for_its_project() {
@@ -494,7 +714,8 @@ fn setup_stages_auto_memory_and_teardown_preserves_existing_preferences_and_over
     )
     .unwrap();
     let settings = t.path().join("claude/settings.json");
-    let baseline = json!({"autoMemoryEnabled":true,"theme":"fixture","permissions":{"allow":["Read"],"deny":["Bash(rm *)"]},"env":{"LORE_OLD":"1","OTHER_PREF":"preserve"}});
+    let broad = "Bash(*/plugins/*/bin/lore *)";
+    let baseline = json!({"autoMemoryEnabled":true,"theme":"fixture","permissions":{"allow":["Read",broad],"deny":["Bash(rm *)"]},"env":{"LORE_OLD":"1","OTHER_PREF":"preserve"}});
     lore_core::files::atomic_write(&settings, baseline.to_string().as_bytes()).unwrap();
     lore_core::files::atomic_write(
         &cfg.root.join("USER.md"),
@@ -513,6 +734,8 @@ fn setup_stages_auto_memory_and_teardown_preserves_existing_preferences_and_over
         serde_json::from_slice::<Value>(&std::fs::read(&settings).unwrap()).unwrap(),
         baseline
     );
+    let plan: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(plan["replaced_permissions"], json!([broad]));
     assert!(lore_core::pending::ids(&cfg).unwrap().is_empty());
     let setup = native(&t, &cfg, &["setup", "--cwd", cwd_s]);
     assert!(
@@ -530,6 +753,16 @@ fn setup_stages_auto_memory_and_teardown_preserves_existing_preferences_and_over
     );
     let changed: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(changed["autoMemoryEnabled"], false);
+    // The broad rule let an agent run every subcommand.
+    assert_eq!(result["replaced_permissions"], json!([broad]));
+    let allow = changed["permissions"]["allow"].as_array().unwrap();
+    assert!(allow[0] == "Read" && !allow.contains(&json!(broad)));
+    assert_eq!(json!(allow[1..]), result["permissions"]);
+    let again: Value =
+        serde_json::from_slice(&native(&t, &cfg, &["setup", "--cwd", cwd_s]).stdout).unwrap();
+    assert_eq!(again["replaced_permissions"], json!([]));
+    let settled: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(settled["permissions"], changed["permissions"]);
     assert_eq!(
         changed["permissions"]["deny"],
         baseline["permissions"]["deny"]
@@ -553,6 +786,7 @@ fn setup_stages_auto_memory_and_teardown_preserves_existing_preferences_and_over
     let final_settings: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(final_settings["autoMemoryEnabled"], true);
     assert_eq!(final_settings["env"], json!({"OTHER_PREF":"preserve"}));
+    assert_eq!(final_settings["permissions"], json!({"allow":["Read"],"deny":["Bash(rm *)"]}));
     assert_eq!(std::fs::read(cfg.root.join("USER.md")).unwrap(), before);
     assert!(auto.join("lore-export-user.md").exists());
     let pointer = std::fs::read_to_string(auto.join("MEMORY.md")).unwrap();

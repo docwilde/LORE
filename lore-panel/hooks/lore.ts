@@ -235,8 +235,9 @@ export async function readSlug($: EngineInterface, cwd: string) {
 
 export async function readStatus(
   $: EngineInterface,
+  cwd: string,
 ): Promise<Omit<Counts, 'beliefs'>> {
-  const done = await run($, ['status'])
+  const done = await run($, ['status', '--cwd', cwd])
   if (done.exitCode !== 0) throw new LoreError('lore-rs status failed.')
   const status: unknown = JSON.parse(done.stdout)
   const all = isObject(status) ? status : {}

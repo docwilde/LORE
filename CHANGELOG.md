@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.63.0 — 2026-12-25
+
+**Upgrade**
+
+- On every machine that syncs: update the plugin, run `./task install` and **`lore setup`**, restart Claude Code. The
+  0.63 hooks need a 0.63 `lore-rs`, and 0.62 hooks refuse it.
+- Open one session per checkout, then run **`lore doctor`**. File each project under `synced_without_checkout` with
+  `lore project move <slug> <checkout>`, first with `--dry-run`.
+- Run `lore index --force` to scrub text indexed before, and approve Keel contracts again.
+
+**What asks for permission, and secrets**
+
+- **`lore setup`** permits everyday commands one by one and takes back the rule that permitted all. Export, import,
+  `outcome`, `graph`, `index`, `dream`, `motd`, `snapshot` and `pending --all` now ask.
+- Only a person at a terminal can change which programs LORE starts, the write gate, and whom sync and teams trust.
+- Staged proposals and JSON keys are scrubbed too, as are passwords given to `curl` and `mysql`, tokens in https URLs,
+  and GitLab, Hugging Face and temporary AWS keys.
+
+**Sync between machines**
+
+- A project is known by its `origin` remote everywhere, so synced memory and proposals reach its checkout. Data that
+  fails verification never counts as this machine's own.
+- Retractions, opposite supersessions, file-map additions, `memory move` and skills put back now end the same on every
+  machine. Opt-in classes apply only where they are on.
+- Large operations no longer stop a pull, nor a large log `sync seed` and `resign`. A refused push says what to do, and
+  operations of a restored store are reported as `conflicting`.
+
+**Store, reviews and Keel**
+
+- Fix **`reset --dry-run`**, which did reset, and memory entries that `replace` and `remove` could not name.
+- **`lore index`** no longer blocks other writers while it reads, and reads a rewritten transcript anew. Reviews from
+  hooks count skill uses, a failed dream repeats no review, and the panel shows the session's own project.
+- **Keel** tells your uncommitted edits from the agent's, counts parallel Stops, keeps events on a busy disk, and shows
+  hidden characters in `keel review`.
+
+**Not covered**
+
+- Beliefs that sync ended wrongly before stay ended. The sync log still grows with each copy of a session. A permitted
+  command can still write to another project with `--cwd`.
+
 ## 0.62.53 — 2026-12-24
 
 **Damaged transcripts**

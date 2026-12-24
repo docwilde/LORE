@@ -36,6 +36,7 @@ pub(crate) fn antigravity(cfg: &Config, event: &str, input: &Value) -> Result<Op
         return Ok(None);
     }
     if event == "session-start" {
+        let _ = record_project(cfg, cwd);
         if let Err(error) = review_finished_antigravity(cfg, cwd, input["conversationId"].as_str()) {
             eprintln!("lore-rs: Antigravity review: {}", error.code());
         }
@@ -206,6 +207,14 @@ fn spawn(args: &[String], job: BackgroundJob) -> Result<()> {
         let _ = (args, job);
         Err(Error::Unsupported)
     }
+}
+/// Lets synced data about this project find the checkout, and names the project
+/// on other machines by its remote instead of a local path.
+pub(crate) fn record_project(cfg: &Config, cwd: &Path) -> Result<()> {
+    if inside_root(cfg, cwd) {
+        return Ok(());
+    }
+    crate::store::record_project(&crate::store::connect(cfg)?, cwd)
 }
 fn startup_pull_configured(enabled: bool, settings: &config::ResolvedSettings) -> bool {
     enabled

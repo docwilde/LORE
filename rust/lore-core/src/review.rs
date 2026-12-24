@@ -1088,7 +1088,14 @@ pub fn build_review_job(
     if span.as_ref().is_some_and(|span| span.is_empty()) {
         return Ok(None);
     }
+    // `review` counts skill uses itself, over the messages that are new to it.
     let record_usage = span.is_none() && req["dry_run"] != true;
+    // The windows of one long session would each capture all of it.
+    let trace = req.get("part").is_none_or(Value::is_null)
+        && req["dry_run"] != true
+        && !antigravity
+        && !omp
+        && cfg.var("LORE_DIAGNOSTIC_TRACES").is_ok_and(|v| v == "1");
     let chosen = span.map_or(messages.as_slice(), |span| &messages[span]);
     let pending = pending_items(cfg, &slug)?;
     let pending_text = pending
@@ -1195,10 +1202,16 @@ pub fn build_review_job(
     if session_id.len() > 128 {
         return Err(Error::InvalidRequest);
     }
-    let diagnostic_trace = if record_usage && !antigravity && !omp && cfg.var("LORE_DIAGNOSTIC_TRACES").is_ok_and(|v| v == "1") {
-        let trace = crate::diagnostics::capture(cfg, &json!({"transcript":path,"session_id":sid,"engine":if codex {"codex"} else {"claude"}}))?;
-        if trace["source_sha256"] != source.hash { return Err(Error::Changed); }
-        Some(trace["sha256"].as_str().ok_or(Error::InvalidRequest)?.to_owned())
+    let diagnostic_trace = if trace {
+        let engine = if codex { "codex" } else { "claude" };
+        match crate::diagnostics::capture_reviewed(cfg, (&file, &source.hash, source.size), sid, engine) {
+            Ok(trace) => trace["sha256"].as_str().map(str::to_owned),
+            // Such as a damaged line, which the review itself leaves out.
+            Err(error) => {
+                eprintln!("lore-rs: review without a diagnostic trace: {}", error.code());
+                None
+            }
+        }
     } else { None };
     let job = ReviewJob {
         prompt,

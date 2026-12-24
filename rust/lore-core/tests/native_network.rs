@@ -288,6 +288,79 @@ fn partial_push_conflict_banks_only_settled_prefix() {
         .contains("authorization: bearer fixture-token"));
 }
 #[test]
+fn push_never_sends_an_unverified_op_under_this_machines_id() {
+    let (_t, cfg) = config();
+    let mut conn = store::connect(&cfg).unwrap();
+    let mut claimed = op("claimed by somebody else", 2);
+    claimed["machine_id"] = json!(store::machine_id(&conn).unwrap());
+    claimed["mac"] = Value::Null;
+    let report = lore_core::sync_apply::apply_ops(&cfg, &[claimed]).unwrap();
+    assert_eq!(report["unverified"], 1);
+    let tx = conn.transaction().unwrap();
+    store::append_op(&cfg, &tx, "memory", "add", None, &json!({"text":"own"})).unwrap();
+    tx.commit().unwrap();
+    let (url, h) = fixture(vec![
+        (200, json!({"ok":true})),
+        (200, json!({"accepted":1,"duplicate":0,"hub_seq_max":1})),
+    ]);
+    let transport = Transport::new(&url, None, "hub".into()).unwrap();
+    assert_eq!(net::push(&cfg, &transport, None).unwrap()["accepted"], 1);
+    let requests = h.join().unwrap();
+    assert!(requests[1].contains("\"own\"") && !requests[1].contains("claimed by somebody else"));
+    // A peer still passes it on as it came: the reader decides.
+    let page = net::ops_page(&cfg, 0, 500, None).unwrap();
+    assert_eq!(page["ops"].as_array().unwrap().len(), 2);
+}
+#[test]
+fn a_machine_id_in_use_elsewhere_is_explained_and_the_advice_works() {
+    let (t, cfg) = config();
+    let person = lore_core::gate::Authority::Interactive { agent: "fixture".into(), engine: "test".into() };
+    let request = json!({"scope":"user","action":"add","text":"A fact since the rebuild","cwd":"/w"});
+    lore_core::memory::direct_action(&cfg, &request, &person).unwrap();
+    let belief = json!({"subject":"user","claim":"A belief since the rebuild","confidence":0.9});
+    lore_core::beliefs::insert(&cfg, &belief, &person).unwrap();
+    let used = store::machine_id(&store::connect(&cfg).unwrap()).unwrap();
+    let (url, h) = fixture(vec![
+        (200, json!({"ok":true})),
+        (
+            409,
+            json!({"error":"machine_seq_conflict","accepted":0,"duplicate":0,"expected":8,"got":1}),
+        ),
+    ]);
+    let transport = Transport::new(&url, None, "hub".into()).unwrap();
+    let report = net::push(&cfg, &transport, None).unwrap();
+    h.join().unwrap();
+    assert_eq!(report["partial"], true);
+    let message = report["message"].as_str().unwrap();
+    assert!(message.contains("LORE_MACHINE_ID") && message.contains("docs/manual.md"));
+    let heading = "A machine id that is already in use";
+    assert!(message.contains(heading));
+    assert!(include_str!("../../../docs/manual.md").contains(&format!("#### {heading}")));
+
+    // The steps of that section, without the pull.
+    let bundle = t.path().join("beliefs.json");
+    net::export_bundle(&cfg, &bundle).unwrap();
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        let path = cfg.root.join(name);
+        if path.exists() {
+            std::fs::rename(&path, t.path().join(name)).unwrap();
+        }
+    }
+    assert_eq!(lore_core::sync_admin::seed(&cfg, true).unwrap()["total_seeded"], 1);
+    assert_eq!(net::import_bundle(&cfg, &bundle).unwrap()["failed"], 0);
+    let conn = store::connect(&cfg).unwrap();
+    let own = store::machine_id(&conn).unwrap();
+    assert_ne!(own, used);
+    let first: i64 = conn
+        .query_row("SELECT machine_seq FROM sync_ops WHERE machine_id=?", [&own], |r| r.get(0))
+        .unwrap();
+    assert_eq!(first, 1);
+    let claims: i64 = conn.query_row("SELECT count(*) FROM beliefs", [], |r| r.get(0)).unwrap();
+    assert_eq!(claims, 1);
+    let user = lore_core::memory::read_entries(&cfg.root.join("USER.md")).unwrap();
+    assert_eq!(user, ["A fact since the rebuild"]);
+}
+#[test]
 fn op_id_conflict_never_advances_push_cursor() {
     let (_t, cfg) = config();
     let mut conn = store::connect(&cfg).unwrap();
@@ -341,6 +414,59 @@ fn failed_drain_never_applies_or_advances() {
         None
     );
     h.join().unwrap();
+}
+#[test]
+fn a_peer_page_ends_before_the_size_limit_and_the_next_one_goes_on() {
+    let (_t, cfg) = config();
+    let conn = store::connect(&cfg).unwrap();
+    // 60 whole sessions of 600 KiB: valid one by one, too much for one answer.
+    let payload = json!({"session_id":"large","rows":[{"ts":"t","role":"user","content":"x".repeat(600 * 1024)}]}).to_string();
+    for seq in 1..=60 {
+        conn.execute("INSERT INTO sync_ops(op_id,machine_id,machine_seq,lamport,class,op,payload,created,applied) VALUES(?1,'author',?2,?2,'session','msgs',?3,'2026-09-28T00:00:00Z',1)", rusqlite::params![format!("op-{seq}"), seq, payload]).unwrap();
+    }
+    let mut since = 0;
+    let mut seen = Vec::new();
+    loop {
+        let page = net::ops_page(&cfg, since, 500, None).unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 32 * 1024 * 1024);
+        let ops = page["ops"].as_array().unwrap();
+        seen.extend(ops.iter().map(|op| op["hub_seq"].as_i64().unwrap()));
+        assert_eq!(page["scanned_to"], *seen.last().unwrap());
+        match page["next"].as_i64() {
+            Some(next) => since = next,
+            None => break,
+        }
+    }
+    assert_eq!(seen, (1..=60).collect::<Vec<_>>());
+}
+#[test]
+fn a_page_the_source_cannot_send_is_asked_for_in_smaller_parts() {
+    let (_t, cfg) = config();
+    let page = |text: &str, seq: i64, next: Value| {
+        let mut op = op(text, seq);
+        op["hub_seq"] = json!(seq);
+        (200, json!({"ops":[op],"next":next}))
+    };
+    let refused = || (413, json!({"error":"output_too_large"}));
+    let (url, h) = fixture(vec![
+        refused(),
+        refused(),
+        page("first", 1, json!(1)),
+        page("second", 2, Value::Null),
+    ]);
+    let transport = Transport::new(&url, None, "peer:test".into()).unwrap();
+    let report = net::pull(&cfg, &transport).unwrap();
+    assert_eq!(report["applied"], 2);
+    let asked: Vec<_> = h
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            let (_, rest) = request.split_once("limit=").unwrap();
+            rest.split(['&', ' ']).next().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(asked, ["500", "250", "125", "250"]);
 }
 #[test]
 fn native_peer_real_socket_serves_signed_wire() {
@@ -747,7 +873,7 @@ fn large_bundle_uses_receiver_byte_budget_and_empty_report_is_complete() {
     let report = net::import_bundle(&cfg, &empty).unwrap();
     assert_eq!(report["unverified"], 0);
     assert_eq!(report["quarantined"], 0);
-    assert_eq!(report.as_object().unwrap().len(), 10);
+    assert_eq!(report.as_object().unwrap().len(), 11);
 }
 
 #[test]

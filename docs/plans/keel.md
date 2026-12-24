@@ -192,7 +192,7 @@ Where the spec left a choice, the implementation took the one below. A change to
 | Corrupt state | A corrupt `.keel/keel.db` or `approved.db` fails open | A broken gate must not trap a session |
 | Steps | Ids `T1`, `T2`...; status `open`, `dropped` or `split`; "done" is derived from the latest spec results; steps survive re-approval, and a link to a spec missing from the new contract produces a warning | The agent's tick is not evidence |
 | Plan and import | Plan commands need an approved contract. `keel import` after approval only prints | Frozen items are frozen |
-| Review | `keel review` shows control characters as `\xNN` and prints each command line separately | A command must not hide in terminal escapes |
+| Review | `keel review` spells out control, direction-changing and invisible characters as `\u{…}`, keeps one-line values on one line, and prints each command line separately | A command must not hide in terminal escapes or look like another one |
 | Approve | `keel approve` reads `keel.toml` once; the review, the confirmation prefix and the stored snapshot come from the same bytes | What the human reads is what is approved |
 | Evidence | Scrub before cutting. Tail-keeping output capped at 256 KiB per stream (the partial first line dropped); scrub input capped at 512 KiB; a scrubber error stores a placeholder | A secret straddling a cut must not survive half-visible |
 | Git calls | `LC_ALL=C`, `GIT_OPTIONAL_LOCKS=0`, `-z`, `--untracked-files=all`, `--no-renames`. The base of a repository with no commit is the empty tree | Exact paths, no lock contention |

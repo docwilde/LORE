@@ -5,10 +5,11 @@ description: Maintain and recall persistent memory (Hermes-pattern). Use when th
 
 # lore — curated memory + session recall
 
-CLI (always via Bash): use the `lore()` function printed in the injected
-snapshot. Claude Code can also run `"${CLAUDE_PLUGIN_ROOT}/bin/lore"
-<cmd>`; standalone Codex can run `bash codex/skills/lore/scripts/lore.sh
-<cmd>` from a LORE checkout.
+CLI (always via Bash): `lore <cmd>`. Claude Code finds it in the plugin's `bin`
+folder, and the permission rules of `lore setup` name it that way. Where Bash
+does not find `lore`, run `"${CLAUDE_PLUGIN_ROOT}/bin/lore" <cmd>` in Claude
+Code, `bash codex/skills/lore/scripts/lore.sh <cmd>` from a LORE checkout in
+standalone Codex, or an installed `lore-rs <cmd>`.
 
 The memory snapshot is injected at session start. Claude Code can refresh it
 between turns; the Codex hook injects it at startup, resume, clear, and

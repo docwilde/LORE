@@ -1,6 +1,6 @@
 {
   "name": "lore-panel",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Side panel for LORE in Claude Code: beliefs, pending proposals, curated memory and tool evidence, with decisions asked by lore-rs in place.",
   "author": {
     "name": "Fabian Wilde",

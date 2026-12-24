@@ -140,6 +140,20 @@ impl std::fmt::Debug for SyncConfig {
     }
 }
 impl SyncConfig {
+    /// Whether operations of this wire class are written and applied here. An
+    /// operation has a singular class, LORE_SYNC_CLASSES lists plurals.
+    pub fn allows(&self, class: &str) -> bool {
+        let configured = match class {
+            "belief" => "beliefs",
+            "skill" => "skills",
+            "session" => "sessions",
+            "transcript" => "transcripts",
+            "tabset" => "tabsets",
+            "worktree" => "worktrees",
+            other => other,
+        };
+        self.enabled && self.classes.contains(configured)
+    }
     pub fn from_env() -> Self {
         Self::from_settings(&ResolvedSettings::from_env().unwrap_or_default())
     }
@@ -333,6 +347,20 @@ pub fn valid_id(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
+/// Whether a repository knows this worktree. Whoever can write to a folder can
+/// write its `.git` file; the repository's own record of the worktree is what
+/// makes it one, and gives it the project's memory.
+fn names_worktree(admin: &Path, dot_git: &Path) -> bool {
+    let Ok(raw) = crate::files::read_regular(&admin.join("gitdir"), 4096) else {
+        return false;
+    };
+    let Ok(named) = std::str::from_utf8(&raw) else {
+        return false;
+    };
+    // Relative to the record when git is set to write relative paths.
+    let named = admin.join(named.trim()).canonicalize();
+    named.is_ok_and(|named| dot_git.canonicalize().is_ok_and(|own| own == named))
+}
 /// Resolve standard Git layouts without launching a subprocess or hooks.
 /// Linked worktrees share their main checkout's memory identity.
 pub fn project_identity_root(cwd: &Path) -> PathBuf {
@@ -350,6 +378,7 @@ pub fn project_identity_root(cwd: &Path) -> PathBuf {
                             .parent()
                             .and_then(Path::file_name)
                             .is_some_and(|p| p == "worktrees")
+                            && names_worktree(&target, &git)
                         {
                             if let Some(root) = target
                                 .parent()
@@ -443,6 +472,52 @@ pub fn runtime(cfg: &Config) -> serde_json::Value {
         ("skills", "LORE_DISABLE_SKILLS"),
     ];
     serde_json::json!({"root":cfg.root,"projects_dir":cfg.projects,"version":env!("CARGO_PKG_VERSION"),"disabled_stages":stages.into_iter().filter(|(_,name)|cfg.disabled(name)).map(|(stage,_)|stage).collect::<Vec<_>>()})
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use std::fs;
+    /// A repository with a linked worktree beside it, as `git worktree add`
+    /// leaves them. `link` is what the repository says about the worktree.
+    fn linked(link: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (main, tree) = (base.join("main"), base.join("tree"));
+        let admin = main.join(".git/worktrees/tree");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(tree.join("src")).unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        fs::write(admin.join("gitdir"), link.replace("BASE", base.to_str().unwrap())).unwrap();
+        (temp, main, tree)
+    }
+    #[test]
+    fn a_linked_worktree_belongs_to_its_repository() {
+        // The second form is git's worktree.useRelativePaths.
+        for link in ["BASE/tree/.git\n", "../../../../tree/.git\n"] {
+            let (_temp, main, tree) = linked(link);
+            assert_eq!(project_identity_root(&tree), main);
+            assert_eq!(project_slug(&tree.join("src")), project_slug(&main));
+        }
+    }
+    #[test]
+    fn a_folder_cannot_name_itself_a_worktree_of_another_project() {
+        let (_temp, main, tree) = linked("BASE/tree/.git\n");
+        fs::write(main.join(".git/config"), "[remote \"origin\"]\nurl = git@host:a/main\n").unwrap();
+        // Only the folder's own `.git` file says so.
+        let other = tree.parent().unwrap().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::copy(tree.join(".git"), other.join(".git")).unwrap();
+        assert_eq!(project_identity_root(&other), other);
+        assert_ne!(project_key(&other), project_key(&main));
+        // Nor does it help to lead back through a link.
+        fs::remove_file(other.join(".git")).unwrap();
+        std::os::unix::fs::symlink(tree.join(".git"), other.join(".git")).unwrap();
+        assert_ne!(project_identity_root(&other), main);
+        // Without a word from the repository it is not one either.
+        fs::remove_file(main.join(".git/worktrees/tree/gitdir")).unwrap();
+        assert_eq!(project_identity_root(&tree), tree);
+    }
 }
 
 #[cfg(test)]

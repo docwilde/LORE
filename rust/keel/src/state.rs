@@ -5,10 +5,10 @@
 //! hook does not fail when tool calls overlap.
 use crate::checks::Evaluation;
 use crate::contract::Contract;
-use crate::scope::EventPath;
+use crate::scope::{EventPath, Uncommitted};
 use crate::util::project_id;
 use crate::{Error, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{config::DbConfig, params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -166,6 +166,8 @@ pub struct Approval {
     pub contract: String,
     pub base_commit: Option<String>,
     pub by: String,
+    /// Empty for an approval that an earlier version stored.
+    pub uncommitted: Uncommitted,
 }
 
 pub struct ApprovedStore {
@@ -185,6 +187,10 @@ CREATE TABLE IF NOT EXISTS approvals(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
+fn uncommitted_key(approval: i64) -> String {
+    format!("uncommitted:{approval}")
+}
+
 impl ApprovedStore {
     /// Create the store (and its directory) if needed.
     pub fn open(paths: &Paths, busy_ms: u64) -> Result<Self> {
@@ -203,7 +209,7 @@ impl ApprovedStore {
     }
 
     pub fn latest(&self) -> Result<Option<Approval>> {
-        Ok(self
+        let approval = self
             .conn
             .query_row(
                 "SELECT id, ts, sha256, contract, base_commit, approved_by
@@ -217,10 +223,27 @@ impl ApprovedStore {
                         contract: r.get(3)?,
                         base_commit: r.get(4)?,
                         by: r.get(5)?,
+                        uncommitted: Uncommitted::new(),
                     })
                 },
             )
-            .optional()?)
+            .optional()?;
+        let Some(mut approval) = approval else {
+            return Ok(None);
+        };
+        let held: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [uncommitted_key(approval.id)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(held) = held {
+            approval.uncommitted = serde_json::from_str(&held)
+                .map_err(|e| Error(format!("the approval's file list is damaged: {e}")))?;
+        }
+        Ok(Some(approval))
     }
 
     pub fn count(&self) -> Result<i64> {
@@ -236,9 +259,11 @@ impl ApprovedStore {
         sha256: &str,
         contract: &str,
         base_commit: Option<&str>,
+        uncommitted: &Uncommitted,
         by: &str,
     ) -> Result<i64> {
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO approvals(ts, project_root, sha256, contract, base_commit, approved_by)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -250,7 +275,14 @@ impl ApprovedStore {
                 by
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        let held = serde_json::to_string(uncommitted).map_err(|e| Error(e.to_string()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+            params![uncommitted_key(id), held],
+        )?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// `keel off` is stored here, outside the repository.
@@ -370,9 +402,8 @@ pub struct StopRow {
 
 /// What `record_evaluation` stores for one evaluation.
 pub struct Recording<'a> {
-    pub run: &'a Run,
-    /// The iteration number the rows are filed under.
-    pub n: u32,
+    /// The run this evaluation belongs to.
+    pub run: i64,
     pub manual: bool,
     pub ts: i64,
     pub verdict: &'a str,
@@ -380,9 +411,11 @@ pub struct Recording<'a> {
     pub signals: &'a str,
     pub report: &'a str,
     pub evaluation: &'a Evaluation,
-    /// New run counters, written in the same transaction. `None` for a
-    /// manual check, which must not touch them.
-    pub update: Option<&'a Run>,
+    /// Counts the evaluation in the run, as the run is by then: another
+    /// session may have come to a Stop meanwhile. In the same transaction, and
+    /// before the rows are filed under the run's iteration. `None` for a manual
+    /// check, which must not touch the counters.
+    pub update: Option<&'a dyn Fn(&mut Run)>,
 }
 
 pub struct Db {
@@ -549,7 +582,17 @@ fn step_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Step> {
 impl Db {
     pub fn open(paths: &Paths, busy_ms: u64) -> Result<Db> {
         std::fs::create_dir_all(paths.keel_dir())?;
+        Db::connect(paths, busy_ms)
+    }
+
+    /// The last connection to close would write the log (WAL) back and delete
+    /// it. Every hook is a process of its own, so each event would then create
+    /// the log again and wait for the disk twice before its row is written: on
+    /// a busy disk longer than its time limit, and the row is lost. SQLite
+    /// still writes the log back whenever it has grown to 1,000 pages.
+    fn connect(paths: &Paths, busy_ms: u64) -> Result<Db> {
         let conn = connect(&paths.keel_db(), busy_ms, 1, KEEL_DDL)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         Ok(Db { conn })
     }
 
@@ -558,8 +601,7 @@ impl Db {
         if !paths.keel_db().is_file() {
             return Ok(None);
         }
-        let conn = connect(&paths.keel_db(), busy_ms, 1, KEEL_DDL)?;
-        Ok(Some(Db { conn }))
+        Ok(Some(Db::connect(paths, busy_ms)?))
     }
 
     pub fn conn(&self) -> &Connection {
@@ -602,31 +644,47 @@ impl Db {
     }
 
     pub fn run_by_id(&self, id: i64) -> Result<Run> {
-        Ok(self.conn.query_row(
-            &format!("SELECT {RUN_COLS} FROM run WHERE id=?1"),
-            params![id],
-            run_from_row,
-        )?)
+        read_run(&self.conn, id)
     }
 
-    pub fn save_run(&self, run: &Run) -> Result<()> {
-        write_run(&self.conn, run)
+    /// Change a run as it is now, not as an earlier read had it. Returns it.
+    pub fn update_run(&mut self, id: i64, change: impl Fn(&mut Run)) -> Result<Run> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut run = read_run(&tx, id)?;
+        change(&mut run);
+        write_run(&tx, &run)?;
+        tx.commit()?;
+        Ok(run)
     }
 
     // ---- evaluations
 
     /// Store one evaluation (iteration row, KPI samples, check results) and,
-    /// for a counted one, the new run counters, in one transaction.
-    pub fn record_evaluation(&mut self, rec: &Recording) -> Result<i64> {
+    /// for a counted one, the new run counters, in one transaction. Returns the
+    /// run as it is then.
+    pub fn record_evaluation(&mut self, rec: &Recording) -> Result<Run> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut run = read_run(&tx, rec.run)?;
+        if let Some(update) = rec.update {
+            // Another session's Stop passed the run while this one was
+            // evaluated. It stays passed, with that evaluation as its last.
+            if run.status == "done" {
+                return Ok(run);
+            }
+            update(&mut run);
+            write_run(&tx, &run)?;
+        }
+        let n = run.iteration;
         tx.execute(
             "INSERT INTO iterations(run_id, n, manual, ts, verdict, fingerprint, last_message, signals, report)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
-                rec.run.id,
-                rec.n,
+                run.id,
+                n,
                 rec.manual as i64,
                 rec.ts,
                 rec.verdict,
@@ -643,8 +701,8 @@ impl Db {
                  VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     iter_id,
-                    rec.run.id,
-                    rec.n,
+                    run.id,
+                    n,
                     k.id,
                     k.value,
                     k.target_met as i64,
@@ -662,8 +720,8 @@ impl Db {
                      VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         iter_id,
-                        rec.run.id,
-                        rec.n,
+                        run.id,
+                        n,
                         c.spec_id,
                         c.idx as i64,
                         c.kind,
@@ -677,11 +735,8 @@ impl Db {
                 )?;
             }
         }
-        if let Some(run) = rec.update {
-            write_run(&tx, run)?;
-        }
         tx.commit()?;
-        Ok(iter_id)
+        Ok(run)
     }
 
     /// The baseline sample row set (n = 0), taken at approval.
@@ -1064,6 +1119,14 @@ impl Db {
     }
 }
 
+fn read_run(conn: &Connection, id: i64) -> Result<Run> {
+    Ok(conn.query_row(
+        &format!("SELECT {RUN_COLS} FROM run WHERE id=?1"),
+        params![id],
+        run_from_row,
+    )?)
+}
+
 fn write_run(conn: &Connection, run: &Run) -> Result<()> {
     conn.execute(
         "UPDATE run SET first_block_at=?2, window_blocks=?3, total_blocks=?4, iteration=?5,
@@ -1123,10 +1186,12 @@ mod tests {
         assert!(ApprovedStore::open_existing(&p, 500).unwrap().is_none());
         let s = ApprovedStore::open(&p, 500).unwrap();
         assert!(s.latest().unwrap().is_none());
+        let held = Uncommitted::from([("a".into(), Some("hash".into())), ("gone".into(), None)]);
         let id = s
-            .insert(5, &p.root, "abc", "keel = 1", Some("c0ffee"), "human")
+            .insert(5, &p.root, "abc", "keel = 1", Some("c0ffee"), &held, "human")
             .unwrap();
         let a = s.latest().unwrap().unwrap();
+        assert_eq!(a.uncommitted, held);
         assert_eq!(
             (a.id, a.sha256.as_str(), a.base_commit.as_deref()),
             (id, "abc", Some("c0ffee"))
@@ -1137,6 +1202,9 @@ mod tests {
         s.set_off(false).unwrap();
         assert!(!s.is_off().unwrap());
         assert!(ApprovedStore::open_existing(&p, 500).unwrap().is_some());
+        // An approval of an earlier version has no such list.
+        s.conn.execute("DELETE FROM meta", []).unwrap();
+        assert!(s.latest().unwrap().unwrap().uncommitted.is_empty());
     }
 
     #[test]
@@ -1161,12 +1229,14 @@ mod tests {
     fn windows_carry_the_cumulative_block_count() {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
-        let db = Db::open(&p, 500).unwrap();
+        let mut db = Db::open(&p, 500).unwrap();
         assert!(db.current_run().unwrap().is_none());
-        let mut r1 = db.open_window(1, "h1", 100).unwrap();
-        r1.window_blocks = 3;
-        r1.total_blocks = 3;
-        db.save_run(&r1).unwrap();
+        let r1 = db.open_window(1, "h1", 100).unwrap();
+        db.update_run(r1.id, |run| {
+            run.window_blocks = 3;
+            run.total_blocks = 3;
+        })
+        .unwrap();
         let r2 = db.open_window(2, "h2", 200).unwrap();
         assert_eq!((r2.window_blocks, r2.total_blocks, r2.iteration), (0, 3, 0));
         assert_eq!(db.current_run().unwrap().unwrap().id, r2.id);

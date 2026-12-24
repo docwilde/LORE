@@ -57,7 +57,7 @@ fn read_state(cfg: &Config) -> Result<Value> {
         })
         .optional()?;
     let unpushed = if let (Some(mine), Some(hub)) = (mine, hub) {
-        conn.query_row("SELECT count(*) FROM sync_ops WHERE machine_id=? AND seq>(SELECT coalesce((SELECT pushed_seq FROM sync_peers WHERE peer=?),0))",params![mine,hub],|r|crate::beliefs::sql_count(r,0))?
+        conn.query_row("SELECT count(*) FROM sync_ops WHERE machine_id=? AND applied!=2 AND seq>(SELECT coalesce((SELECT pushed_seq FROM sync_peers WHERE peer=?),0))",params![mine,hub],|r|crate::beliefs::sql_count(r,0))?
     } else {
         0
     };
@@ -137,10 +137,13 @@ pub fn record(cfg: &Config, req: &Value, authority: &Authority) -> Result<Value>
         return Err(Error::Untrusted);
     }
     let class = crate::beliefs::text(req, "class", 32)?;
-    if !matches!(class, "tabsets" | "worktrees")
-        || !configured(cfg)
-        || !cfg.sync.classes.contains(class)
-    {
+    // The caller names the setting; an operation carries the wire name.
+    let class = match class {
+        "tabsets" => "tabset",
+        "worktrees" => "worktree",
+        _ => return Err(Error::Untrusted),
+    };
+    if !configured(cfg) || !cfg.sync.allows(class) {
         return Err(Error::Untrusted);
     }
     let op = crate::beliefs::text(req, "action", 32)?;

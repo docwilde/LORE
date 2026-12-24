@@ -95,17 +95,29 @@ pub fn single_match(hits: &[usize]) -> Result<usize> {
         _ => Err(Error::AmbiguousMatch),
     }
 }
+/// The entry a caller names: the whole text of one, also when that is part of a
+/// longer one, or else a substring of exactly one.
+pub fn named_entry(entries: &[String], needle: &str) -> Result<usize> {
+    match entries.iter().position(|entry| entry == needle) {
+        Some(index) => Ok(index),
+        None => single_match(&match_entries(entries, needle)),
+    }
+}
 pub fn write_entries(path: &Path, entries: &[String], cap: usize) -> Result<()> {
     // Persist a text-ordered set irrespective of local authorship/receipt order.
     // UTF-8 byte order matches Python's Unicode code point order. Keep reads
     // and review snapshots faithful to existing files until a successful write.
     let mut ordered = entries.to_vec();
     ordered.sort();
+    ordered.dedup();
     let body = render_entries(&ordered);
     if body.len() > SOURCE_CAP {
         return Err(Error::TooLarge);
     }
-    if body.chars().count() > cap {
+    // A file that is over its cap already, after an edit by hand or a lower
+    // cap, may get smaller step by step.
+    let chars = body.chars().count();
+    if chars > cap && chars >= render_entries(&read_entries(path)?).chars().count() {
         return Err(Error::OverCap);
     }
     files::atomic_write(path, body.as_bytes())
@@ -388,6 +400,7 @@ pub fn mutate_locked(
     if action != "remove" && text.is_empty() {
         return Err(Error::InvalidRequest);
     }
+    let mut recorded = action == "add";
     let old = match action {
         "add" => {
             if entries
@@ -403,24 +416,22 @@ pub fn mutate_locked(
             // An exact key was resolved earlier (sync replay), so a miss means
             // the file changed since. A substring is the caller's own match.
             let index = if exact {
-                let hits = entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, entry)| (entry == needle).then_some(index))
-                    .collect::<Vec<_>>();
-                if hits.len() != 1 {
-                    return Err(Error::Changed);
-                }
-                hits[0]
+                entries.iter().position(|entry| entry == needle).ok_or(Error::Changed)?
             } else {
-                single_match(&match_entries(&entries, needle))?
+                named_entry(&entries, needle)?
             };
             let old = entries[index].clone();
-            if action == "remove" {
-                entries.remove(index);
-            } else {
-                entries[index] = text.clone();
+            // The same line twice is one entry, whatever its case: provenance
+            // and the sync log know it by one key.
+            entries.retain(|entry| entry.to_lowercase() != old.to_lowercase());
+            let known = entries
+                .iter()
+                .any(|entry| entry.to_lowercase() == text.to_lowercase());
+            if action == "replace" && !known {
+                entries.push(text.clone());
             }
+            // Replaced by one that is there already, as an `add` would find it.
+            recorded = action == "replace" && !known;
             Some(old)
         }
         _ => return Err(Error::InvalidRequest),
@@ -429,7 +440,7 @@ pub fn mutate_locked(
     if let Some(old) = &old {
         gate::forget(cfg, "memory", &bucket, old)?;
     }
-    if action != "remove" {
+    if recorded {
         gate::record(
             cfg,
             "memory",
@@ -521,9 +532,7 @@ pub fn action(cfg: &Config, req: &Value, authority: &Authority) -> Result<Value>
         return Err(Error::Changed);
     }
     if action != "add" {
-        let entries = read_entries(&path)?;
-        let hits = match_entries(&entries, entry);
-        if hits.len() != 1 || entries[hits[0]] != entry {
+        if !read_entries(&path)?.iter().any(|held| held == entry) {
             return Err(Error::Changed);
         }
     }
@@ -637,15 +646,14 @@ fn move_with_writer(
         cfg.timeout,
     )?;
     let mut src = read_entries(&source)?;
-    let index = single_match(&match_entries(&src, needle))?;
-    let text = src[index].clone();
+    let text = src[named_entry(&src, needle)?].clone();
     let mut dst = read_entries(&destination)?;
     let src_bucket = scope.bucket(from);
     let provenance = gate::provenance(cfg, "memory", &src_bucket, &text);
-    if !dst
+    let arrives = !dst
         .iter()
-        .any(|entry| entry.to_lowercase() == text.to_lowercase())
-    {
+        .any(|entry| entry.to_lowercase() == text.to_lowercase());
+    if arrives {
         dst.push(text.clone());
         match observe_file_write(&[destination.clone()], || {
             write(&destination, &dst, to_scope.cap(cfg))
@@ -668,25 +676,31 @@ fn move_with_writer(
             return Ok(MoveOutcome::DestinationOnly(error));
         }
     }
-    src.remove(index);
+    src.retain(|entry| entry.to_lowercase() != text.to_lowercase());
     if let Err(error) = write(&source, &src, scope.cap(cfg)) {
         return Ok(MoveOutcome::DestinationOnly(error));
     }
     if let Err(error) = gate::forget(cfg, "memory", &src_bucket, &text) {
         return Ok(MoveOutcome::DestinationOnly(error));
     }
-    if to_scope == Scope::Machine && scope != Scope::Machine {
-        if let Err(error) = append_memory_op(
-            cfg,
-            scope,
-            from,
-            "remove",
-            &json!({"key":gate::entry_key("memory",&src_bucket,&text)}),
-        ) {
-            return Ok(MoveOutcome::DestinationOnly(error));
-        }
+    // Other machines file it anew too. Machine memory never leaves this one.
+    let told = |field: &str, other: &str| {
+        provenance[field].as_str().filter(|value| !value.is_empty()).unwrap_or(other).to_owned()
+    };
+    let added = json!({"text":text,"via":told("via", "direct"),"writer":told("writer", authority.writer()),"source_engine":told("source_engine", "unknown")});
+    let logged = if arrives {
+        append_memory_op(cfg, to_scope, to, "add", &added)
+    } else {
+        Ok(())
+    };
+    let logged = logged.and_then(|()| {
+        let removed = json!({"key":gate::entry_key("memory",&src_bucket,&text)});
+        append_memory_op(cfg, scope, from, "remove", &removed)
+    });
+    match logged {
+        Ok(()) => Ok(MoveOutcome::Complete),
+        Err(error) => Ok(MoveOutcome::DestinationOnly(error)),
     }
-    Ok(MoveOutcome::Complete)
 }
 pub fn move_action(cfg: &Config, req: &Value, authority: &Authority) -> Result<Value> {
     let (scope, key, _) = identity(cfg, req)?;
@@ -800,6 +814,50 @@ mod tests {
             fs::read(&path).unwrap(),
             b"- Alpha replacement\n- shared fact extended\n"
         );
+    }
+
+    #[test]
+    fn every_entry_can_be_named_and_an_over_cap_file_can_shrink() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::for_root(temp.path().join("lore"));
+        cfg.sync.enabled = true;
+        cfg.sync.classes = ["memory".to_owned()].into_iter().collect();
+        files::private_dir(&cfg.root).unwrap();
+        let path = cfg.root.join("USER.md");
+        let change = |cfg: &Config, action: &str, needle: &str, text: &str| {
+            let req = json!({"cwd":temp.path(),"scope":"user","action":action,"match":needle,"text":text});
+            direct_action(cfg, &req, &auth()).map(|done| done["status"] == "applied")
+        };
+        let now = || read_entries(&path).unwrap();
+        // Replacing an entry with one that is there already leaves one.
+        fs::write(&path, "- Fact one\n- Fact two\n- Fact two, longer\n").unwrap();
+        assert_eq!(change(&cfg, "replace", "one", "fact TWO"), Ok(true));
+        assert_eq!(now(), ["Fact two", "Fact two, longer"]);
+        // The whole text names its entry, also as a part of a longer one.
+        assert_eq!(change(&cfg, "replace", "Fact", "x"), Err(Error::AmbiguousMatch));
+        assert_eq!(change(&cfg, "remove", "Fact two", ""), Ok(true));
+        assert_eq!(now(), ["Fact two, longer"]);
+        // A file that already holds a line twice.
+        fs::write(&path, "- Twice\n- Other\n- Twice\n").unwrap();
+        assert_eq!(change(&cfg, "replace", "Other", "Another"), Ok(true));
+        assert_eq!(now(), ["Another", "Twice"]);
+        fs::write(&path, "- Twice\n- Other\n- twice\n- Twice\n").unwrap();
+        assert_eq!(change(&cfg, "remove", "Twice", ""), Ok(true));
+        assert_eq!(now(), ["Other"]);
+        // The peers do the same with what was logged.
+        let logged: i64 = crate::store::connect(&cfg)
+            .unwrap()
+            .query_row("SELECT count(*) FROM sync_ops WHERE class='memory'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(logged, 4);
+        // Over its cap a file takes what makes it smaller, and nothing else.
+        fs::write(&path, "- First long entry\n- Second long entry\n- Third\n").unwrap();
+        cfg.user_cap = 20;
+        assert_eq!(change(&cfg, "add", "", "more"), Err(Error::OverCap));
+        assert_eq!(change(&cfg, "replace", "Third", "Thirds"), Err(Error::OverCap));
+        assert_eq!(change(&cfg, "remove", "First", ""), Ok(true));
+        assert_eq!(change(&cfg, "replace", "Second", "Second entry"), Ok(true));
+        assert_eq!(now(), ["Second entry", "Third"]);
     }
 
     #[test]
@@ -973,7 +1031,7 @@ mod tests {
         assert!(!cfg.root.join("USER.md").exists());
     }
     #[test]
-    fn exact_entry_cannot_ambiguously_match_other_fact() {
+    fn exact_entry_changes_only_itself_when_it_is_part_of_another_fact() {
         let temp = tempfile::tempdir().unwrap();
         let cfg = Config::for_root(temp.path().join("lore"));
         write_entries(
@@ -984,8 +1042,11 @@ mod tests {
         .unwrap();
         let req = json!({"cwd":temp.path(),"scope":"user"});
         let review = review(&cfg, &req).unwrap();
-        let action_req = json!({"cwd":temp.path(),"scope":"user","action":"remove","entry":"fact","expected":{"key":review["key"],"sha256":review["sha256"]}});
+        let mut action_req = json!({"cwd":temp.path(),"scope":"user","action":"remove","entry":"fac","expected":{"key":review["key"],"sha256":review["sha256"]}});
         assert_eq!(action(&cfg, &action_req, &auth()), Err(Error::Changed));
+        action_req["entry"] = json!("fact");
+        assert_eq!(action(&cfg, &action_req, &auth()).unwrap()["status"], "applied");
+        assert_eq!(read_entries(&cfg.root.join("USER.md")).unwrap(), ["fact plus"]);
     }
     #[test]
     fn empty_replacements_preserve_memory_provenance_and_sync_log() {

@@ -87,20 +87,31 @@ impl Trace {
 }
 
 pub fn parse(file: &File, codex: bool) -> Result<Value> {
+    parse_prefix(file, codex, u64::MAX)
+}
+fn parse_prefix(file: &File, codex: bool, size: u64) -> Result<Value> {
+    use std::io::Read;
     let mut copy = file.try_clone()?;
     copy.rewind()?;
-    let mut reader = BufReader::new(copy);
+    let mut reader = BufReader::new(copy.take(size));
     let mut trace = Trace { events:vec![], bytes:0, clipped:0, dropped:0, unsupported:0 };
     let mut line = Vec::new();
     let mut lines = 0;
     loop {
-        use std::io::Read;
         line.clear();
         let n = reader.by_ref().take(LINE_CAP + 1).read_until(b'\n', &mut line)?;
         if n == 0 { break; }
         if n as u64 > LINE_CAP { return Err(Error::TooLarge); }
         lines += 1;
-        let v: Value = serde_json::from_slice(&line).map_err(|_| Error::InvalidRequest)?;
+        let v: Value = match serde_json::from_slice(&line) {
+            Ok(v) => v,
+            // The last line of a session that is still being written.
+            Err(_) if size != u64::MAX && line.last() != Some(&b'\n') => {
+                trace.dropped += 1;
+                break;
+            }
+            Err(_) => return Err(Error::InvalidRequest),
+        };
         if !v.is_object() { return Err(Error::InvalidRequest); }
         if codex {
             if v["type"] != "response_item" { continue; }
@@ -154,14 +165,25 @@ pub fn capture(cfg: &config::Config, req: &Value) -> Result<Value> {
     let sid = req["session_id"].as_str().filter(|s|config::valid_id(s)).ok_or(Error::InvalidRequest)?;
     let engine = req["engine"].as_str().filter(|s|matches!(*s,"claude"|"codex")).ok_or(Error::InvalidRequest)?;
     let (file, proof) = crate::review::snapshot_source(path)?;
-    let mut trace = parse(&file, engine == "codex")?;
+    let trace = parse(&file, engine == "codex")?;
     let (_, after) = crate::review::snapshot_source(path)?;
     if proof != after { return Err(Error::Changed); }
+    save(cfg, trace, sid, engine, (&proof["sha256"], &proof["size"]))
+}
+/// Capture what a review reads: the first `size` bytes of a session, which can
+/// grow meanwhile. The review has checked their `hash`, and does so again.
+pub(crate) fn capture_reviewed(cfg: &config::Config, (file, hash, size): (&File, &str, u64),
+        sid: &str, engine: &str) -> Result<Value> {
+    let trace = parse_prefix(file, engine == "codex", size)?;
+    save(cfg, trace, sid, engine, (&json!(hash), &json!(size)))
+}
+fn save(cfg: &config::Config, mut trace: Value, sid: &str, engine: &str,
+        (hash_of_source, size): (&Value, &Value)) -> Result<Value> {
     trace["schema"] = json!("lore.diagnostic-trace.v1");
     trace["session_id"] = json!(sid);
     trace["engine"] = json!(engine);
-    trace["source_sha256"] = proof["sha256"].clone();
-    trace["source_bytes"] = proof["size"].clone();
+    trace["source_sha256"] = hash_of_source.clone();
+    trace["source_bytes"] = size.clone();
     trace["task_outcome"] = json!("unverified");
     // Recapturing the same old transcript must create fresh bytes: a count
     // limit cannot evict an in-flight review by reusing an aged object.
@@ -170,7 +192,7 @@ pub fn capture(cfg: &config::Config, req: &Value) -> Result<Value> {
     let hash = put(cfg, "diagnostic-traces", &trace)?;
     let retention = crate::retention::automatic(cfg).unwrap_or_else(|e|
         json!({"status":"refused","error_code":e.code()}));
-    Ok(json!({"sha256":hash,"source_sha256":proof["sha256"],"events":trace["events"].as_array().map(Vec::len),
+    Ok(json!({"sha256":hash,"source_sha256":hash_of_source,"events":trace["events"].as_array().map(Vec::len),
         "complete":trace["complete"],"task_outcome":"unverified","retention":retention}))
 }
 

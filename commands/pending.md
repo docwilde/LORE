@@ -3,7 +3,7 @@ description: List lore's staged memory/skill proposals from background review
 allowed-tools: Bash
 ---
 
-Run `"${CLAUDE_PLUGIN_ROOT}/bin/lore" pending`. An ordinary list contains
+Run `lore pending`. An ordinary list contains
 proposal rows. A large queue returns a page envelope with `items`, `has_more`,
 `next_cursor`, and `page_complete`. Follow it with
 `pending page --limit 50 --cursor '<next_cursor>'` while `has_more` is true.
@@ -39,3 +39,5 @@ scope or project, correct it directly with `memory replace`, `memory remove`,
 `memory move` or `belief retract`, and list each change with its old wording,
 new wording and evidence. Ask before changing an entry marked "explicit
 instruction".
+
+If Bash does not find `lore`, run `"${CLAUDE_PLUGIN_ROOT}/bin/lore"` instead.

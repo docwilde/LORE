@@ -740,7 +740,10 @@ def audit_check(claim: str, cwd: str) -> tuple[str, str]:
             # -e + trailing "--": the interesting tokens are exactly the ones
             # that LOOK like git options (--flag-name), so the pattern must be
             # marked as a pattern or git grep eats it as its own flag.
-            r = subprocess.run(["git", "grep", "-q", "-F", "-e", token, "--"], cwd=cwd,
+            # The repository's own configuration must not start a program.
+            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "grep", "--no-textconv",
+                                "--no-recurse-submodules", "-q", "-F", "-e", token, "--"], cwd=cwd,
+                               env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
                                capture_output=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             return ("UNCHECKABLE", f"git grep unavailable for {token!r}")

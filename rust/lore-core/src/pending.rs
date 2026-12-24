@@ -307,6 +307,11 @@ fn content_pairs(value: &Value, depth: usize) -> Result<()> {
 }
 fn reviewable(snapshot: &Snapshot) -> Result<()> {
     let mut checked = snapshot.item.clone();
+    // Sync names its own proposals by the SHA-256 of the operation, so that
+    // every machine gives one the same id. A public identifier, not a secret.
+    if checked["uid"].as_str().is_some_and(crate::diagnostics::valid_hash) {
+        checked["uid"] = Value::Null;
+    }
     if checked["kind"] == "skill" {
         if let Some(hash) = checked.get("diagnostic_trace_sha256").filter(|v| !v.is_null()) {
             if !hash.as_str().is_some_and(crate::diagnostics::valid_hash) { return Err(Error::InvalidRequest); }
@@ -350,7 +355,6 @@ fn reviewable(snapshot: &Snapshot) -> Result<()> {
                 return Err(Error::InvalidRequest);
             }
         }
-        let id = op["op_id"].as_str().unwrap().to_owned();
         let project_key = op.get_mut("project_key").ok_or(Error::InvalidRequest)?;
         public_project_key(project_key)?;
         if op["class"] == "session" && op["op"] == "upsert" {
@@ -387,13 +391,10 @@ fn reviewable(snapshot: &Snapshot) -> Result<()> {
             }
             *value = Value::Null;
         }
-        // MAC and deterministic proposal UID are public typed identifiers.
-        // This clone is ONLY a secret check; raw review bytes and exact proof
-        // are unchanged, and neither metadata field grants write authority.
+        // The MAC is a public typed identifier too. This clone is ONLY a
+        // secret check; raw review bytes and exact proof are unchanged, and
+        // neither metadata field grants write authority.
         op["mac"] = Value::Null;
-        if checked["uid"] == crate::digest(id.as_bytes()) {
-            checked["uid"] = Value::Null;
-        }
     }
     if scrub_display(&checked, 0)? != checked {
         return Err(Error::Untrusted);
@@ -504,6 +505,22 @@ fn check_expected(req: &Value, snapshot: &Snapshot) -> Result<()> {
         return Err(Error::Changed);
     }
     Ok(())
+}
+/// `review` for the command line. A proposal that holds what looks like a
+/// secret, or is damaged, is shown without it, and only to be rejected.
+pub fn show(cfg: &Config, req: &Value) -> Result<Value> {
+    let refused = match review(cfg, req) {
+        Err(error @ (Error::Untrusted | Error::InvalidRequest)) => error,
+        done => return done,
+    };
+    let id = req["pid"].as_str().ok_or(refused)?;
+    let snap = snapshot(&proposal_path(cfg, id)?)?;
+    if !visible(&snap.item, &project_slug(gate::cwd(req)?)) || reviewable(&snap).is_ok() {
+        return Err(refused);
+    }
+    let raw = serde_json::to_string_pretty(&scrub_display(&snap.item, 0)?)
+        .map_err(|_| Error::Unavailable)?;
+    Ok(json!({"pid":id,"raw":raw,"sha256":snap.sha256,"inode":snap.inode,"complete":false,"withheld":true}))
 }
 pub fn review(cfg: &Config, req: &Value) -> Result<Value> {
     let slug = project_slug(gate::cwd(req)?);
@@ -637,7 +654,13 @@ fn archive_inner(
     status: &str,
     tidy_listing: bool,
 ) -> Result<()> {
+    let uid = snap.item["uid"].clone();
     let mut item = snap.item.clone();
+    if reviewable(snap).is_err() {
+        // The archive is no place for a secret either.
+        item = scrub_display(&item, 0)?;
+        item["uid"] = uid;
+    }
     item["status"] = json!(status);
     item["resolved"] = json!(crate::utcnow());
     let claim_dir = files::open_directory(claimed.parent().ok_or(Error::UnsafePath)?)?;
@@ -844,7 +867,8 @@ pub fn apply_item(
 ) -> Result<ApplyOutcome> {
     authority.require_review()?;
     for field in ["project", "host"] {
-        if let Some(value) = item.get(field).filter(|value| !value.is_null()) {
+        // Sync writes "" for a user fact that did not fit.
+        if let Some(value) = item.get(field).filter(|value| !value.is_null() && *value != "") {
             if !value.as_str().is_some_and(valid_slug) {
                 return Err(Error::UnsafePath);
             }
@@ -986,7 +1010,9 @@ pub fn resolve(
     let source_name = source.file_name().ok_or(Error::UnsafePath)?;
     let before = snapshot_at(&source_dir, source_name)?;
     check_expected(req, &before)?;
-    reviewable(&before)?;
+    if decision == "approve" {
+        reviewable(&before)?;
+    }
     if !visible(&before.item, &project_slug(gate::cwd(req)?)) {
         return Err(Error::Untrusted);
     }

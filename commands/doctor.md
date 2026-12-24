@@ -5,14 +5,16 @@ allowed-tools: Bash
 
 Run these three via Bash and report one line per check with the exact fix for anything not ok — change nothing:
 
-1. `"${CLAUDE_PLUGIN_ROOT}/bin/lore" doctor`
-2. `"${CLAUDE_PLUGIN_ROOT}/bin/lore" config`
-3. `"${CLAUDE_PLUGIN_ROOT}/bin/lore" status`
+1. `lore doctor`
+2. `lore config`
+3. `lore status`
 
 Additionally check, still read-only:
 
-- Does `~/.claude/settings.json` have a `permissions.allow` entry covering `Bash(*/plugins/*/bin/lore *)` (or an equivalent broader rule)? Without it every memory write costs a permission prompt.
+- Is `native_permission_configured` true? Without the rules every memory write costs a permission prompt. If `broad_permission` is true, the rule of an earlier version is still there: it lets an agent run every LORE command without asking, `config set` included. `lore setup` adds the rules for everyday commands and removes that one.
+- Does `lore_on_path` carry a `warning`? A bare `lore` is then not the installed plugin: name the `path`, and that the file there has to go or be updated.
 - Does `index_refused` in the doctor output count any transcripts? Name each file with its reason. `bad_name` is usually a copy the user can move away; `unsafe_path` a second hard link; `unreadable` a missing permission. What was indexed from such a file before is still searchable.
+- Does `synced_without_checkout` list any project? Sync filed that data under a name no checkout has, so no session reads it. If the user has the checkout, `lore project move <slug> <path of the checkout>` moves it there; add `--dry-run` first to see the counts.
 - Does the built-in auto-memory directory for this project (`~/.claude/projects/<slug>/memory/`) contain entries that were never ported into lore?
 - **Is there an unreviewed session backlog?** `review` only ever fires on SessionEnd and PreCompact, so sessions that ended before lore was installed were never reviewed and never will be. A large session index next to a belief store at `0 total` and near-empty memory is that gap, not a healthy install. Count the transcripts per project and report the total, top-level only — the `subagents/` subdirectories are not sessions:
 
@@ -22,3 +24,5 @@ Additionally check, still read-only:
   ```
 
 End with: what works, what is missing, and that `/lore:setup` applies the fixes.
+
+If Bash does not find `lore`, run `"${CLAUDE_PLUGIN_ROOT}/bin/lore"` instead.

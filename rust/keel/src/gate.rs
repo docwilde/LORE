@@ -195,8 +195,8 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
     if store.is_off()? {
         return Ok(Decision::allow(Verdict::Inactive, "keel off"));
     }
-    let db = Db::open(ctx.paths, BUSY_MS)?;
-    let mut run = open_run(&db, &approval, now)?;
+    let mut db = Db::open(ctx.paths, BUSY_MS)?;
+    let run = open_run(&db, &approval, now)?;
 
     // Rule 1a: a passed run stays passed until the next approval.
     if run.status == "done" {
@@ -219,11 +219,10 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
             // The budget limits are in the file that cannot be trusted, so the
             // approved copy supplies them.
             let approved = state::parse_approved(&approval)?;
-            run.window_blocks += 1;
-            run.total_blocks += 1;
-            run.first_block_at.get_or_insert(now);
-            run.last_verdict = Some("tamper".into());
-            db.save_run(&run)?;
+            let run = db.update_run(run.id, |run| {
+                count_block(run, now);
+                run.last_verdict = Some("tamper".into());
+            })?;
             let view = budget_view(&run, &approved, now);
             let reason = report::render_tamper(&approval.sha256, now_sha.as_deref(), &view);
             let detail = if now_sha.is_some() {
@@ -238,12 +237,12 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
 
     // Rule 3: the human acts next.
     let watermark = db.max_event_id()?;
-    run.event_watermark = run.event_watermark.min(watermark);
-    let handoff = handoff_reason(&db, &run, input)?;
+    let handoff = handoff_reason(&db, run.event_watermark.min(watermark), input)?;
     if let Some(why) = handoff {
-        run.event_watermark = watermark;
-        run.last_verdict = Some("handoff".into());
-        db.save_run(&run)?;
+        db.update_run(run.id, |run| {
+            run.event_watermark = watermark;
+            run.last_verdict = Some("handoff".into());
+        })?;
         db.log_stop(now, run.iteration, "handoff", &why)?;
         return Ok(Decision::allow(Verdict::Handoff, why));
     }
@@ -258,15 +257,15 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
             _ => "no evaluation yet".to_string(),
         };
         let detail = format!("{which}; {unmet}");
-        run.event_watermark = watermark;
-        run.last_verdict = Some("budget".into());
-        db.save_run(&run)?;
+        db.update_run(run.id, |run| {
+            run.event_watermark = watermark;
+            run.last_verdict = Some("budget".into());
+        })?;
         db.log_stop(now, run.iteration, "budget", &detail)?;
         return Ok(Decision::allow(Verdict::Budget, detail));
     }
 
-    // Rules 5 and 6: this is iteration n.
-    let mut db = db;
+    // Rules 5 and 6: this is one more iteration.
     let steps = db.steps()?;
     let prior = db.kpi_history(run.id)?;
     let event_paths = db.written_paths_since(run.opened_at)?;
@@ -274,35 +273,28 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
         root: &ctx.paths.root,
         contract: &contract,
         base_commit: approval.base_commit.as_deref(),
+        uncommitted: &approval.uncommitted,
         runner: ctx.runner,
         budget: ctx.eval_budget,
         prior: &prior,
         steps: &steps,
         event_paths: &event_paths,
     });
-    let n = run.iteration + 1;
-    let mut next = run.clone();
-    next.iteration = n;
-    next.event_watermark = watermark;
-    let signals = signals_json(&db, &ev, n)?;
+    let signals = signals_json(&db, &ev, run.iteration + 1)?;
     let message = input
         .last_message
         .as_deref()
         .map(|m| tail_chars(&scrub_text(m), MESSAGE_CHARS));
 
     if ev.all_met() {
-        next.status = "done".into();
-        next.last_verdict = Some("pass".into());
-        next.last_fp = Some(ev.fingerprint.clone());
         let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
         let summary = format!(
             "{} met, {} pass",
             plural(ev.kpis.len(), "KPI"),
             plural(ev.specs.len(), "spec")
         );
-        db.record_evaluation(&Recording {
-            run: &run,
-            n,
+        let run = db.record_evaluation(&Recording {
+            run: run.id,
             manual: false,
             ts: now,
             verdict: "pass",
@@ -310,28 +302,21 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
             signals: &signals,
             report: &summary,
             evaluation: &ev,
-            update: Some(&next),
+            update: Some(&|run| {
+                run.iteration += 1;
+                run.event_watermark = watermark;
+                run.status = "done".into();
+                run.last_verdict = Some("pass".into());
+                run.last_fp = Some(ev.fingerprint.clone());
+            }),
         })?;
-        db.log_stop(now, n, "pass", &summary)?;
+        db.log_stop(now, run.iteration, "pass", &summary)?;
         return Ok(Decision::allow(Verdict::Pass, summary));
     }
 
-    next.window_blocks += 1;
-    next.total_blocks += 1;
-    next.first_block_at.get_or_insert(now);
-    next.no_progress = if run.last_fp.as_deref() == Some(ev.fingerprint.as_str()) {
-        run.no_progress + 1
-    } else {
-        0
-    };
-    next.last_fp = Some(ev.fingerprint.clone());
-    next.last_verdict = Some("unmet".into());
-    let view = budget_view(&next, &contract, now);
-    let reason = report::render_unmet(&ev, n, &view);
     let summary = report::render_unmet_summary(&ev);
-    db.record_evaluation(&Recording {
-        run: &run,
-        n,
+    let run = db.record_evaluation(&Recording {
+        run: run.id,
         manual: false,
         ts: now,
         verdict: "unmet",
@@ -339,13 +324,36 @@ fn inner(ctx: &GateCtx, input: &StopInput) -> Result<Decision> {
         signals: &signals,
         report: &summary,
         evaluation: &ev,
-        update: Some(&next),
+        update: Some(&|run| {
+            run.iteration += 1;
+            count_block(run, now);
+            run.event_watermark = watermark;
+            run.no_progress = if run.last_fp.as_deref() == Some(ev.fingerprint.as_str()) {
+                run.no_progress + 1
+            } else {
+                0
+            };
+            run.last_fp = Some(ev.fingerprint.clone());
+            run.last_verdict = Some("unmet".into());
+        }),
     })?;
-    db.log_stop(now, n, "unmet", &summary)?;
+    if run.status == "done" {
+        db.log_stop(now, run.iteration, "done", "")?;
+        return Ok(Decision::allow(Verdict::Done, "the run passed meanwhile"));
+    }
+    db.log_stop(now, run.iteration, "unmet", &summary)?;
+    let view = budget_view(&run, &contract, now);
+    let reason = report::render_unmet(&ev, run.iteration, &view);
     Ok(Decision::block(Verdict::Unmet, reason, summary))
 }
 
-fn handoff_reason(db: &Db, run: &Run, input: &StopInput) -> Result<Option<String>> {
+fn count_block(run: &mut Run, now: i64) {
+    run.window_blocks += 1;
+    run.total_blocks += 1;
+    run.first_block_at.get_or_insert(now);
+}
+
+fn handoff_reason(db: &Db, since: i64, input: &StopInput) -> Result<Option<String>> {
     if let Some(b) = db.blockers(true)?.first() {
         return Ok(Some(format!(
             "open {} #{}: {}",
@@ -361,7 +369,7 @@ fn handoff_reason(db: &Db, run: &Run, input: &StopInput) -> Result<Option<String
             ));
         }
     }
-    if let Some((_, tool, err)) = db.denied_since(run.event_watermark)?.first() {
+    if let Some((_, tool, err)) = db.denied_since(since)?.first() {
         return Ok(Some(format!(
             "a {tool} call was refused: {}",
             crate::util::cut_chars(err, 160)
@@ -459,6 +467,7 @@ pub fn manual_check(
         root: &paths.root,
         contract: &contract,
         base_commit: approval.base_commit.as_deref(),
+        uncommitted: &approval.uncommitted,
         runner,
         budget: eval_budget,
         prior: &prior,
@@ -471,9 +480,8 @@ pub fn manual_check(
         report::render_unmet_summary(&ev)
     };
     let signals = signals_json(&db, &ev, run.iteration + 1)?;
-    db.record_evaluation(&Recording {
-        run: &run,
-        n: run.iteration,
+    let run = db.record_evaluation(&Recording {
+        run: run.id,
         manual: true,
         ts: now,
         verdict: "manual",

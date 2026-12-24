@@ -139,6 +139,12 @@ sessions, pending, memory and file map with cap and provenance carried
 move is the migration primitive, and sync is what makes the migration
 happen once instead of by hand on each machine.
 
+**The native carrier does not move by itself.** Its session start records
+the checkout's key, and a folder that already waits under a synthetic slug
+stays there: `lore doctor` lists it under `synced_without_checkout`, and a
+person files it with `lore project move <synthetic> <checkout>`. Only the
+Python `lore inject` still starts the move described above.
+
 Acceptance: two checkouts of one repository at different paths on one
 machine produce one key; a repo with no remote produces its slug; the
 mapping table survives `lore reset`'s store-only paths; `lore doctor`
@@ -310,6 +316,11 @@ entry set. Existing files are reordered on their next successful mutation;
 entries and text-keyed provenance are preserved. Review snapshots continue
 to reflect the stored order. This ordering does not change cap admission or
 resolve competing case variants and concurrent replacements.
+
+`lore memory move` writes an `add` for the destination and a `remove` for the
+source, so the entry moves on every machine; a move to or from machine memory
+writes only the half that is not local. `lore project move` writes neither: it
+changes where one machine files a project.
 Conflicts:
 
 1. *Same entry replaced on two machines with different wording.* Both
@@ -317,7 +328,10 @@ Conflicts:
    lost and nothing is auto-chosen; the file now has two entries, and
    `lore sync status` lists the pair under **conflicts** until one is
    removed by hand. A model is not asked to pick — this is exactly the
-   write the gate exists to keep human.
+   write the gate exists to keep human. The same holds for one file-map
+   path that two machines *added* with different purposes: an author who
+   already has the path sends a `replace`, so an `add` for a path the
+   receiver describes differently is always a concurrent one.
 2. *Removed on A, replaced on B.* The removal is honoured (the old text is
    gone), and B's new wording lands as an add. The user who deleted did
    not lose the deletion; the user who rewrote did not lose the rewrite.
@@ -345,7 +359,11 @@ already applies to a restatement (`beliefs.py:129-138`). `supersede` and
 `retract` only transition an active row (`belief_supersede`'s guard,
 `beliefs.py:338-344`), so the first in canonical order wins and the
 second is a no-op; the outcomes ledger keeps both events because it is
-append-only by design (`store.py:160-166`). `edge` on uids that resolve
+append-only by design (`store.py:160-166`). Two machines can decide a pair
+in opposite ways before they sync. Each would then see its own winner
+superseded, and no belief of the circle would stay active. The same order
+settles it: the last decision of the circle gives way on every machine, and
+the belief it had ended is active again. `edge` on uids that resolve
 inserts through `edge_insert`, whose per-session assertion table already
 makes a restatement a no-op (`store.py:148-158`). An edge whose endpoint
 uid is unknown is held in `sync_ops` with `applied = 0` and retried after

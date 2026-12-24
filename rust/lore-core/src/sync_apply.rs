@@ -65,6 +65,8 @@ struct Report {
     quarantined: usize,
     unverified: usize,
     duplicate: usize,
+    /// Verified, but another operation of its author has the same number.
+    conflicting: usize,
     unknown: usize,
     failed: usize,
     skipped: usize,
@@ -73,7 +75,7 @@ struct Report {
 }
 impl Report {
     fn value(&self) -> Value {
-        json!({"applied":self.applied,"deferred":self.deferred,"quarantined":self.quarantined,"unverified":self.unverified,"duplicate":self.duplicate,"unknown":self.unknown,"failed":self.failed,"skipped":self.skipped,"may_have_applied":self.partial,"staged":self.staged})
+        json!({"applied":self.applied,"deferred":self.deferred,"quarantined":self.quarantined,"unverified":self.unverified,"duplicate":self.duplicate,"conflicting":self.conflicting,"unknown":self.unknown,"failed":self.failed,"skipped":self.skipped,"may_have_applied":self.partial,"staged":self.staged})
     }
 }
 fn text<'a>(v: &'a Value, key: &str, cap: usize) -> Result<&'a str> {
@@ -212,15 +214,9 @@ pub fn canonical_order(ops: &[Value]) -> Vec<Value> {
     sorted.sort_by_key(order);
     sorted
 }
+/// A class that this build does not know is not declined: it is recorded.
 fn disabled(cfg: &Config, class: &str) -> bool {
-    let name = match class {
-        "belief" => Some("beliefs"),
-        "skill" => Some("skills"),
-        "session" => Some("sessions"),
-        "memory" | "filemap" | "pending" | "skill_usage" => Some(class),
-        _ => None,
-    };
-    !cfg.sync.enabled || name.is_some_and(|name| !cfg.sync.classes.contains(name))
+    !cfg.sync.enabled || CLASSES.contains(&class) && !cfg.sync.allows(class)
 }
 fn suppressed(cfg: &Config) -> Config {
     let mut cfg = cfg.clone();
@@ -246,7 +242,8 @@ fn local_slug(conn: &Connection, key: Option<&str>) -> Result<Option<String>> {
     };
     if let Some(slug) = one_text(
         conn,
-        "SELECT slug FROM sync_projects WHERE project_key=?",
+        "SELECT slug FROM (SELECT 0 AS other,slug FROM sync_projects WHERE project_key=?1
+         UNION ALL SELECT 1,slug FROM sync_project_aliases WHERE project_key=?1) ORDER BY other LIMIT 1",
         [key],
         1024,
     )? {
@@ -287,7 +284,7 @@ fn local_slug(conn: &Connection, key: Option<&str>) -> Result<Option<String>> {
     }
     Err(Error::Changed)
 }
-fn resolve_uid(conn: &Connection, uid: &str) -> Result<Option<i64>> {
+pub(crate) fn resolve_uid(conn: &Connection, uid: &str) -> Result<Option<i64>> {
     Ok(conn.query_row("SELECT id FROM beliefs WHERE uid=? UNION ALL SELECT belief_id FROM sync_belief_aliases WHERE uid=? LIMIT 1",params![uid,uid],|r|r.get(0)).optional()?)
 }
 fn record(conn: &Connection, op: &Value, state: i64) -> Result<bool> {
@@ -394,10 +391,28 @@ fn stage(cfg: &Config, item: &Value, uid: &str) -> Result<bool> {
     }
     Err(Error::OverCap)
 }
-fn unverified(cfg: &Config, op: &Value) -> Result<()> {
+/// Whether an op names this machine as its author.
+fn claims_own_id(conn: &Connection, op: &Value) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sync_machine WHERE machine_id=?",
+            [text(op, "machine_id", 128)?],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+fn unverified(cfg: &Config, conn: &Connection, op: &Value) -> Result<()> {
+    let reason = if cfg.sync.key.is_none() {
+        "no LORE_SYNC_HMAC_KEY configured on this machine"
+    } else if claims_own_id(conn, op)? {
+        "carries this machine's own id without its signature; it can only be rejected"
+    } else {
+        "mac missing or does not verify"
+    };
     stage(
         cfg,
-        &json!({"kind":"sync","action":"apply","unverified":true,"reason":if cfg.sync.key.is_none(){"no LORE_SYNC_HMAC_KEY configured on this machine"}else{"mac missing or does not verify"},"op":op,"origin":"sync-unverified"}),
+        &json!({"kind":"sync","action":"apply","unverified":true,"reason":reason,"op":op,"origin":"sync-unverified"}),
         &deterministic_uid(text(op, "op_id", 128)?),
     )?;
     Ok(())
@@ -408,6 +423,67 @@ fn confidence(v: &Value) -> Result<f64> {
         .filter(|n| n.is_finite())
         .map(|n| n.clamp(0., 1.))
         .ok_or(Error::InvalidRequest)
+}
+/// Where the decision that `loser` gave way to `winner` stands in the log.
+fn decided(conn: &Connection, loser: i64, winner: i64) -> Result<Option<(i64, String, i64)>> {
+    let names = |field: &str, id: &str| {
+        format!(
+            "CASE WHEN json_valid(payload) THEN json_extract(payload,'$.{field}') END IN
+             (SELECT uid FROM beliefs WHERE id={id} UNION SELECT uid FROM sync_belief_aliases WHERE belief_id={id})"
+        )
+    };
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT lamport,machine_id,machine_seq FROM sync_ops
+                 WHERE class='belief' AND op='supersede' AND applied=1 AND {} AND {}
+                 ORDER BY lamport,machine_id,machine_seq LIMIT 1",
+                names("uid", "?1"),
+                names("by_uid", "?2")
+            ),
+            [loser, winner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+/// Whether a received supersession of `id` by `by` holds. Machines that decide
+/// one pair in opposite ways would end every belief of the circle. The last
+/// decision in canonical order gives way, here and on the other machine: the
+/// received one, or an earlier one, whose belief is active again.
+fn stands(conn: &Connection, op: &Value, id: i64, by: i64) -> Result<bool> {
+    let status: String =
+        conn.query_row("SELECT status FROM beliefs WHERE id=?", [id], |r| r.get(0))?;
+    if status != "active" {
+        return Ok(true);
+    }
+    let mut circle = Vec::new();
+    let mut at = by;
+    while at != id {
+        let next = beliefs::successor(conn, at)?;
+        let Some(next) = next.filter(|next| circle.iter().all(|(seen, _)| seen != next)) else {
+            return Ok(true);
+        };
+        circle.push((at, next));
+        at = next;
+    }
+    let mut last = (order(op), None);
+    for (loser, winner) in circle {
+        if let Some(when) = decided(conn, loser, winner)?.filter(|when| *when > last.0) {
+            last = (when, Some((loser, winner)));
+        }
+    }
+    let Some((loser, winner)) = last.1 else {
+        return Ok(false);
+    };
+    conn.execute(
+        "UPDATE beliefs SET status='active',superseded_by=NULL,resolution=NULL,updated=? WHERE id=?",
+        params![crate::utcnow(), loser],
+    )?;
+    conn.execute(
+        "DELETE FROM belief_edges WHERE src=? AND dst=? AND rel='supersedes'",
+        [loser, winner],
+    )?;
+    Ok(true)
 }
 fn belief(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
     let p = &op["payload"];
@@ -487,14 +563,19 @@ fn belief(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
             ) else {
                 return Ok(Applied::Deferred);
             };
-            beliefs::supersede_in_transaction(
+            if !stands(conn, op, id, by)? {
+                return Ok(Applied::Complete);
+            }
+            if beliefs::supersede_in_transaction(
                 &cfg,
                 conn,
                 id,
                 Some(by),
                 &fallback(p, "reason", "", 4096)?,
                 &authority,
-            )?;
+            )? {
+                beliefs::carry_on(conn, by)?;
+            }
             Ok(Applied::Complete)
         }
         "retract" => {
@@ -703,11 +784,27 @@ fn conflict(
             == Some(&normalized)
             && p["text"].as_str() != Some(new)
         {
-            conn.execute("INSERT OR IGNORE INTO sync_conflicts(kind,bucket,old_key,a_text,b_text,op_id,created) VALUES(?,?,?,?,?,?,?)",params![kind,bucket,normalized,fallback(&p,"text","",65536)?,new,text_field(op,"op_id")?,crate::utcnow()])?;
+            note_conflict(conn, op, kind, bucket, &normalized, &fallback(&p, "text", "", 65536)?, new)?;
             return Ok(true);
         }
     }
     Ok(false)
+}
+/// `lore sync status` counts the pair until one of the two is removed.
+fn note_conflict(
+    conn: &Connection,
+    op: &Value,
+    kind: &str,
+    bucket: &str,
+    key: &str,
+    held: &str,
+    new: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO sync_conflicts(kind,bucket,old_key,a_text,b_text,op_id,created) VALUES(?,?,?,?,?,?,?)",
+        params![kind, bucket, key, held, new, text_field(op, "op_id")?, crate::utcnow()],
+    )?;
+    Ok(())
 }
 fn file_entries(cfg: &Config, conn: &Connection, op: &Value, kind: &str) -> Result<Applied> {
     let p = &op["payload"];
@@ -779,6 +876,18 @@ fn file_entries(cfg: &Config, conn: &Connection, op: &Value, kind: &str) -> Resu
             .any(|entry| entry.to_lowercase() == gate::one_line(&value).to_lowercase())
     {
         return Ok(Applied::Complete);
+    }
+    if kind == "filemap" && action == "add" {
+        // An author who knows the path sends a replacement. An addition means
+        // that two machines described it apart, and a person has to choose.
+        let path = |entry: &str| {
+            let entry = gate::one_line(entry);
+            entry.split_once(filemap::SEP).map_or(entry.as_str(), |(path, _)| path).trim().to_lowercase()
+        };
+        if let Some(held) = entries.iter().find(|entry| path(entry) == path(&value)) {
+            action = "add-conflict";
+            note_conflict(conn, op, kind, &bucket, &gate::entry_key(kind, &bucket, held), held, &value)?;
+        }
     }
     let action = match action {
         "replace" => "replace-exact",
@@ -1011,6 +1120,13 @@ fn skill(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
         .into_iter()
         .filter(|old| old["op_id"] != op["op_id"] && old["payload"]["name"] == name)
         .max_by_key(order);
+    // A removal in between ended that installation.
+    let removed = prior_ops(conn, "skill", "remove")?
+        .iter()
+        .filter(|old| old["op_id"] != op["op_id"] && old["payload"]["name"] == name)
+        .map(order)
+        .max();
+    let prior = prior.filter(|old| removed.is_none_or(|removed| order(old) > removed));
     let verb = text(op, "op", 64)?;
     if directory.try_exists()? {
         // A valid MAC does not grant ownership of a locally installed skill.
@@ -1185,7 +1301,34 @@ fn transcript(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
     mark(conn, op, APPLIED_YES).map_err(|_| Error::MayHaveApplied)?;
     Ok(Applied::Complete)
 }
-fn pending_op(cfg: &Config, op: &Value) -> Result<Applied> {
+/// A received proposal in this store's terms. The sender's belief numbers mean
+/// other beliefs here, and its name for the project is a path of its own.
+fn localized(conn: &Connection, op: &Value) -> Result<Value> {
+    let mut item = op["payload"]["item"].clone();
+    let sender = item["project"]
+        .as_str()
+        .or_else(|| item["subject"].as_str().and_then(|subject| subject.strip_prefix("project:")))
+        .map(str::to_owned);
+    let slug = local_slug(conn, optional(op, "project_key", 2048)?.as_deref())?;
+    if let Some((sender, slug)) = sender.zip(slug) {
+        for field in ["project", "origin_project", "source_project"] {
+            if item[field] == sender {
+                item[field] = json!(slug);
+            }
+        }
+        if item["subject"] == format!("project:{sender}") {
+            item["subject"] = json!(format!("project:{slug}"));
+        }
+    }
+    if item["kind"] == "belief" && item["action"] == "retract" {
+        item["id"] = json!(match item["belief_uid"].as_str() {
+            Some(uid) => resolve_uid(conn, uid)?,
+            None => None,
+        });
+    }
+    Ok(item)
+}
+fn pending_op(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
     let p = &op["payload"];
     let uid = text(p, "uid", 128)?;
     if !pending::valid_portable_uid(uid) {
@@ -1196,7 +1339,7 @@ fn pending_op(cfg: &Config, op: &Value) -> Result<Applied> {
             if !p["item"].is_object() {
                 return Err(Error::InvalidRequest);
             }
-            stage(cfg, &p["item"], uid)?;
+            stage(cfg, &localized(conn, op)?, uid)?;
             Ok(Applied::Complete)
         }
         "resolve" => {
@@ -1216,7 +1359,7 @@ fn dispatch(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
         "filemap" => file_entries(cfg, conn, op, "filemap"),
         "belief" => belief(cfg, conn, op),
         "session" => session(conn, op),
-        "pending" => pending_op(cfg, op),
+        "pending" => pending_op(cfg, conn, op),
         "skill" => skill(cfg, conn, op),
         "skill_usage" => {
             crate::skills::usage_sync::apply_verified(cfg, conn, op)?;
@@ -1311,6 +1454,7 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
     let mut conn = store::connect(cfg)?;
     let mut report = Report::default();
     let mut deferred = BTreeSet::new();
+    let mut conflicting = BTreeSet::new();
     for op in canonical_order(ops) {
         if validate_envelope(&op).is_err() {
             report.unknown += 1;
@@ -1330,7 +1474,7 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
         if !verify_mac(&op, cfg.sync.key.as_deref()) {
             // Stage before reserving even an unverified ID. A failed disk write
             // must remain retryable, while never taking a verified machine slot.
-            match unverified(cfg, &op) {
+            match unverified(cfg, &conn, &op) {
                 Ok(()) => {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     if record(&tx, &op, APPLIED_UNVERIFIED)? {
@@ -1365,6 +1509,14 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
                 Some(APPLIED_FAILED) if same_recorded_proof(&tx, &op)? => {}
                 Some(_) if !same_recorded_proof(&tx, &op)? => {
                     report.failed += 1;
+                    tx.commit()?;
+                    continue;
+                }
+                // The author's store was restored from a backup or copied. Its
+                // own copy is the good one, and it needs an id of its own.
+                None => {
+                    report.conflicting += 1;
+                    conflicting.insert(text(&op, "machine_id", 128)?.to_owned());
                     tx.commit()?;
                     continue;
                 }
@@ -1404,6 +1556,13 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
             Ok(Applied::Unknown) => report.unknown += 1,
             Err(error) => note_failure(&conn, &op, error, &mut report)?,
         }
+    }
+    for machine in conflicting {
+        eprintln!(
+            "sync apply: left out operations of machine {:?}, which numbered them like earlier ones: \
+             its store was restored or copied. See docs/manual.md, \"A machine id that is already in use\".",
+            crate::scrub::scrub(&machine)?
+        );
     }
     retry_with_connection(cfg, &mut conn)?;
     for id in deferred {
@@ -1496,6 +1655,11 @@ pub fn approve(cfg: &Config, op: &Value, authority: &Authority) -> Result<()> {
     let _lock = receive_lock(cfg, op)?;
     let mut conn = store::connect(cfg)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Approval makes a row count as its author's. For this machine's own id
+    // that would let it number, sign and push an op it never wrote.
+    if claims_own_id(&tx, op)? && !verify_mac(op, cfg.sync.key.as_deref()) {
+        return Err(Error::Untrusted);
+    }
     let held = one_text(
         &tx,
         "SELECT op_id FROM sync_ops WHERE machine_id=? AND machine_seq=? AND applied!=2",
@@ -1924,7 +2088,8 @@ mod tests {
     }
     #[test]
     fn session_replacement_transcript_gaps_and_remote_null_keys_are_real_effects() {
-        let (_temp, cfg) = fixture();
+        let (_temp, mut cfg) = fixture();
+        cfg.sync.classes.extend(["transcripts", "tabsets", "worktrees"].map(String::from));
         let second = op(
             &cfg,
             "tail",

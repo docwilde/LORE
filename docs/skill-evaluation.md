@@ -20,7 +20,9 @@ The supplied session label is descriptive. It grants no review authority.
 
 Set `lore config set LORE_DIAGNOSTIC_TRACES 1` to capture automatically when
 a native reviewer admits a session. Its learned skill proposals include the
-trace hash. Dry runs, internal workers and skipped sessions do not capture.
+trace hash. Reviews that hooks start capture what they read of a session that
+is still running. Dry runs, internal workers, the windows of a `--full` review
+and skipped sessions do not capture, nor does a transcript with a damaged line.
 This setting increases local disk use; turn it off with `lore config unset
 LORE_DIAGNOSTIC_TRACES`.
 

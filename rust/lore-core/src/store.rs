@@ -121,9 +121,40 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+fn held_key(connection: &Connection, slug: &str) -> Result<Option<String>> {
+    Ok(connection
+        .query_row("SELECT project_key FROM sync_projects WHERE slug=?", [slug], |r| r.get(0))
+        .optional()?)
+}
+/// A flattened path: the key of a project whose remote was not known.
+fn is_path_key(key: &str) -> bool {
+    key.starts_with('-') && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+/// What arrives under `key` is filed as `slug`, also when the slug has another
+/// key of its own.
+fn alias_project(connection: &Connection, key: &str, slug: &str) -> Result<()> {
+    connection.execute(
+        "INSERT OR REPLACE INTO sync_project_aliases(project_key,slug) VALUES(?,?)",
+        [key, slug],
+    )?;
+    Ok(())
+}
+/// Notes which checkout a project key belongs to. The first one keeps it, also
+/// where that is a folder sync made before there was a checkout.
 pub fn record_project(connection: &Connection, cwd: &Path) -> Result<()> {
     let slug = crate::config::project_slug(cwd);
     let key = crate::config::project_key(cwd);
+    if key != slug {
+        // A machine that does not know the remote sends the path.
+        alias_project(connection, &slug, &slug)?;
+        if let Some(path) = held_key(connection, &slug)?.filter(|held| is_path_key(held)) {
+            alias_project(connection, &path, &slug)?;
+            connection.execute(
+                "UPDATE OR IGNORE sync_projects SET project_key=?1,origin=?1 WHERE slug=?2",
+                [&key, &slug],
+            )?;
+        }
+    }
     connection.execute(
         "INSERT OR IGNORE INTO sync_projects(project_key,slug,origin,created) VALUES(?,?,?,?)",
         rusqlite::params![
@@ -134,6 +165,30 @@ pub fn record_project(connection: &Connection, cwd: &Path) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+/// `source` is filed as `target` from now on, and so is what arrives under its
+/// names. Of two keys the target keeps its own, unless that is only a path.
+pub fn move_project_keys(connection: &Connection, source: &str, target: &str) -> Result<()> {
+    if let Some(moved) = held_key(connection, source)? {
+        let (kept, other) = match held_key(connection, target)? {
+            Some(held) if is_path_key(&held) && !is_path_key(&moved) => (moved, Some(held)),
+            Some(held) => (held, Some(moved)),
+            None => (moved, None),
+        };
+        if let Some(other) = other {
+            connection.execute("DELETE FROM sync_projects WHERE project_key=?", [&other])?;
+            alias_project(connection, &other, target)?;
+        }
+        connection.execute(
+            "UPDATE sync_projects SET slug=? WHERE project_key=?",
+            [target, kept.as_str()],
+        )?;
+    }
+    connection.execute(
+        "UPDATE sync_project_aliases SET slug=? WHERE slug=?",
+        [target, source],
+    )?;
+    alias_project(connection, source, target)
 }
 pub fn project_key_for_slug(connection: &Connection, slug: &str) -> Result<String> {
     Ok(connection
@@ -146,12 +201,14 @@ pub fn project_key_for_slug(connection: &Connection, slug: &str) -> Result<Strin
         .unwrap_or_else(|| slug.into()))
 }
 pub fn machine_id(connection: &Connection) -> Result<String> {
-    if let Some(id) = connection
-        .query_row("SELECT machine_id FROM sync_machine LIMIT 1", [], |r| {
-            r.get(0)
-        })
-        .optional()?
-    {
+    let held = || {
+        connection
+            .query_row("SELECT machine_id FROM sync_machine LIMIT 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+    };
+    if let Some(id) = held()? {
         return Ok(id);
     }
     let id = std::env::var("LORE_MACHINE_ID")
@@ -171,11 +228,14 @@ pub fn machine_id(connection: &Connection) -> Result<String> {
             .unwrap_or(hostname.len())],
     )
     .into_owned();
+    // Several processes can get here together on a new store. One of them names
+    // the machine, and all of them use that name.
     connection.execute(
-        "INSERT INTO sync_machine(machine_id,label,lamport) VALUES(?,?,0)",
+        "INSERT INTO sync_machine(machine_id,label,lamport)
+         SELECT ?,?,0 WHERE NOT EXISTS(SELECT 1 FROM sync_machine)",
         rusqlite::params![id, label],
     )?;
-    Ok(id)
+    held()?.ok_or(Error::Unavailable)
 }
 
 /// Append inside the caller's mutation transaction; this never commits it.
@@ -187,13 +247,7 @@ pub fn append_op(
     project_key: Option<&str>,
     payload: &serde_json::Value,
 ) -> Result<()> {
-    let configured = match class {
-        "belief" => "beliefs",
-        "skill" => "skills",
-        "session" => "sessions",
-        other => other,
-    };
-    if !config.sync.enabled || !config.sync.classes.contains(configured) {
+    if !config.sync.allows(class) {
         return Ok(());
     }
     if connection.is_autocommit() {
@@ -207,12 +261,14 @@ pub fn append_op(
     )?;
     let lamport = lamport.checked_add(1).ok_or(Error::TooLarge)?;
     let seq: i64 = connection.query_row(
-        "SELECT coalesce(max(machine_seq),0) FROM sync_ops WHERE machine_id=?",
+        "SELECT coalesce(max(machine_seq),0) FROM sync_ops WHERE machine_id=? AND applied!=2",
         [&machine],
         |r| r.get(0),
     )?;
     let seq = seq.checked_add(1).ok_or(Error::TooLarge)?;
-    let payload = crate::scrub::scrub_json(payload)?;
+    // The id of a proposal can be a digest. Without it a resolution names nothing.
+    let digests: &[&str] = if class == "pending" { &["uid"] } else { &[] };
+    let payload = crate::scrub::scrub_json_with_digests(payload, digests)?;
     let id = uuid::Uuid::new_v4().to_string();
     let tuple = serde_json::json!([id, machine, seq, lamport, class, op, project_key, payload]);
     let mac = config
@@ -346,5 +402,31 @@ mod tests {
                 |r| r.get::<_, i64>(0)
             )
             .is_ok());
+    }
+    #[test]
+    fn processes_that_start_together_agree_on_one_machine_id() {
+        for _ in 0..20 {
+            let temp = tempfile::tempdir().unwrap();
+            let config = Config::for_root(temp.path().join("lore"));
+            connect(&config).unwrap();
+            let start = std::sync::Barrier::new(8);
+            let ids = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let db = connect(&config).unwrap();
+                            start.wait();
+                            machine_id(&db).unwrap()
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect::<std::collections::BTreeSet<_>>()
+            });
+            let rows: i64 = connect(&config)
+                .unwrap()
+                .query_row("SELECT count(*) FROM sync_machine", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!((ids.len(), rows), (1, 1));
+        }
     }
 }

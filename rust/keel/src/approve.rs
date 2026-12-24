@@ -96,6 +96,9 @@ pub struct Approved {
     pub approval_id: i64,
     pub sha256: String,
     pub base_commit: Option<String>,
+    /// Files that differ from the base commit now, and do not count as changes
+    /// while they stay as they are.
+    pub uncommitted: Vec<String>,
     pub baseline: Vec<KpiResult>,
     pub run: Run,
     pub warnings: Vec<String>,
@@ -169,6 +172,8 @@ pub fn approve_bytes(
         ));
     }
 
+    // After the baseline, which can leave build results behind.
+    let uncommitted = scope::uncommitted(&paths.root, base_commit.as_deref());
     let store = ApprovedStore::open(paths, crate::gate::BUSY_MS)?;
     let approval_id = store.insert(
         now,
@@ -176,6 +181,7 @@ pub fn approve_bytes(
         &prepared.sha256,
         &prepared.text,
         base_commit.as_deref(),
+        &uncommitted,
         "human-terminal",
     )?;
     let mut db = Db::open(paths, crate::gate::BUSY_MS)?;
@@ -197,6 +203,7 @@ pub fn approve_bytes(
         approval_id,
         sha256: prepared.sha256,
         base_commit,
+        uncommitted: uncommitted.into_keys().collect(),
         baseline,
         run,
         warnings,

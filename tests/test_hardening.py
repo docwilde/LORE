@@ -86,7 +86,7 @@ class TestScrubSecrets(unittest.TestCase):
         # Same key, same shape of command -- but the value is material, not
         # a pointer, so it must still redact.
         out = lore.scrub_secrets("GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx")
-        self.assertIn("GITLAB_TOKEN=[REDACTED:value]", out)
+        self.assertIn("GITLAB_TOKEN=[REDACTED:gitlab]", out)
         self.assertNotIn("glpat-", out)
 
     def test_vault_reference_survives(self):
@@ -438,13 +438,15 @@ class TestStateIsPrivateOnDisk(unittest.TestCase):
             try:
                 added = self._run(root, home, "memory", "add", "--scope", "user",
                                   "a durable fact for the permissions test")
-                login = self._run(root, home, "sync", "login",
-                                  "a-bearer-token-for-the-permissions-test")
+                # Writes settings.json as `sync login` does, which an agent
+                # may not run.
+                config = self._run(root, home, "config", "set",
+                                   "LORE_REFRESH_SECS", "1800")
             finally:
                 os.umask(previous)
 
             self.assertEqual(added.returncode, 0, added.stdout + added.stderr)
-            self.assertEqual(login.returncode, 0, login.stdout + login.stderr)
+            self.assertEqual(config.returncode, 0, config.stdout + config.stderr)
             for path in (root, os.path.join(root, "state.db"),
                          os.path.join(root, "USER.md"),
                          os.path.join(home, ".claude", "settings.json")):

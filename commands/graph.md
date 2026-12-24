@@ -3,8 +3,6 @@ description: Belief graph — backfill the edges the store implies, then inspect
 allowed-tools: Bash
 ---
 
-`lore` = `"${CLAUDE_PLUGIN_ROOT}/bin/lore"`.
-
 Read `$ARGUMENTS`. With no argument, run the **backfill** flow. Otherwise: `view` runs the viewer flow, an integer runs the viewer centred on that belief, anything else is a request to interpret against the subcommands below.
 
 ## Backfill
@@ -37,3 +35,5 @@ If the note reports co-derivation as most of the drawn relations, say so: a co-d
 ## Other views
 
 `lore graph neighbours <id> [--depth N]`, `lore graph path <src> <dst>`, `lore graph communities`. All read-only.
+
+If Bash does not find `lore`, run `"${CLAUDE_PLUGIN_ROOT}/bin/lore"` instead.

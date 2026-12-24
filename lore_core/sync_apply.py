@@ -1353,6 +1353,8 @@ def apply_ops(conn: sqlite3.Connection, ops: "list[dict]", *,
         if not verified:
             reason = ("no LORE_SYNC_HMAC_KEY configured on this machine"
                       if not key else
+                      "carries this machine's own id without its signature;"
+                      " it can only be rejected" if op["machine_id"] == machine_id else
                       "mac missing" if not op.get("mac") else "mac does not verify")
             with suppress_append():
                 _stage_unverified(op, reason)
@@ -1440,13 +1442,9 @@ def _class_disabled(class_: str) -> bool:
     `class_enabled` guarded only the append side, so a machine that had
     switched `sessions` off still applied every peer's session ops -- an
     allow-list that governs what leaves but not what lands is not an
-    allow-list. Limited to the classes `LORE_SYNC_CLASSES` actually names
-    today (`sync_oplog.CLASS_CONFIG_NAMES`, the six on-by-default ones): the
-    four opt-in classes of sync.md's Configuration table have no write path in
-    lore_core and no agreed config spelling on the receive side yet, and
-    reading their absence from the default set as "refuse them" would silently
-    turn off `tabset`/`worktree`/`transcript` delivery, which is a different
-    change from the one this fixes.
+    allow-list. The opt-in classes (`transcripts`, `tabsets`, `worktrees`,
+    `skill_usage`) are declined until they are switched on. A class this build
+    does not know is not declined: it is recorded for a later one.
     """
     return class_ in CLASS_CONFIG_NAMES and not class_enabled(class_)
 
@@ -1595,6 +1593,13 @@ def apply_op_after_approval(op: dict) -> "str | None":
             return "skill usage requires its original verified signature"
     conn = db_connect()
     try:
+        # Approval makes a row count as its author's. For this machine's own id
+        # that would let it number, sign and push an op it never wrote.
+        machine_id, _label = get_or_create_machine(conn)
+        if op["machine_id"] == machine_id and not verify_mac(op, hmac_key()):
+            return ("the op carries this machine's own id without its signature,"
+                    " so this machine did not write it; it was NOT applied —"
+                    " reject it")
         # The slot may have been filled since this was staged -- by the op the
         # forged one was impersonating, which is exactly the case the partial
         # index exists to let happen. Two different ops cannot both hold one
@@ -1612,7 +1617,6 @@ def apply_op_after_approval(op: dict) -> "str | None":
         if not conn.execute(
                 "SELECT 1 FROM sync_ops WHERE op_id = ?", (op["op_id"],)).fetchone():
             _record(conn, op)
-        machine_id, _label = get_or_create_machine(conn)
         observe_lamport(conn, machine_id, op["lamport"])
         outcome = _dispatch_isolated(conn, op)
         if outcome is False:

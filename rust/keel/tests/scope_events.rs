@@ -69,6 +69,55 @@ fn a_dotdot_path_inside_the_project_is_normalised() {
     assert_eq!(out, "", "{out}");
 }
 
+/// The steps of the manual, and work of one's own that is not committed yet.
+#[test]
+fn what_the_human_changed_before_approving_is_not_the_agents_change() {
+    let env = Env::git_repo();
+    env.write(".gitignore", ".keel/\n");
+    env.write(".claude/settings.json", "{\"hooks\": {}}\n");
+    env.write("README.md", "the human's own edit\n");
+    env.write("notes/plan.md", "the human's own file\n");
+    env.approve(&contract("echo 4", "true", "max_blocks = 9", SCOPE));
+    let o = env.run(&["plan", "add", "--title", "t", "--spec", "S1"], "");
+    assert_eq!(o.status.code(), Some(0), "{}", err_text(&o));
+    env.write("src/a.rs", "fn a() {}\n");
+    let (_, out) = env.stop(None);
+    assert_eq!(out, "", "{out}");
+}
+
+#[test]
+fn the_humans_uncommitted_files_are_guarded_from_the_approval_on() {
+    let env = Env::git_repo();
+    env.write(".gitignore", ".keel/\n");
+    let settings = "{\"hooks\": {}}\n";
+    env.write(".claude/settings.json", settings);
+    env.write("README.md", "the human's own edit\n");
+    env.approve(&contract("echo 4", "true", "max_blocks = 20\nmax_no_progress = 20", SCOPE));
+    let o = env.run(&["plan", "add", "--title", "t", "--spec", "S1"], "");
+    assert_eq!(o.status.code(), Some(0), "{}", err_text(&o));
+    // Changed further.
+    env.write(".claude/settings.json", "{}\n");
+    let r = reason(&env.stop(None).1);
+    assert!(r.contains(".claude/settings.json (outside allow)"), "{r}");
+    assert!(!r.contains(".gitignore") && !r.contains("README.md"), "{r}");
+    env.write(".claude/settings.json", settings);
+    // Put back to the last commit: git lists nothing, but the edit is gone.
+    env.git(&["checkout", "--", "README.md"]);
+    let r = reason(&env.stop(None).1);
+    assert!(r.contains("README.md (outside allow)"), "{r}");
+    env.write("README.md", "the human's own edit\n");
+    // Removed.
+    std::fs::remove_file(env.proj.join(".claude/settings.json")).unwrap();
+    let r = reason(&env.stop(None).1);
+    assert!(r.contains(".claude/settings.json (outside allow)"), "{r}");
+    env.write(".claude/settings.json", settings);
+    // Committed as it was: still the human's.
+    env.git(&["add", "-A"]);
+    env.git(&["commit", "-q", "-m", "setup"]);
+    let (_, out) = env.stop(None);
+    assert_eq!(out, "", "{out}");
+}
+
 #[test]
 fn a_reverted_out_of_scope_write_stops_counting() {
     let env = met();

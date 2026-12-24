@@ -164,7 +164,7 @@ fn prompt_reviewer(caller: &Authority) -> (Authority, bool) {
     }
 }
 /// Spells out what a terminal would act on or draw as nothing.
-fn visible(text: &str) -> String {
+pub fn visible(text: &str) -> String {
     static HIDDEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     HIDDEN
         .get_or_init(|| {
@@ -613,6 +613,17 @@ pub fn run(args: &[String]) -> Result<()> {
     {
         return Err(Error::Untrusted);
     }
+    let personal = match (group, sub) {
+        ("config", "set" | "unset") => req["var"].as_str().or_else(|| p.first().map(String::as_str)),
+        ("sync", "login") => Some("LORE_SYNC_TOKEN"),
+        _ => None,
+    };
+    if let Some(var) = personal.filter(|var| person_only(var)) {
+        if auth.require_review().is_err() {
+            eprintln!("lore-rs: only a person can change {var}: run this in your own terminal");
+            return Err(Error::Untrusted);
+        }
+    }
     let mut core = Core::new(cfg.clone(), auth.clone());
     let value = match (group, sub) {
         ("tool-evidence", "hook") if p.is_empty() => {
@@ -800,7 +811,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 let subject = reviewed["subject"].as_str().ok_or(Error::InvalidRequest)?;
                 let pid = crate::gate::stage(
                     &cfg,
-                    &scoped_belief_proposal(json!({"kind":"belief","action":"retract","id":req["belief_id"],"reason":req["reason"],"cwd":req["cwd"]}), subject),
+                    &scoped_belief_proposal(json!({"kind":"belief","action":"retract","id":req["belief_id"],"belief_uid":reviewed["uid"],"claim":reviewed["claim"],"reason":req["reason"],"cwd":req["cwd"]}), subject),
                     &auth,
                 )?;
                 json!({"status":"staged","pid":pid})
@@ -875,7 +886,7 @@ pub fn run(args: &[String]) -> Result<()> {
         ("pending", "page") => crate::pending_page::list(&cfg, &req)?,
         ("pending", "show") => {
             pos(&mut req, "pid", &p, false)?;
-            crate::pending::review(&cfg, &req)?
+            crate::pending::show(&cfg, &req)?
         }
         (decision @ ("approve" | "reject"), _) => {
             if p.len() > 1 {
@@ -999,8 +1010,9 @@ fn terminal_review(
     handed: bool,
 ) -> Result<bool> {
     auth.require_review()?;
-    let review = crate::pending::review(cfg, req)?;
-    if review["complete"] != true {
+    let review = crate::pending::show(cfg, req)?;
+    let withheld = review["withheld"] == true;
+    if review["complete"] != true && !withheld {
         return Err(Error::Untrusted);
     }
     let item: Value = serde_json::from_str(review["raw"].as_str().ok_or(Error::InvalidRequest)?)
@@ -1059,9 +1071,14 @@ fn terminal_review(
         }
     }
     drop(stderr);
-    let answer = answer("a = approve this exact proposal; r = reject it; c = cancel", handed)?;
+    let question = if withheld {
+        "This proposal holds text that looks like a secret, or is damaged. It can only be rejected.\nr = reject it; c = cancel"
+    } else {
+        "a = approve this exact proposal; r = reject it; c = cancel"
+    };
+    let answer = answer(question, handed)?;
     match answer.as_str() {
-        "a" => req["decision"] = json!("approve"),
+        "a" if !withheld => req["decision"] = json!("approve"),
         "r" => req["decision"] = json!("reject"),
         "c" | "" => return Ok(false),
         _ => return Err(Error::InvalidRequest),
@@ -1145,6 +1162,9 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
                 .unwrap_or_else(|_| "unavailable".into()));
             // Null until `lore index` has kept its first list here.
             checks["index_refused"] = json!(crate::index::refused(&conn).ok());
+            let waiting = crate::standalone_ops::synced_without_checkout(cfg, &conn).ok();
+            checks["synced_without_checkout"] = json!(waiting);
+            checks["synced_checkout_fix"] = json!("lore project move <slug> <path of the checkout>");
             let active = conn.query_row(
                 "SELECT count(*) FROM beliefs WHERE status='active'",
                 [],
@@ -1201,16 +1221,18 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
         }
     }
     checks["unreviewed_backlog"] = json!(backlog);
+    checks["lore_on_path"] = lore_on_path()?;
     let path = settings()?;
     if path.try_exists()? {
         let data: Value =
             serde_json::from_slice(&crate::files::read_regular(&path, crate::MAX_FRAME_BYTES)?)
                 .map_err(|_| Error::InvalidRequest)?;
         checks["auto_memory_enabled"] = data["autoMemoryEnabled"].clone();
-        checks["native_permission_configured"] =
-            json!(data["permissions"]["allow"].as_array().is_some_and(|a| a
-                .iter()
-                .any(|p| p.as_str().is_some_and(|s| s.contains("bin/lore ")))));
+        let allow = data["permissions"]["allow"].as_array().cloned().unwrap_or_default();
+        let (rules, old) = crate::standalone_ops::permissions()?;
+        checks["native_permission_configured"] = json!(rules.iter().all(|r| allow.contains(r)));
+        // This one lets an agent run every subcommand; `lore setup` replaces it.
+        checks["broad_permission"] = json!(old.iter().any(|rule| allow.contains(rule)));
     }
     let slug = config::project_slug(crate::gate::cwd(req)?);
     let auto = cfg.projects.join(slug).join("memory");
@@ -1230,12 +1252,79 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
     Ok(checks)
 }
 
-fn settings() -> Result<PathBuf> {
+/// What a bare `lore` runs here, which the permission rules rely on. Nothing is
+/// started to find out: the first `lore` is this program, a LORE launcher, or
+/// something this check cannot vouch for.
+fn lore_on_path() -> Result<Value> {
+    use std::os::unix::fs::PermissionsExt;
+    let version_in = |path: &Path| -> Option<String> {
+        let raw = crate::files::read_regular(path, crate::MAX_FRAME_BYTES).ok()?;
+        serde_json::from_slice::<Value>(&raw).ok()?["version"].as_str().map(str::to_owned)
+    };
+    let installed = claude_folder()?.join("plugins/installed_plugins.json");
+    let plugin = crate::files::read_regular(&installed, crate::MAX_FRAME_BYTES)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|data| {
+            let (_, found) =
+                data["plugins"].as_object()?.iter().find(|(id, _)| id.starts_with("lore@"))?;
+            found[0]["version"].as_str().map(str::to_owned)
+        });
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let first = std::env::split_paths(&path).map(|folder| folder.join("lore")).find(|file| {
+        file.metadata().is_ok_and(|st| st.is_file() && st.permissions().mode() & 0o111 != 0)
+    });
+    let Some(first) = first else {
+        return Ok(json!({"path":null,"plugin_version":plugin,"warning":null}));
+    };
+    let real = first.canonicalize()?;
+    let root = real.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
+    let version = if root.join("rust/lore-core/MIN_CARRIER_VERSION").is_file() {
+        version_in(&root.join(".claude-plugin/plugin.json"))
+    } else if same_program(&real)? {
+        Some(env!("CARGO_PKG_VERSION").to_owned())
+    } else {
+        None
+    };
+    let warning = match (&version, &plugin) {
+        (None, _) => Some("the first `lore` on the PATH is not this LORE carrier or a LORE launcher"),
+        (Some(found), Some(plugin)) if found != plugin => {
+            Some("the first `lore` on the PATH has another version than the installed plugin")
+        }
+        _ => None,
+    };
+    Ok(json!({"path":first,"version":version,"plugin_version":plugin,"warning":warning}))
+}
+/// Whether a file is the program that is running, or a copy of it.
+fn same_program(path: &Path) -> Result<bool> {
+    let own = std::env::current_exe()?.canonicalize()?;
+    if own == path {
+        return Ok(true);
+    }
+    Ok(own.metadata()?.len() == path.metadata()?.len()
+        && std::fs::read(&own)? == std::fs::read(path)?)
+}
+fn claude_folder() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or(Error::Unavailable)?;
     Ok(std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(home).join(".claude"))
-        .join("settings.json"))
+        .unwrap_or_else(|| PathBuf::from(home).join(".claude")))
+}
+fn settings() -> Result<PathBuf> {
+    Ok(claude_folder()?.join("settings.json"))
+}
+/// Settings that name a program LORE or its launcher starts, that open the
+/// write gate, or that say who gets this machine's memory and whose operations
+/// it applies. An agent must not change these, whatever it may run unasked.
+fn person_only(var: &str) -> bool {
+    var.ends_with("_BIN")
+        || var.starts_with("LORE_TEAM_")
+        || matches!(
+            var,
+            "LORE_RS" | "LORE_NATIVE_CACHE" | "LORE_WRITE_GATE" | "LORE_SYNC_URL"
+                | "LORE_SYNC_AUTH" | "LORE_SYNC_TOKEN" | "LORE_SYNC_HMAC_KEY" | "LORE_SYNC_PEER"
+                | "LORE_SYNC_PEER_SECRET" | "LORE_SYNC_PEER_AUTH" | "LORE_SYNC_PEER_ALLOW"
+        )
 }
 fn configuration(cfg: &Config, sub: &str, req: &Value, p: &[String]) -> Result<Value> {
     if matches!(sub, "" | "show") {
@@ -1338,7 +1427,7 @@ fn sync(cfg: &Config, sub: &str, req: &Value, p: &[String]) -> Result<Value> {
             let beliefs =
                 conn.query_row("SELECT count(*) FROM beliefs", [], |r| r.get::<_, i64>(0))?;
             let own = conn.query_row(
-                "SELECT count(*) FROM sync_ops WHERE machine_id=?",
+                "SELECT count(*) FROM sync_ops WHERE machine_id=? AND applied!=2",
                 [machine],
                 |r| r.get::<_, i64>(0),
             )?;
@@ -1643,6 +1732,7 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
     }
     match event {
         "session-start" => {
+            let _ = crate::standalone_hooks::record_project(cfg, Path::new(cwd));
             let _ = crate::standalone_hooks::pull_at_start(cfg, cwd);
             if cfg
                 .var("LORE_DISABLE_INJECT")
@@ -1651,6 +1741,9 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
                 return Ok(());
             }
             let mut snapshot = crate::context::snapshot_for_engine(cfg, &req, engine)?;
+            if let (Some(session), Some(text), "claude") = (session, snapshot.as_str(), engine) {
+                let _ = crate::context::started_with(cfg, session, text);
+            }
             if engine != "claude" {
                 if let Ok(Value::String(graph)) = crate::context::graph_context_op(cfg, &req) {
                     if !graph.is_empty() {
@@ -1686,6 +1779,7 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
             {
                 let _ = crate::index::live(cfg, &req);
             }
+            req["engine"] = json!(engine);
             let frame = crate::context::refresh(cfg, &req)?;
             if frame.is_null() {
                 Ok(())

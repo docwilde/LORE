@@ -152,6 +152,17 @@ test('the command opens the pane on the belief list, and a row opens its evidenc
   await ui.unmount()
 })
 
+test('the counts are those of the project the session works in', async ($, on) => {
+  const { calls } = engine(on)
+  await $.command.run(typed(''))
+  const ui = await $.ui.mount(PANE)
+
+  const status = calls.filter(({ op }) => op === 'status')
+  expect(status.length).toBeGreaterThan(0)
+  for (const { argv } of status) expect(argv.slice(1)).toEqual(['status', '--cwd', CWD])
+  await ui.unmount()
+})
+
 test('a review shows the whole proposal and hands the decision to a terminal', async ($, on) => {
   const { calls, copied } = engine(on)
   await $.command.run(typed('pending'))

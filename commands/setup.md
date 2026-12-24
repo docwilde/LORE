@@ -3,16 +3,18 @@ description: Get lore working — run doctor, then fix each finding behind its o
 allowed-tools: Bash, Read, Edit, AskUserQuestion
 ---
 
-Run `"${CLAUDE_PLUGIN_ROOT}/bin/lore" doctor` and the extra checks from `/lore:doctor` (permissions allowlist, unported auto-memory entries, unreviewed session backlog). Then fix what was found, **one change at a time, each behind its own confirmation** — show exactly what will change before changing it:
+Run `lore doctor` and the extra checks from `/lore:doctor` (permissions allowlist, unported auto-memory entries, unreviewed session backlog). Then fix what was found, **one change at a time, each behind its own confirmation** — show exactly what will change before changing it:
 
 1. **Built-in auto-memory still active** → add `"autoMemoryEnabled": false` to `~/.claude/settings.json` (Read it first; create the key without disturbing the rest; valid JSON after).
-2. **No permissions allowlist for the lore CLI** → add `"Bash(*/plugins/*/bin/lore *)"` to `permissions.allow` in `~/.claude/settings.json`, so memory writes stop costing a prompt each.
+2. **No permission rules for everyday lore commands, or the old broad one** → run `lore setup --dry-run` and show its `permissions` and `replaced_permissions`. The rules let you read and write memory, file map and beliefs, search, and look at proposals without a prompt each. Everything else still asks: approving and rejecting, `config`, `sync`, `reset`, `teardown`, `setup`, `project move`. On approval add exactly those rules to `permissions.allow` in `~/.claude/settings.json` and remove `"Bash(*/plugins/*/bin/lore *)"`, which let an agent run every command.
 3. **Unported auto-memory entries** → read each `~/.claude/projects/<slug>/memory/*.md` for the current project, condense each into one dense declarative line, show the list with proposed scopes (user vs project), and on approval `lore memory add` each. Warn that cap errors mean consolidating before continuing.
-4. **Empty session index** → prime it: `"${CLAUDE_PLUGIN_ROOT}/bin/lore" index` (fast, incremental afterwards).
+4. **Empty session index** → prime it: `lore index` (fast, incremental afterwards).
 5. **Unreviewed session backlog** → see below. Indexing only builds the search tier; every session that ended before lore was installed never fired `review`, so memory and the belief store stay empty until the backlog is reviewed once.
 6. **Model preferences** (optional, ask) → if the user wants different models per role, add `LORE_DERIVER_MODEL` / `LORE_DREAMER_MODEL` / `LORE_DIALECTIC_MODEL` to the `"env"` block of `~/.claude/settings.json`. Defaults: deriver haiku, dreamer sonnet, dialectic session model.
 
 7. **Mid-session refresh off** (optional, ask) → the snapshot is injected once, at `SessionStart`, so memory approved mid-session — the usual outcome of `/lore:pending` — does not reach the model until the next session. Setting `LORE_REFRESH_SECS` in the `"env"` block of `~/.claude/settings.json` (e.g. `"1800"`) makes the `UserPromptSubmit` hook re-inject it on that throttle instead. **State the cost before the gate:** each firing adds the whole snapshot — a few thousand characters — to that prompt, so 1800s is a reasonable floor and anything under ~600s is paying repeatedly for a file that rarely changes. The first prompt of a session never fires (`SessionStart` just injected the same content), and `LORE_SKIP` still suppresses everything. Leave it unset for anyone who curates memory between sessions rather than during them.
+
+8. **Sync or team sharing** (optional, only if the user asks) → you cannot set this up for them: `LORE_SYNC_URL`, `LORE_SYNC_TOKEN`, `LORE_SYNC_HMAC_KEY`, the `LORE_SYNC_PEER*` settings and `LORE_TEAM_*` decide who gets their memory and whose changes are applied, so only a person can change them. Give the commands for their own terminal: `lore-rs config set LORE_SYNC_URL <url>`, `lore-rs sync login <token>`, `lore-rs config set LORE_SYNC_HMAC_KEY <key>`. Never ask for a key or token in this chat. `lore sync status` shows the result.
 
 Finish by re-running `doctor` and `status` and confirming everything is green. Remind the user that settings.json changes need a Claude Code restart, and the SessionStart injection appears from the next session on.
 
@@ -37,7 +39,7 @@ Say the two costs out loud before the gate:
 Then, for each selected project, review its transcripts with the dreamer deferred:
 
 ```sh
-LORE_DEFER_DREAM=1 LORE_NOTIFY=0 "${CLAUDE_PLUGIN_ROOT}/bin/lore" review \
+LORE_DEFER_DREAM=1 LORE_NOTIFY=0 lore review \
   --transcript <path> --cwd <cwd> --foreground
 ```
 
@@ -54,7 +56,7 @@ Finish with `lore status` for the new pending and belief counts, and send the us
 
 ## Uninstalling
 
-Everything this setup wires is reversed by `"${CLAUDE_PLUGIN_ROOT}/bin/lore" teardown`: it exports the curated memory files into the built-in auto-memory format (one `lore-export-<scope>.md` per scope, pointer appended to any existing `MEMORY.md`), sets `autoMemoryEnabled` back to `true`, removes the `LORE_*` env keys from `~/.claude/settings.json`, and prints what remains on disk with the one-liner to delete it. Run with `--dry-run` first to show the plan; nothing is deleted by teardown itself.
+Everything this setup wires is reversed by `lore teardown`: it exports the curated memory files into the built-in auto-memory format (one `lore-export-<scope>.md` per scope, pointer appended to any existing `MEMORY.md`), sets `autoMemoryEnabled` back to `true`, removes the `LORE_*` env keys and the permission rules (also the older `Bash(*/plugins/*/bin/lore *)`) from `~/.claude/settings.json`, and prints what remains on disk with the one-liner to delete it. Run with `--dry-run` first to show the plan; nothing is deleted by teardown itself.
 
 ## Belief graph
 
@@ -65,3 +67,5 @@ Run `lore doctor` and read its `belief graph` line. A fresh install has no edges
 3. Do not offer `lore backfill` here. It re-reads transcripts at one model call per window and produces new beliefs — a different job, and a much larger spend.
 
 Leave the graph empty if the user declines. Nothing else depends on it.
+
+If Bash does not find `lore`, run `"${CLAUDE_PLUGIN_ROOT}/bin/lore"` instead.

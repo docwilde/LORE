@@ -7,6 +7,7 @@ code under test.
 Run: python3 tests/test_config.py
 """
 
+import argparse
 import contextlib
 import io
 import json
@@ -14,6 +15,7 @@ import os
 import tempfile
 import unittest
 import unittest.mock
+from unittest import mock
 import importlib.util
 from pathlib import Path
 
@@ -73,6 +75,37 @@ class TestConfigSetUnset(StageEnvMixin, unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertNotIn(value, out)
             self.assertEqual(json.loads(self.settings.read_text())["env"][var], value)
+
+    def test_only_a_person_sets_or_clears_what_decides_trust(self):
+        names = ("LORE_CLAUDE_BIN", "LORE_RS", "LORE_NATIVE_CACHE", "LORE_WRITE_GATE",
+                 "LORE_SYNC_URL", "LORE_SYNC_PEER", "LORE_SYNC_PEER_SECRET",
+                 "LORE_SYNC_PEER_AUTH", "LORE_SYNC_PEER_ALLOW", "LORE_SYNC_HMAC_KEY",
+                 "LORE_SYNC_TOKEN", "LORE_SYNC_AUTH", "LORE_TEAM_URL")
+
+        def run(command, writer, **fields):
+            out = io.StringIO()
+            with mock.patch.object(lore, "writer_class", return_value=writer), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                return command(argparse.Namespace(**fields)), out.getvalue()
+
+        for writer in ("interactive", "hook", "detached"):
+            for name in names:
+                for ccmd, value in (("set", "x"), ("set", ""), ("unset", None)):
+                    rc, out = run(lore.cmd_config, writer, ccmd=ccmd, var=name, value=value)
+                    self.assertEqual(rc, 1, (writer, name, ccmd))
+                    self.assertIn(name, out)
+            rc, out = run(lore.cmd_sync_login, writer, token="owned-token")
+            self.assertEqual(rc, 1)
+            self.assertNotIn("owned-token", out)
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(run(lore.cmd_config, "interactive", ccmd="set",
+                             var="LORE_REFRESH_SECS", value="60")[0], 0)
+        self.assertEqual(run(lore.cmd_config, "terminal", ccmd="set",
+                             var="LORE_SYNC_URL", value="https://hub.example")[0], 0)
+        self.assertEqual(run(lore.cmd_sync_login, "terminal", token="owned-token")[0], 0)
+        self.assertEqual(json.loads(self.settings.read_text())["env"], {
+            "LORE_REFRESH_SECS": "60", "LORE_SYNC_URL": "https://hub.example",
+            "LORE_SYNC_TOKEN": "owned-token"})
 
     def test_round_trip_preserves_other_keys(self):
         self.settings.write_text(json.dumps(

@@ -10,17 +10,14 @@ use crate::state::{ApprovedStore, Paths};
 use crate::util::{cut_chars, fmt_num, fmt_ts};
 use crate::Result;
 
-/// Replace control characters (except newline and tab) with `\xNN`.
-pub fn visible(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c == '\n' || c == '\t' || !c.is_control() {
-                c.to_string()
-            } else {
-                format!("\\x{:02x}", c as u32 & 0xff)
-            }
-        })
-        .collect()
+/// Spells out control, direction-changing and invisible characters, except
+/// newline and tab: the same rule as LORE's own prompts.
+pub use lore_core::standalone::visible;
+
+/// For a value that has one line of its own: a line break in it must not start
+/// another one.
+fn inline(s: &str) -> String {
+    visible(s).replace('\n', "\\n")
 }
 
 /// A command, one indented line per line of the command, so a second line
@@ -105,7 +102,7 @@ pub fn line_diff(old: &str, new: &str) -> String {
 fn target_line(k: &contract::Kpi) -> String {
     format!(
         "{} {}{}",
-        k.target.op,
+        inline(&k.target.op),
         fmt_num(k.target.value),
         if k.no_regress {
             format!(", no regress (tolerance {})", fmt_num(k.tolerance))
@@ -136,8 +133,8 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
     };
 
     let mut o = String::new();
-    o.push_str(&format!("Contract   {}\n", visible(&c.title)));
-    o.push_str(&format!("File       {}\n", paths.contract().display()));
+    o.push_str(&format!("Contract   {}\n", inline(&c.title)));
+    o.push_str(&format!("File       {}\n", inline(&paths.contract().to_string_lossy())));
     o.push_str(&format!("SHA-256    {sha}\n"));
     o.push_str(&format!(
         "Confirm    the first 8 digits, {}, are what `keel approve` asks you to type\n",
@@ -169,14 +166,14 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
 
     o.push_str("\nObjectives and KPIs\n");
     for ob in &c.objective {
-        o.push_str(&format!("  {}  {}\n", visible(&ob.id), visible(&ob.text)));
+        o.push_str(&format!("  {}  {}\n", inline(&ob.id), inline(&ob.text)));
         for k in &ob.kpi {
             o.push_str(&format!(
                 "    {}  {}\n      target {}; parse {}\n",
-                visible(&k.id),
-                visible(&k.text),
+                inline(&k.id),
+                inline(&k.text),
                 target_line(k),
-                visible(&k.measure.parse)
+                inline(&k.measure.parse)
             ));
         }
     }
@@ -191,8 +188,8 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
                     .is_some_and(|h| h.eq_ignore_ascii_case(&contract::ticket_text_hash(&s.text)));
                 format!(
                     "ticket {}, sha256 {} ({})",
-                    visible(s.ref_.as_deref().unwrap_or("?")),
-                    s.ref_sha256.as_deref().unwrap_or("none"),
+                    inline(s.ref_.as_deref().unwrap_or("?")),
+                    inline(s.ref_sha256.as_deref().unwrap_or("none")),
                     if ok {
                         "matches the text"
                     } else {
@@ -200,10 +197,10 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
                     }
                 )
             }
-            "derived" => format!("derived from {}", s.objective.join(", ")),
-            other => format!("origin {}", visible(other)),
+            "derived" => format!("derived from {}", inline(&s.objective.join(", "))),
+            other => format!("origin {}", inline(other)),
         };
-        o.push_str(&format!("  {}  [{origin}]\n", visible(&s.id)));
+        o.push_str(&format!("  {}  [{origin}]\n", inline(&s.id)));
         let t = visible(&cut_chars(&s.text, 600));
         for line in t.lines().take(12) {
             o.push_str(&format!("      {line}\n"));
@@ -224,7 +221,7 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
                     command_block(r)
                 )),
                 (None, Some(f)) => {
-                    o.push_str(&format!("    check {}: files {}\n", i + 1, visible(f)))
+                    o.push_str(&format!("    check {}: files {}\n", i + 1, inline(f)))
                 }
                 _ => o.push_str(&format!("    check {}: empty\n", i + 1)),
             }
@@ -248,7 +245,7 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
             } else {
                 "spec check"
             },
-            visible(&cm.owner),
+            inline(&cm.owner),
             cm.timeout_s,
             command_block(&cm.command)
         ));
@@ -258,14 +255,14 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
     if !problems.is_empty() {
         o.push_str("\nProblems: this contract cannot be approved yet\n");
         for p in &problems {
-            o.push_str(&format!("  - {}\n", visible(p)));
+            o.push_str(&format!("  - {}\n", inline(p)));
         }
     }
     let warnings = contract::warnings(&c);
     if !warnings.is_empty() {
         o.push_str("\nWarnings\n");
         for w in &warnings {
-            o.push_str(&format!("  - {w}\n"));
+            o.push_str(&format!("  - {}\n", inline(w)));
         }
     }
 
@@ -283,7 +280,8 @@ pub fn render_bytes(paths: &Paths, bytes: &[u8]) -> Result<String> {
             }
         }
     }
-    Ok(o)
+    // The diff above, and whatever a later field forgets.
+    Ok(visible(&o))
 }
 
 #[cfg(test)]
@@ -294,7 +292,7 @@ mod tests {
     fn control_characters_are_made_visible() {
         let s = visible("a\x1b[2Jb\rc\nd\te");
         assert!(!s.contains('\x1b') && !s.contains('\r'));
-        assert!(s.contains("\\x1b") && s.contains("\\x0d"));
+        assert!(s.contains("\\u{1b}") && s.contains("\\u{d}"));
         assert!(s.contains('\n') && s.contains('\t'));
     }
 

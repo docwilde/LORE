@@ -27,9 +27,9 @@ It borrows two things from the `lore-core` crate: the secret scrubber (`scrub::s
 
 1. **Write the contract.** `keel init` writes a skeleton `keel.toml`; edit it. Add tickets with `keel import` ([Tickets](#tickets)).
 2. **Ignore the working state.** Add `.keel/` to `.gitignore`. `keel approve` warns when it is not ignored.
-3. **Read what will run.** `keel review` prints the contract, every command that will run with your privileges, and a diff against the last approved snapshot.
-4. **Approve it, in a terminal.** `keel approve` ([Approve](#approve)). Nothing is enforced before this step.
-5. **Install the hooks.** `keel install --claude` prints a JSON snippet; merge its `hooks` object into the project's `.claude/settings.json` or `.claude/settings.local.json` ([Hooks](#hooks)).
+3. **Install the hooks.** `keel install --claude` prints a JSON snippet; merge its `hooks` object into the project's `.claude/settings.json` or `.claude/settings.local.json` ([Hooks](#hooks)). They do nothing until a contract is approved. Do this before approving: a file you change afterwards counts as a change unless `allow` covers it.
+4. **Read what will run.** `keel review` prints the contract, every command that will run with your privileges, and a diff against the last approved snapshot.
+5. **Approve it, in a terminal.** `keel approve` ([Approve](#approve)). Nothing is enforced before this step. Work you have not committed is listed first; it stays yours and does not count as the agent's ([Scope](#scope)).
 6. **Commit `keel.toml`.** The approved copy is stored outside the repository, so a clone with no approval is simply inactive.
 
 ## The contract
@@ -161,10 +161,10 @@ A ticket edited on GitHub after import has no effect until a human imports it ag
 `keel approve` is the only way a contract becomes enforceable. It reads `keel.toml` once and uses those bytes for everything that follows.
 
 1. It checks that the caller is a human: LORE's caller classification must return `terminal`, and both stdin and stdout must be terminals.
-2. It prints the review (as `keel review` does) and validates the contract. Every problem is listed at once, and an invalid contract is refused before the prompt.
+2. It prints the review (as `keel review` does) and validates the contract. Every problem is listed at once, and an invalid contract is refused before the prompt. Files that differ from the last commit are listed too: approving takes them as yours.
 3. It asks for the first 8 hex digits of the contract's SHA-256. Anything else aborts.
 4. It runs each KPI command once and stores the results as the baseline sample (iteration 0).
-5. It stores the full contract text, the SHA-256 and the git base commit in `approved.db`, and opens a new budget window.
+5. It stores the full contract text, the SHA-256, the git base commit and a hash of each uncommitted file in `approved.db`, and opens a new budget window.
 
 ```
 $ keel approve
@@ -344,13 +344,14 @@ Changed files come from three sources, merged:
 
 | Source | Covers |
 | --- | --- |
-| `git diff --name-only <base commit>` | Tracked files changed, added or deleted since approval, whoever wrote them |
+| `git diff --name-only <base commit>` | Tracked files changed, added or deleted since the base commit, whoever wrote them |
 | `git status` untracked files | New files that git does not ignore |
 | Write, Edit, MultiEdit and NotebookEdit events | The one way to see a file that git ignores, and the only source when the project is not in git |
 
 Rules:
 
 - `keel.toml`, `.keel/**` and `.git/**` are never counted.
+- A file that already differed from the base commit at approval is not counted while it holds exactly what it held then, committed since or not. It counts once anybody changes it further, removes it, or puts it back to the base. An approval stored by an earlier version has no such list: approve again to get one.
 - A violation is a changed file that matches `deny`, or does not match `allow` when `allow` is set.
 - The path of a write event is resolved when the event arrives: relative to the payload's working directory, `..` and symlinks followed. A symlinked project directory therefore compares correctly, and `src/../../x` is outside the project. A write outside the project root is a violation whenever `[scope]` is set.
 - An event path is stored for scope only if the scrubber leaves it unchanged. A path with a segment that looks like a token (a long CamelCase file name, for example) is not checked through its event: git still reports a file inside the project unless it is ignored, and a write outside the project to such a path is not detected. The same holds for a path that cannot be resolved.
@@ -365,8 +366,8 @@ Files changed that no open step declared (`--files` on `plan add`) and a KPI tha
 | File | Contents | Written by |
 | --- | --- | --- |
 | `keel.toml` in the project root | The contract. Committed | A human |
-| `.keel/keel.db` (git-ignored) | The run counters, iterations, KPI samples, check results, events, steps, amendments, blockers, the stop log | The gate and the commands |
-| `<state>/<id>/approved.db` | Every approved contract in full with its SHA-256 and base commit, and the `off` flag | `keel approve`, `off`, `on` |
+| `.keel/keel.db` (git-ignored) | The run counters, iterations, KPI samples, check results, events, steps, amendments, blockers, the stop log. Rows written last are in `keel.db-wal` beside it, so copy both | The gate and the commands |
+| `<state>/<id>/approved.db` | Every approved contract in full with its SHA-256, base commit and the hashes of the files that were not committed, and the `off` flag | `keel approve`, `off`, `on` |
 
 `<state>` is `$KEEL_STATE_DIR`, else `$XDG_STATE_HOME/keel`, else `$HOME/.local/state/keel`. `<id>` is the first 16 hex digits of the SHA-256 of the project root's canonical path. Both databases run in WAL mode with a busy timeout, and creation is retried on a busy error so that concurrent first use is safe.
 

@@ -397,6 +397,7 @@ mod tests {
         let linked_git = root.join(".git/worktrees/other");
         fs::create_dir_all(&linked_git).unwrap();
         fs::write(other.join(".git"), format!("gitdir: {}\n", linked_git.display())).unwrap();
+        fs::write(linked_git.join("gitdir"), format!("{}/.git\n", other.display())).unwrap();
         fs::write(other.join("lib.rs"), "fn one() {}\n").unwrap();
         assert_eq!(project_slug(&other), project_slug(&root));
         assert_eq!(read(&cfg, &req(&other, &snapshot, 0)).unwrap()["status"], "missing");

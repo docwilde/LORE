@@ -207,7 +207,8 @@ impl Args {
 // ------------------------------------------------------------------- main
 
 fn fail(msg: impl AsRef<str>) -> ! {
-    eprintln!("keel: {}", msg.as_ref());
+    // A message can quote the file it is about.
+    eprintln!("keel: {}", review::visible(msg.as_ref()));
     exit(1)
 }
 
@@ -390,6 +391,21 @@ fn cmd_approve() {
     print!("{text}");
     let prepared = ok(approve::prepare_bytes(&bytes));
     let prefix = approve::confirmation_prefix(&prepared.sha256).to_string();
+    let base = keel::scope::base_commit(&paths.root);
+    let shown: Vec<String> =
+        keel::scope::uncommitted(&paths.root, base.as_deref()).into_keys().collect();
+    if !shown.is_empty() {
+        println!(
+            "\nNot committed yet ({}). These count as yours, not as the agent's changes, while they stay as they are:",
+            shown.len()
+        );
+        for file in shown.iter().take(50) {
+            println!("  {}", review::visible(file));
+        }
+        if shown.len() > 50 {
+            println!("  ... and {} more", shown.len() - 50);
+        }
+    }
     print!(
         "\nThis approves the contract above and runs its KPI measures once for the baseline.\n\
 Type the first 8 hex digits of the contract hash ({prefix}) to approve, anything else aborts: "
@@ -434,7 +450,13 @@ Type the first 8 hex digits of the contract hash ({prefix}) to approve, anything
         approved.run.total_blocks
     );
     for w in &approved.warnings {
-        println!("warning: {w}");
+        println!("warning: {}", review::visible(w));
+    }
+    for file in approved.uncommitted.iter().filter(|file| !shown.contains(file)) {
+        println!(
+            "warning: {} changed after the list above was shown and counts as yours: check it, and approve again if it is not",
+            review::visible(file)
+        );
     }
 }
 
