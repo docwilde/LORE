@@ -18,6 +18,11 @@ Opus 5.6 in this run, the other four in the earlier run).
   <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53, one-shot and multi-turn, and the same model's full history. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%. Full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
 </picture>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-mem0-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53-mem0.svg" width="900" alt="Bar chart of accuracy on the 150 LongMemEval_S questions Mem0 answered. Mem0: 62.7 to 70.7%. LORE 0.62.53 one-shot: 72.0 to 90.7%. Multi-turn: 64.7 to 99.3%. Full history: 78.7 to 98.7%.">
+</picture>
+
 <details>
 <summary>What the numbers show</summary>
 

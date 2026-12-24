@@ -195,7 +195,7 @@ the data file.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tokens-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question. The full history, 103,705, and one-shot, 3,017, are the same for every model. Multi-turn: Sonnet 5.6 10,182, Opus 5.6 11,975, Haiku 5.5 9,724, GPT-6.2-Sol 17,713, GPT-6-Luna 10,145, DeepSeek V4.1 Flash 1214 21,231. Against the full history, one-shot sends 97% fewer tokens and multi-turn 80 to 91% fewer.">
+  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question. Mem0, on its 150 questions: 461. The full history, 103,705, and one-shot, 3,017, are the same for every model. Multi-turn: Sonnet 5.6 10,182, Opus 5.6 11,975, Haiku 5.5 9,724, GPT-6.2-Sol 17,713, GPT-6-Luna 10,145, DeepSeek V4.1 Flash 1214 21,231. Against the full history, one-shot sends 97% fewer tokens and multi-turn 80 to 91% fewer.">
 </picture>
 
 | Model | One-shot | Multi-turn | Full history | Multi-turn ÷ one-shot | Multi-turn ÷ full history | Model calls per question |
@@ -240,6 +240,11 @@ o200k tokens; the fit never cut one. Counted like LORE's arms, the Mem0 prompt
 is 461 o200k tokens per question on these questions, against 2,980 for
 one-shot LORE.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-mem0-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53-mem0.svg" width="900" alt="Bar chart of accuracy on the 150 LongMemEval_S questions Mem0 answered. Mem0: 62.7 to 70.7%. LORE 0.62.53 one-shot: 72.0 to 90.7%. Multi-turn: 64.7 to 99.3%. Full history: 78.7 to 98.7%.">
+</picture>
+
 | Model | Mem0 | LORE one-shot | Mem0 right, one-shot wrong / the reverse | p | p, Holm | LORE multi-turn | Mem0 right, multi-turn wrong / the reverse | p | p, Holm |
 |---|---:|---:|---|---:|---:|---:|---|---:|---:|
 | Sonnet 5.6 | 104 | 129 | 10 / 35 | 0.00025 | 0.00099 | 147 | 0 / 43 | 2.3 × 10⁻¹³ | 1.4 × 10⁻¹² |
@@ -262,6 +267,9 @@ over the six models of each comparison. ³ Mem0 answers from the earlier run.
 - **Multi-turn is 25–43 questions ahead of Mem0 for five models**
   (Holm-corrected p ≤ 0.0005). GPT-6-Luna multi-turn is level with Mem0: 97
   against 98.
+- **One-shot is a cheap step up from Mem0:** each additional right answer costs
+  12,600–42,000 o200k tokens (Opus 5.6 lowest, Haiku 5.5 highest; for Haiku 5.5
+  and GPT-6-Luna the gain itself is within the noise).
 - **Mem0's memory is a twelfth of LORE's evidence:** 223 o200k tokens of
   memory per question against 2,731 for one-shot LORE on the same questions.
 
