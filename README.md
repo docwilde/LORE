@@ -93,9 +93,9 @@ On LongMemEval_S, a public benchmark of recall from chats with an assistant,
 LORE 0.62.53 scored 71.6–88.0% across six models with one `lore ask` per
 question and 67.4–98.8% when the model ran `lore` itself (LORE 0.62.50:
 45.8–56.2%). For four of the six models, the model running `lore` showed no
-significant difference from the same model with the full history, at 13–23%
-of its input tokens; one-shot LORE stayed below the full history for five of
-six. On 150 of the questions, one-shot LORE 0.62.53 answered more right than
+significant difference from the same model with the full history, at
+9–21% of its tokens (o200k); one-shot LORE stayed below the full history for
+five of six. On 150 of the questions, one-shot LORE 0.62.53 answered more right than
 Mem0 for every model, outside the noise for four of six
 ([LongMemEval](docs/benchmark-longmemeval.md)).
 

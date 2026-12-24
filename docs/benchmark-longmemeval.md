@@ -45,15 +45,16 @@ was built for coding sessions. See the [limits](#limits).
   same model's full history:** Sonnet 5.6 (9 questions right only
   multi-turn, 5 only with the full history, p = 0.42), Opus 5.6 (3 and 3,
   p = 1), Haiku 5.5 (44 and 47, p = 0.83) and DeepSeek (28 and 20, p = 0.31),
-  at 13–23% of the full history's input tokens. No significant difference is
+  at 9.4–20.5% of the full history's tokens. No significant difference is
   not proof that the two are equal: a difference of a few questions would
   not show in a test of this size. GPT-6.2-Sol and GPT-6-Luna stay below
   their full history (8 against 39 and 37 against 73).
 - **One-shot is clearly below the full history** for every model but
   GPT-6-Luna (p ≤ 0.00013; GPT-6-Luna 42 against 57, p = 0.16).
-- **The one-shot prompt is 97.1% smaller than the full history:** 2,995 o200k
-  tokens against 103,683. Multi-turn sends 2.0–7.9 times the one-shot input,
-  because every command resends the conversation. See
+- **One-shot sends 97.1% fewer tokens than the full history:** 3,017 o200k
+  tokens per question against 103,705, the same for every model. Multi-turn
+  sends 3.2–7.0 times as many as one-shot, because every model call resends
+  the conversation, and 79.5–90.6% fewer than the full history. See
   [tokens](#tokens-per-question).
 - **The 448 questions not seen before the runs** give the same picture: every
   arm of this run within 0.8 points of its score on all 500.
@@ -194,42 +195,35 @@ the data file.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tokens-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of mean input tokens per question for six models, as each interface reported them: one-shot 3,093 to 8,268, multi-turn 16,127 to 29,266, the same model's full history 104,926 to 168,704. Against the full history, one-shot uses 92 to 97% fewer tokens and multi-turn 73 to 87% fewer. Claude's tokenizer counts the same text as about 1.6 times as many tokens as the others.">
+  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question. The full history, 103,705, and one-shot, 3,017, are the same for every model. Multi-turn: Sonnet 5.6 10,182, Opus 5.6 11,975, Haiku 5.5 9,724, GPT-6.2-Sol 17,713, GPT-6-Luna 10,145, DeepSeek V4.1 Flash 1214 21,231. Against the full history, one-shot sends 97% fewer tokens and multi-turn 80 to 91% fewer.">
 </picture>
 
-| Model | One-shot | Multi-turn | Full history | Multi-turn ÷ one-shot | Read from cache, multi-turn | One-shot ÷ full history | Multi-turn ÷ full history |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Sonnet 5.6 | 5,206 | 22,528 | 168,704 | 4.3 × | 61% | 3% | 13% |
-| Opus 5.6 | 5,202 | 24,183 | 168,372 | 4.6 × | 51% | 3% | 14% |
-| Haiku 5.5 | 5,227 | 21,293 | 167,775 | 4.1 × | 55% | 3% | 13% |
-| GPT-6.2-Sol | 8,268 | 29,266 | 108,989 | 3.5 × | 75% | 8% | 27% |
-| GPT-6-Luna | 8,126 | 16,127 | 108,847 | 2.0 × | 35% | 7% | 15% |
-| DeepSeek V4.1 Flash 1214 | 3,093 | 24,300 | 104,926 | 7.9 × | 58% | 3% | 23% |
+| Model | One-shot | Multi-turn | Full history | Multi-turn ÷ one-shot | Multi-turn ÷ full history | Model calls per question |
+|---|---:|---:|---:|---:|---:|---:|
+| Sonnet 5.6 | 3,017 | 10,182 | 103,705 | 3.4 × | 9.8% | 3.0 |
+| Opus 5.6 | 3,017 | 11,975 | 103,705 | 4.0 × | 11.5% | 2.7 |
+| Haiku 5.5 | 3,017 | 9,724 | 103,705 | 3.2 × | 9.4% | 2.6 |
+| GPT-6.2-Sol | 3,017 | 17,713 | 103,705 | 5.9 × | 17.1% | 4.0 |
+| GPT-6-Luna | 3,017 | 10,145 | 103,705 | 3.4 × | 9.8% | 2.1 |
+| DeepSeek V4.1 Flash 1214 | 3,017 | 21,231 | 103,705 | 7.0 × | 20.5% | 3.1 |
 
-Mean input tokens per question as each interface reported them, cache reads
-included. Claude Code and Codex count their own fixed prompt; the DeepSeek
-API counts the request alone. Multi-turn sums every round. The full history
-is the same model's: Sonnet 5.6 and Opus 5.6 through Claude Code in this run,
-the other four in the earlier run, Haiku 5.5 through the Anthropic API.
+o200k tokens sent per question, counted the same way for every model (see
+[token count](#token-count)): the instructions, the memory or history and the
+question; multi-turn adds up every model call. One-shot and the full history
+send the same text to every model.
 
-Every model received the same text: the full-history prompt is 103,683 o200k
-tokens per question on average. Claude's tokenizer counts it as about 1.6
-times as many tokens (167,775 for Haiku 5.5 through the Anthropic API), while
-GPT-6.2-Sol's 108,989 include about 5,300 tokens of Codex's own prompt and
-DeepSeek counts 104,926. Compare reported counts within a model; across
-models, use the o200k sizes: the one-shot prompt is 2,995 o200k tokens against
-103,683 for the full history, 97.1% smaller.
-
-- **One-shot** sends 3–8% of the full history's input. Its prompt's 2,995
-  o200k tokens include 2,769 of LORE's evidence (LORE 0.62.50: 933).
-- **Multi-turn sends 2.0–7.9 times the one-shot input** (4.1–4.6 times for
-  the Claude models), 13–27% of the full history's. Each command starts a new
-  round, and each round sends the whole conversation again: the system text,
-  the snapshot, the question, and every earlier command with its output. The
-  providers read 35–75% of it from their cache. DeepSeek's ratio to one-shot
-  is the largest because its one-shot count carries no CLI prompt.
-- **Output** grows too: 132 to 386 tokens per question for Sonnet 5.6, 138 to
-  505 for DeepSeek; all per model in the data file.
+- **One-shot sends 97.1% fewer tokens than the full history:** 3,017 against
+  103,705 per question. 2,769 of them are LORE's evidence (LORE 0.62.50: 933).
+- **Multi-turn sends 3.2–7.0 times as many tokens as one-shot,** 9.4–20.5% of
+  the full history. Each model call sends the whole conversation again: the
+  system text, the snapshot, the question, and every earlier command with its
+  output. Models that run more commands or read longer output send more:
+  GPT-6.2-Sol made 4.0 model calls per question and opened a session for 98%
+  of them; DeepSeek hit the 10-command cap 21 times.
+- **Providers bill in their own tokenizer,** and Claude's counts this text as
+  about 1.4 to 1.6 times as many tokens. The counts each CLI or API reported,
+  which also include the CLIs' own prompts and tool definitions, are in the data
+  file (`as_reported`).
 
 ## Against Mem0
 
@@ -242,9 +236,9 @@ question do not depend on the answering model. Sonnet 5.6, Opus 5.6, Haiku 5.5
 and GPT-6-Luna answered from them on 24 December 2026; the GPT-6.2-Sol and
 DeepSeek answers are the earlier run's, by the same model with the same
 prompt and memories. As in the earlier run, the memories were fitted to 2,000
-o200k tokens; the fit never cut one. Input per question, as each interface
-reported it: 1,264–1,289 tokens for the Claude models, 5,570 for GPT-6-Luna,
-5,712 for GPT-6.2-Sol and 498 for DeepSeek.
+o200k tokens; the fit never cut one. Counted like LORE's arms, the Mem0 prompt
+is 461 o200k tokens per question on these questions, against 2,980 for
+one-shot LORE.
 
 | Model | Mem0 | LORE one-shot | Mem0 right, one-shot wrong / the reverse | p | p, Holm | LORE multi-turn | Mem0 right, multi-turn wrong / the reverse | p | p, Holm |
 |---|---:|---:|---|---:|---:|---:|---|---:|---:|
@@ -268,8 +262,8 @@ over the six models of each comparison. ³ Mem0 answers from the earlier run.
 - **Multi-turn is 25–43 questions ahead of Mem0 for five models**
   (Holm-corrected p ≤ 0.0005). GPT-6-Luna multi-turn is level with Mem0: 97
   against 98.
-- **Mem0's memory is a twelfth of LORE's evidence:** 223 o200k tokens per
-  question against 2,731 for one-shot LORE on the same questions.
+- **Mem0's memory is a twelfth of LORE's evidence:** 223 o200k tokens of
+  memory per question against 2,731 for one-shot LORE on the same questions.
 
 <details>
 <summary>Mem0 against LORE 0.62.53, 98 unseen questions</summary>
@@ -289,16 +283,16 @@ over the six models of each comparison. ³ Mem0 answers from the earlier run.
 
 Mem0 does its work when a session is stored: gpt-4.1-mini reads the session,
 extracts short facts and updates its list. For a question, Mem0 returns the 10
-facts closest to it, each with its date: 22 tokens per fact on average. LORE's
+facts closest to it, each with its date: 22 o200k tokens per fact on average. LORE's
 index keeps the messages themselves. One `lore ask` returns the matching
 beliefs and 24 dated message hits, with up to 1,200 characters around the best
-8. That is about 30 lines and 2,769 tokens per question, and it carries the
+8. That is about 30 lines and 2,769 o200k tokens per question, and it carries the
 detail of the conversation.
 
 The earlier run's [Mem0 section](#against-mem0-lore-06250) counts memory as
 the prompt minus the prompt with no memory, which adds the lines around the
-evidence. In that unit Mem0's memory on these 150 questions is 240 tokens and
-LORE 0.62.53's one-shot evidence 2,759.
+evidence. In that unit Mem0's memory on these 150 questions is 240 o200k
+tokens and LORE 0.62.53's one-shot evidence 2,759.
 
 ## Method
 
@@ -322,8 +316,8 @@ reply could be read.
   10 commands the next is refused and the model answers.
 - **Full history** (Sonnet 5.6 and Opus 5.6, added after this run's first
   publication) uses the earlier full-history arm's prompt unchanged: answer
-  prompt version 2 with the whole history in date order as the memory, 103,683
-  o200k tokens on average. In the earlier run, Haiku 5.5's full history (as
+  prompt version 2 with the whole history in date order as the memory, 103,705
+  o200k tokens per question on average (see [token count](#token-count)). In the earlier run, Haiku 5.5's full history (as
   Sonnet 5.5's and Opus 5.5's) went through the Anthropic API, without Claude
   Code's context; GPT's through Codex, DeepSeek's through its API.
 - **Models and transport, effort low for all.**
@@ -378,6 +372,52 @@ reply could be read.
   beliefs on average. Each store's path uses a neutral alias, not the question
   id, because `lore` prints the path in its output. Every multi-turn answer
   starts from an unchanged copy of its store.
+
+### Token count
+
+- **Unit.** Every token number of this run is o200k (OpenAI's `o200k_base`
+  tokenizer), counted the same way for every model: the text sent to the model
+  per question. One-shot, Mem0, the full history and no memory: the system text
+  and the user text (the memory or history, the date line, the question and
+  the one-line reply format), each counted on its own. Multi-turn: the sum over
+  every model call of what that call was sent: the system text, the user text
+  with the store's snapshot, and from earlier calls the model's visible text,
+  its tool calls (arguments as JSON) and LORE's output as the model received
+  it. Left out for every model, because they cannot be counted the same way:
+  the CLIs' own prompts, tool definitions and hidden reasoning.
+- **Changed from the first publication.** One-shot and the full history are
+  now 3,017 and 103,705 tokens per question, not 2,995 and 103,683: the same
+  texts with the one-line reply format (22 tokens) that every arm sends.
+- **Model calls.** Claude: one per assistant message; DeepSeek: one per
+  assistant message of its loop. Codex logs no per-call record: a call is a run
+  of tool calls started before the earlier ones completed, with any message
+  just before them, and the final message is the last call. Three GPT-6-Luna
+  calls of a Codex built-in tool count as calls; their small text is not logged
+  and is left out. Parallel tool calls in one model call count once.
+- **What the model saw.** Every tool result in the logs has the bytes LORE
+  printed, except where Claude Code showed an output over about 30 KB as a
+  short preview and kept the rest in a file the model could not read: 4
+  (Sonnet 5.6), 16 (Opus 5.6) and 18 (Haiku 5.5) multi-turn answers had such
+  an output. The count uses the preview, as the model saw it.
+- **Checked against the providers' counts.** Per model, a least-squares fit of
+  the reported input on the o200k count and the number of model calls:
+
+| Model | Reported ÷ o200k | Reported per model call, not in the count | R² |
+|---|---:|---:|---:|
+| Sonnet 5.6 | 1.41 | 2,767 | 0.9987 |
+| Opus 5.6 | 1.40 | 2,797 | 0.9989 |
+| Haiku 5.5 | 1.45 | 2,763 | 0.9991 |
+| GPT-6.2-Sol | 1.01 | 2,889 | 1.0000 |
+| GPT-6-Luna | 1.01 | 2,815 | 1.0000 |
+| DeepSeek V4.1 Flash 1214 | 1.06 | 608 | 0.9998 |
+
+  The ratio is the provider's tokenizer against o200k on this text; the
+  per-call part is what the count leaves out (Claude Code's or Codex's own
+  prompt and tool definitions, DeepSeek's tool definitions). On the chat text
+  of one-shot and the full history, Claude's ratio is 1.55–1.62; the
+  multi-turn text is mostly LORE's JSON output. DeepSeek's loop sent its
+  reasoning back; counted in, its ratio is 1.05. The largest gaps (up to about
+  3,500 tokens in one answer) are calls with hidden reasoning.
 
 ### Changes during the run
 
@@ -571,23 +611,22 @@ proposal approved.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-variants-dark.svg">
-  <img src="../assets/benchmark/longmemeval-variants.svg" width="900" alt="Bar chart of right answers out of 100 unseen questions for Sonnet 5.5: no memory 11, LORE 0.62.50 52, LORE 0.62.52's wider lore ask 83, LORE 0.62.50 with the model running lore itself 90, the full history 86 with one question unanswered. Input tokens per question: 317, 2,291, 5,153, 38,681 and 168,222.">
+  <img src="../assets/benchmark/longmemeval-variants.svg" width="900" alt="Bar chart of right answers out of 100 unseen questions for Sonnet 5.5: no memory 11, LORE 0.62.50 52, LORE 0.62.52's wider lore ask 83, LORE 0.62.50 with the model running lore itself 90, the full history 86 with one question unanswered. o200k tokens sent per question: 222, 1,178, 2,983, 19,669 and 103,840.">
 </picture>
 
-| Arm | Right of 100 | Input tokens per question | Against LORE 0.62.50: gained / lost, p | Against the full history: gained / lost, p |
+| Arm | Right of 100 | o200k tokens per question | Against LORE 0.62.50: gained / lost, p | Against the full history: gained / lost, p |
 |---|---:|---:|---|---|
-| No memory | 11 | 317 |  |  |
-| LORE 0.62.50, one `lore ask` | 52 | 2,291 |  |  |
-| LORE 0.62.52, wider `lore ask` | 83 | 5,153 | 35 / 4, p = 3.4 × 10⁻⁷ | 6 / 9, p = 0.61 |
-| LORE 0.62.50, the model runs `lore` itself | 90 | 38,681 | 41 / 3, p = 1.6 × 10⁻⁹ | 10 / 6, p = 0.45 |
-| Full history | 86 ¹ | 168,222 |  |  |
+| No memory | 11 | 222 |  |  |
+| LORE 0.62.50, one `lore ask` | 52 | 1,178 |  |  |
+| LORE 0.62.52, wider `lore ask` | 83 | 2,983 | 35 / 4, p = 3.4 × 10⁻⁷ | 6 / 9, p = 0.61 |
+| LORE 0.62.50, the model runs `lore` itself | 90 | 19,669 | 41 / 3, p = 1.6 × 10⁻⁹ | 10 / 6, p = 0.45 |
+| Full history | 86 ¹ | 103,840 |  |  |
 
 The first 100 questions of the run order that were not seen before. ¹ One
-question without an answer, counted wrong. Input tokens: the mean the API or
-CLI reported per answer. No memory and the full history went through the
-Anthropic API; the LORE arms through Claude Code, whose count includes its own
-fixed prompt. For the model running `lore` itself, the count is summed over its
-turns and includes cache reads.
+question without an answer, counted wrong. Tokens: o200k tokens sent per
+question, counted as in the [token count](#token-count) of the 0.62.53 run;
+for the model running `lore` itself, summed over its model calls. The counts
+the API or CLI reported are in the earlier run's data file.
 
 - **A wider `lore ask` (LORE 0.62.52): 83 against 52.** `lore ask` now shows up
   to 1,200 characters around the match for its best 8 message hits and 64
@@ -606,7 +645,7 @@ turns and includes cache reads.
   tool that runs only `lore search`, `lore session` and `lore ask`, at most 10 commands, and
   the output of `lore snapshot` as its notes. It ran 2.7 commands per question
   (median 2), read a session with `lore session` for 69 questions, and hit the
-  cap twice. It uses 7.5 times the tokens of the wider `lore ask`; against it,
+  cap twice. It sends 6.6 times the tokens of the wider `lore ask`; against it,
   12 gained and 5 lost (p = 0.14). Its stores are rebuilt ones with every
   memory proposal approved (next item), and its system text differs from the
   answer prompt: it adds the three commands. No hand check of its 100 verdicts
@@ -616,10 +655,10 @@ turns and includes cache reads.
   each question was answered from one `lore ask` with and without the approved
   memory lines.
 
-| Questions | Approved memory in the evidence | Same store, memory lines left out | Gained / lost | p | Input tokens per question |
+| Questions | Approved memory in the evidence | Same store, memory lines left out | Gained / lost | p | o200k tokens per question |
 |---|---:|---:|---|---:|---|
-| 49 pilot questions | 26 | 25 | 1 / 0 | 1 | 2,271 / 2,127 |
-| 100 unseen questions | 51 | 52 | 1 / 2 | 1 | 2,450 / 2,198 |
+| 49 pilot questions | 26 | 25 | 1 / 0 | 1 | 1,164 / 1,075 |
+| 100 unseen questions | 51 | 52 | 1 / 2 | 1 | 1,274 / 1,119 |
 
 The reviewer proposed 138 memory entries for the 49 histories and 482 for the
 100; all were approved. 22 of 49 and 37 of 100 stores still ended with no
@@ -749,11 +788,11 @@ the 448 others.
 - **The models could tell it was a benchmark.** In the multi-turn arm, LORE's
   output showed the models the name of the project folder, which contained the
   words "lore-bench". They had no access to the dataset.
-- **Tokens as each interface counts them.** Claude Code and Codex include
-  their own fixed prompt and the models' tokenizers differ (Claude's counts
-  the same text as about 1.6 times as many tokens), so input counts compare
-  across arms of one model, not across models. Only the o200k counts
-  are the same unit for every model.
+- **One tokenizer for every token number.** The counts are o200k of the text
+  sent. They leave out what cannot be counted the same way for every model,
+  which the providers bill too: the CLIs' own prompts and tool definitions
+  (about 2,800 tokens per model call for Claude Code and Codex, about 600 for
+  DeepSeek's tools) and hidden reasoning.
 - **Seen questions.** The wider `lore ask` was designed on the 52 seen
   questions, and the 150 Mem0 questions include them; the 448 and 98 unseen
   questions are the cleaner test.

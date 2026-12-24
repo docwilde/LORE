@@ -130,11 +130,173 @@
     "pairs": "questions only the first arm got right, only the second, an exact two-sided sign test p on those counts, and p corrected by Holm's method over the six models of the same comparison",
     "different_model": "Sonnet 5.6 and Opus 5.6 have no answers in the earlier run; their comparisons with LORE 0.62.50 use Sonnet 5.5 and Opus 5.5, a different model, paired by question. Their full-history comparisons use their own full history from this run",
     "answered_only": "the same test on the questions that have a stored full-history answer (the earlier run has none for 6 Haiku 5.5 questions)",
-    "input_tokens": "mean input tokens per answer as the CLI or API reported them, cache reads included; CLI counts include the CLI's own fixed prompt; multi-turn sums every round",
-    "cache_read_share": "cache-read input tokens over all input tokens of the arm",
+    "tokens": "every token number on the page is o200k (tokens_o200k.unit); the as_reported blocks keep what each CLI or API reported, in the provider's own tokenizer, cache reads included, with the CLI's own prompt and tool definitions; Claude's tokenizer counts the same text as about 1.4 to 1.6 times as many tokens as o200k",
     "evidence_o200k": "o200k tokens of the evidence text the prompt carries",
     "memory_o200k": "o200k tokens of the arm's prompt minus the same question's prompt with no memory (the unit of the earlier publication)",
     "by_type": "question type -> [right, questions]"
+  },
+  "tokens_o200k": {
+    "unit": "o200k tokens of the text sent to the model per question: the system text, the user text (the memory or history, the date line, the question and the reply-format line), each counted on its own. Multi-turn: the sum over every model call of what that call was sent: system text, user text with the store's snapshot, and from earlier calls the model's visible text, its tool calls (arguments as JSON) and LORE's output as the model received it. Left out for every model: the CLIs' own prompts, tool definitions and hidden reasoning.",
+    "tokenizer": "o200k_base",
+    "system_text_o200k": 158,
+    "agent_system_text_o200k": 395,
+    "reply_format_line_o200k": 22,
+    "oneshot": 3017.06,
+    "full_history": 103704.69,
+    "no_memory": 220.82,
+    "mem0_150": 460.61,
+    "oneshot_150": 2979.73,
+    "earlier_unit_prompt_o200k": {
+      "oneshot": 2995.0,
+      "full_history": 103682.7,
+      "note": "the stored prompt_o200k: system and user text without the reply-format line, as published first"
+    },
+    "multi": {
+      "sonnet-5.6": {
+        "mean": 10181.58,
+        "median": 8163.0,
+        "model_calls_mean": 2.96,
+        "vs_oneshot": 3.37,
+        "vs_full_history": 0.0982
+      },
+      "opus-5.6": {
+        "mean": 11974.61,
+        "median": 9768.0,
+        "model_calls_mean": 2.67,
+        "vs_oneshot": 3.97,
+        "vs_full_history": 0.1155
+      },
+      "haiku-5.5": {
+        "mean": 9724.19,
+        "median": 8331.5,
+        "model_calls_mean": 2.62,
+        "vs_oneshot": 3.22,
+        "vs_full_history": 0.0938
+      },
+      "gpt-6.2-sol": {
+        "mean": 17713.48,
+        "median": 12772.5,
+        "model_calls_mean": 3.97,
+        "vs_oneshot": 5.87,
+        "vs_full_history": 0.1708
+      },
+      "gpt-6-luna": {
+        "mean": 10144.95,
+        "median": 9378.0,
+        "model_calls_mean": 2.09,
+        "vs_oneshot": 3.36,
+        "vs_full_history": 0.0978
+      },
+      "deepseek-flash": {
+        "mean": 21231.08,
+        "median": 11141.5,
+        "model_calls_mean": 3.06,
+        "vs_oneshot": 7.04,
+        "vs_full_history": 0.2047
+      }
+    },
+    "oneshot_vs_full_history": 0.0291
+  },
+  "token_count_validation": {
+    "rule": "least squares, per model: reported input = a x o200k + b x model calls; Claude also per call: reported = a x o200k + b. a: the tokenizer ratio on this text; b: what the recount leaves out per call (CLI prompt, tool definitions, chat format)",
+    "per_answer": {
+      "sonnet-5.6": {
+        "a": 1.4106,
+        "b": 2766.9271,
+        "r2": 0.9987,
+        "n": 500,
+        "outliers": 11
+      },
+      "opus-5.6": {
+        "a": 1.3982,
+        "b": 2796.9573,
+        "r2": 0.9989,
+        "n": 500,
+        "outliers": 11
+      },
+      "haiku-5.5": {
+        "a": 1.4536,
+        "b": 2763.0824,
+        "r2": 0.9991,
+        "n": 500,
+        "outliers": 7
+      },
+      "gpt-6.2-sol": {
+        "a": 1.0064,
+        "b": 2888.8466,
+        "r2": 1.0,
+        "n": 500,
+        "outliers": 17
+      },
+      "gpt-6-luna": {
+        "a": 1.0112,
+        "b": 2814.5699,
+        "r2": 1.0,
+        "n": 500,
+        "outliers": 12
+      },
+      "deepseek-flash": {
+        "a": 1.0602,
+        "b": 608.3094,
+        "r2": 0.9998,
+        "n": 500,
+        "outliers": 22
+      }
+    },
+    "per_call_claude": {
+      "sonnet-5.6": {
+        "a": 1.4399,
+        "b": 2656.2084,
+        "r2": 0.9978,
+        "calls": 1481
+      },
+      "opus-5.6": {
+        "a": 1.4161,
+        "b": 2708.0898,
+        "r2": 0.9987,
+        "calls": 1334
+      },
+      "haiku-5.5": {
+        "a": 1.4656,
+        "b": 2691.3653,
+        "r2": 0.9987,
+        "calls": 1308
+      }
+    },
+    "single_prompt_note": "one-shot, Mem0 and full history: reported input against o200k gives a = 1.55-1.62 for the Claude models (chat text), 1.00 for GPT and DeepSeek",
+    "tool_results": "every tool result in the streams has the bytes LORE printed (less a trailing newline), except Claude Code's: it shows an output over about 30 KB as a short preview and keeps the rest in a file the model could not read; the count uses the preview, as the model saw it",
+    "claude_answers_with_a_previewed_output": {
+      "sonnet-5.6": 4,
+      "opus-5.6": 16,
+      "haiku-5.5": 18
+    },
+    "codex_rounds": "Codex logs no per-call usage: a model call is a run of tool calls started before the earlier ones completed (with any message just before them), and the final message is the last call; a built-in tool call without a start event is its own call",
+    "deepseek_reasoning": "DeepSeek's loop sent its reasoning back; counted in, the fit gives a = 1.045"
+  },
+  "earlier_run_o200k": {
+    "variants_unseen_100": {
+      "none": 221.59,
+      "lore_0_62_50": 1177.56,
+      "lore_0_62_52": 2982.94,
+      "self_search": 19669.37,
+      "full": 103840.38
+    },
+    "approved_memory": {
+      "pilot_49": {
+        "approved_memory": 1163.59,
+        "approved_store_without_memory": 1074.96
+      },
+      "unseen_100": {
+        "approved_memory": 1273.67,
+        "approved_store_without_memory": 1119.14
+      }
+    },
+    "self_search_validation": {
+      "a": 1.4502,
+      "b": 2529.0945,
+      "r2": 0.9996,
+      "n": 100
+    }
   },
   "evidence_tokens": {
     "oneshot": {
@@ -237,10 +399,13 @@
           ]
         },
         "abstained": 69,
-        "input_tokens": 5206.22,
-        "output_tokens": 131.83,
-        "cache_read_share": 0.0,
-        "input_tokens_vs_full_history": 0.031
+        "as_reported": {
+          "input_tokens": 5206.22,
+          "output_tokens": 131.83,
+          "cache_read_share": 0.0,
+          "input_tokens_vs_full_history": 0.031
+        },
+        "o200k_per_question": 3017.06
       },
       "multi": {
         "right": 490,
@@ -319,9 +484,6 @@
           ]
         },
         "abstained": 35,
-        "input_tokens": 22527.87,
-        "output_tokens": 386.27,
-        "cache_read_share": 0.61,
         "lore_commands_mean": 2.99,
         "lore_commands_median": 3.0,
         "no_lore_command": 0,
@@ -332,8 +494,14 @@
           "session": 643,
           "ask": 18
         },
-        "input_tokens_vs_oneshot": 4.33,
-        "input_tokens_vs_full_history": 0.134
+        "as_reported": {
+          "input_tokens": 22527.87,
+          "output_tokens": 386.27,
+          "cache_read_share": 0.61,
+          "input_tokens_vs_oneshot": 4.33,
+          "input_tokens_vs_full_history": 0.134
+        },
+        "o200k_per_question": 10181.58
       },
       "full": {
         "right": 486,
@@ -407,9 +575,12 @@
           ]
         },
         "source": "this run (24 December 2026), Claude Code CLI",
-        "input_tokens": 168704.07,
-        "output_tokens": 163.02,
-        "prompt_o200k_mean": 103682.7
+        "prompt_o200k_mean": 103682.7,
+        "as_reported": {
+          "input_tokens": 168704.07,
+          "output_tokens": 163.02
+        },
+        "o200k_per_question": 103704.69
       }
     },
     "opus-5.6": {
@@ -490,10 +661,13 @@
           ]
         },
         "abstained": 62,
-        "input_tokens": 5202.22,
-        "output_tokens": 107.18,
-        "cache_read_share": 0.0,
-        "input_tokens_vs_full_history": 0.031
+        "as_reported": {
+          "input_tokens": 5202.22,
+          "output_tokens": 107.18,
+          "cache_read_share": 0.0,
+          "input_tokens_vs_full_history": 0.031
+        },
+        "o200k_per_question": 3017.06
       },
       "multi": {
         "right": 494,
@@ -572,9 +746,6 @@
           ]
         },
         "abstained": 30,
-        "input_tokens": 24182.9,
-        "output_tokens": 376.78,
-        "cache_read_share": 0.512,
         "lore_commands_mean": 3.69,
         "lore_commands_median": 3.0,
         "no_lore_command": 0,
@@ -585,8 +756,14 @@
           "session": 562,
           "ask": 183
         },
-        "input_tokens_vs_oneshot": 4.65,
-        "input_tokens_vs_full_history": 0.144
+        "as_reported": {
+          "input_tokens": 24182.9,
+          "output_tokens": 376.78,
+          "cache_read_share": 0.512,
+          "input_tokens_vs_oneshot": 4.65,
+          "input_tokens_vs_full_history": 0.144
+        },
+        "o200k_per_question": 11974.61
       },
       "full": {
         "right": 494,
@@ -660,9 +837,12 @@
           ]
         },
         "source": "this run (24 December 2026), Claude Code CLI",
-        "input_tokens": 168371.63,
-        "output_tokens": 102.62,
-        "prompt_o200k_mean": 103682.7
+        "prompt_o200k_mean": 103682.7,
+        "as_reported": {
+          "input_tokens": 168371.63,
+          "output_tokens": 102.62
+        },
+        "o200k_per_question": 103704.69
       }
     },
     "haiku-5.5": {
@@ -743,10 +923,13 @@
           ]
         },
         "abstained": 149,
-        "input_tokens": 5227.22,
-        "output_tokens": 173.46,
-        "cache_read_share": 0.0,
-        "input_tokens_vs_full_history": 0.031
+        "as_reported": {
+          "input_tokens": 5227.22,
+          "output_tokens": 173.46,
+          "cache_read_share": 0.0,
+          "input_tokens_vs_full_history": 0.031
+        },
+        "o200k_per_question": 3017.06
       },
       "multi": {
         "right": 414,
@@ -825,9 +1008,6 @@
           ]
         },
         "abstained": 71,
-        "input_tokens": 21292.51,
-        "output_tokens": 609.14,
-        "cache_read_share": 0.55,
         "lore_commands_mean": 2.54,
         "lore_commands_median": 2.0,
         "no_lore_command": 0,
@@ -838,8 +1018,14 @@
           "session": 239,
           "ask": 347
         },
-        "input_tokens_vs_oneshot": 4.07,
-        "input_tokens_vs_full_history": 0.127
+        "as_reported": {
+          "input_tokens": 21292.51,
+          "output_tokens": 609.14,
+          "cache_read_share": 0.55,
+          "input_tokens_vs_oneshot": 4.07,
+          "input_tokens_vs_full_history": 0.127
+        },
+        "o200k_per_question": 9724.19
       },
       "full": {
         "right": 417,
@@ -913,9 +1099,12 @@
           ]
         },
         "source": "earlier run (21-23 December 2026), Anthropic API (Message Batches)",
-        "input_tokens": 167774.99,
-        "output_tokens": 143.25,
-        "prompt_o200k_mean": 103685.4
+        "prompt_o200k_mean": 103685.4,
+        "as_reported": {
+          "input_tokens": 167774.99,
+          "output_tokens": 143.25
+        },
+        "o200k_per_question": 103704.69
       }
     },
     "gpt-6.2-sol": {
@@ -996,10 +1185,13 @@
           ]
         },
         "abstained": 80,
-        "input_tokens": 8268.06,
-        "output_tokens": 34.59,
-        "cache_read_share": 0.513,
-        "input_tokens_vs_full_history": 0.076
+        "as_reported": {
+          "input_tokens": 8268.06,
+          "output_tokens": 34.59,
+          "cache_read_share": 0.513,
+          "input_tokens_vs_full_history": 0.076
+        },
+        "o200k_per_question": 3017.06
       },
       "multi": {
         "right": 438,
@@ -1078,9 +1270,6 @@
           ]
         },
         "abstained": 51,
-        "input_tokens": 29265.97,
-        "output_tokens": 164.81,
-        "cache_read_share": 0.753,
         "lore_commands_mean": 2.97,
         "lore_commands_median": 3.0,
         "no_lore_command": 0,
@@ -1091,8 +1280,14 @@
           "session": 790,
           "ask": 218
         },
-        "input_tokens_vs_oneshot": 3.54,
-        "input_tokens_vs_full_history": 0.269
+        "as_reported": {
+          "input_tokens": 29265.97,
+          "output_tokens": 164.81,
+          "cache_read_share": 0.753,
+          "input_tokens_vs_oneshot": 3.54,
+          "input_tokens_vs_full_history": 0.269
+        },
+        "o200k_per_question": 17713.48
       },
       "full": {
         "right": 469,
@@ -1166,9 +1361,12 @@
           ]
         },
         "source": "earlier run (21-23 December 2026)",
-        "input_tokens": 108988.71,
-        "output_tokens": 38.14,
-        "prompt_o200k_mean": 103682.7
+        "prompt_o200k_mean": 103682.7,
+        "as_reported": {
+          "input_tokens": 108988.71,
+          "output_tokens": 38.14
+        },
+        "o200k_per_question": 103704.69
       }
     },
     "gpt-6-luna": {
@@ -1249,10 +1447,13 @@
           ]
         },
         "abstained": 79,
-        "input_tokens": 8126.06,
-        "output_tokens": 28.72,
-        "cache_read_share": 0.54,
-        "input_tokens_vs_full_history": 0.075
+        "as_reported": {
+          "input_tokens": 8126.06,
+          "output_tokens": 28.72,
+          "cache_read_share": 0.54,
+          "input_tokens_vs_full_history": 0.075
+        },
+        "o200k_per_question": 3017.06
       },
       "multi": {
         "right": 337,
@@ -1331,9 +1532,6 @@
           ]
         },
         "abstained": 94,
-        "input_tokens": 16127.16,
-        "output_tokens": 71.05,
-        "cache_read_share": 0.347,
         "lore_commands_mean": 1.08,
         "lore_commands_median": 1.0,
         "no_lore_command": 37,
@@ -1344,8 +1542,14 @@
           "session": 41,
           "ask": 464
         },
-        "input_tokens_vs_oneshot": 1.98,
-        "input_tokens_vs_full_history": 0.148
+        "as_reported": {
+          "input_tokens": 16127.16,
+          "output_tokens": 71.05,
+          "cache_read_share": 0.347,
+          "input_tokens_vs_oneshot": 1.98,
+          "input_tokens_vs_full_history": 0.148
+        },
+        "o200k_per_question": 10144.95
       },
       "full": {
         "right": 373,
@@ -1419,9 +1623,12 @@
           ]
         },
         "source": "earlier run (21-23 December 2026)",
-        "input_tokens": 108846.71,
-        "output_tokens": 32.3,
-        "prompt_o200k_mean": 103682.7
+        "prompt_o200k_mean": 103682.7,
+        "as_reported": {
+          "input_tokens": 108846.71,
+          "output_tokens": 32.3
+        },
+        "o200k_per_question": 103704.69
       }
     },
     "deepseek-flash": {
@@ -1502,10 +1709,13 @@
           ]
         },
         "abstained": 105,
-        "input_tokens": 3092.52,
-        "output_tokens": 138.22,
-        "cache_read_share": 0.069,
-        "input_tokens_vs_full_history": 0.029
+        "as_reported": {
+          "input_tokens": 3092.52,
+          "output_tokens": 138.22,
+          "cache_read_share": 0.069,
+          "input_tokens_vs_full_history": 0.029
+        },
+        "o200k_per_question": 3017.06
       },
       "multi": {
         "right": 454,
@@ -1584,9 +1794,6 @@
           ]
         },
         "abstained": 46,
-        "input_tokens": 24299.94,
-        "output_tokens": 505.05,
-        "cache_read_share": 0.582,
         "lore_commands_mean": 3.64,
         "lore_commands_median": 3.0,
         "no_lore_command": 2,
@@ -1597,8 +1804,14 @@
           "session": 399,
           "ask": 392
         },
-        "input_tokens_vs_oneshot": 7.86,
-        "input_tokens_vs_full_history": 0.232
+        "as_reported": {
+          "input_tokens": 24299.94,
+          "output_tokens": 505.05,
+          "cache_read_share": 0.582,
+          "input_tokens_vs_oneshot": 7.86,
+          "input_tokens_vs_full_history": 0.232
+        },
+        "o200k_per_question": 21231.08
       },
       "full": {
         "right": 446,
@@ -1672,9 +1885,12 @@
           ]
         },
         "source": "earlier run (21-23 December 2026)",
-        "input_tokens": 104925.95,
-        "output_tokens": 182.04,
-        "prompt_o200k_mean": 103682.7
+        "prompt_o200k_mean": 103682.7,
+        "as_reported": {
+          "input_tokens": 104925.95,
+          "output_tokens": 182.04
+        },
+        "o200k_per_question": 103704.69
       }
     }
   },
@@ -2541,7 +2757,7 @@
             30
           ]
         },
-        "input_tokens": 2292.76
+        "as_reported_input_tokens": 2292.76
       },
       "full": {
         "right": 455,
@@ -2582,7 +2798,7 @@
             30
           ]
         },
-        "input_tokens": 167787.54
+        "as_reported_input_tokens": 167787.54
       }
     },
     "opus-5.6": {
@@ -2627,7 +2843,7 @@
             30
           ]
         },
-        "input_tokens": 2288.76
+        "as_reported_input_tokens": 2288.76
       },
       "full": {
         "right": 481,
@@ -2668,7 +2884,7 @@
             30
           ]
         },
-        "input_tokens": 167776.65
+        "as_reported_input_tokens": 167776.65
       }
     },
     "haiku-5.5": {
@@ -2713,7 +2929,7 @@
             30
           ]
         },
-        "input_tokens": 2313.76
+        "as_reported_input_tokens": 2313.76
       },
       "full": {
         "right": 417,
@@ -2754,7 +2970,7 @@
             30
           ]
         },
-        "input_tokens": 167774.99
+        "as_reported_input_tokens": 167774.99
       }
     },
     "gpt-6.2-sol": {
@@ -2799,7 +3015,7 @@
             30
           ]
         },
-        "input_tokens": 6432.05
+        "as_reported_input_tokens": 6432.05
       },
       "full": {
         "right": 469,
@@ -2840,7 +3056,7 @@
             30
           ]
         },
-        "input_tokens": 108988.71
+        "as_reported_input_tokens": 108988.71
       }
     },
     "gpt-6-luna": {
@@ -2885,7 +3101,7 @@
             30
           ]
         },
-        "input_tokens": 6290.05
+        "as_reported_input_tokens": 6290.05
       },
       "full": {
         "right": 373,
@@ -2926,7 +3142,7 @@
             30
           ]
         },
-        "input_tokens": 108846.71
+        "as_reported_input_tokens": 108846.71
       }
     },
     "deepseek-flash": {
@@ -2971,7 +3187,7 @@
             30
           ]
         },
-        "input_tokens": 1224.22
+        "as_reported_input_tokens": 1224.22
       },
       "full": {
         "right": 446,
@@ -3012,7 +3228,7 @@
             30
           ]
         },
-        "input_tokens": 104925.95
+        "as_reported_input_tokens": 104925.95
       }
     }
   },
@@ -3260,7 +3476,7 @@
           "p_holm": 2.39e-06
         }
       },
-      "mem0_input_tokens": 1267.88
+      "mem0_as_reported_input_tokens": 1267.88
     },
     "opus-5.6": {
       "questions": 150,
@@ -3419,7 +3635,7 @@
           "p_holm": 7.14e-07
         }
       },
-      "mem0_input_tokens": 1263.88
+      "mem0_as_reported_input_tokens": 1263.88
     },
     "haiku-5.5": {
       "questions": 150,
@@ -3578,7 +3794,7 @@
           "p_holm": 0.058
         }
       },
-      "mem0_input_tokens": 1288.88
+      "mem0_as_reported_input_tokens": 1288.88
     },
     "gpt-6.2-sol": {
       "questions": 150,
@@ -3737,7 +3953,7 @@
           "p_holm": 0.00747
         }
       },
-      "mem0_input_tokens": 5711.61
+      "mem0_as_reported_input_tokens": 5711.61
     },
     "gpt-6-luna": {
       "questions": 150,
@@ -3896,7 +4112,7 @@
           "p_holm": 0.636
         }
       },
-      "mem0_input_tokens": 5569.61
+      "mem0_as_reported_input_tokens": 5569.61
     },
     "deepseek-flash": {
       "questions": 150,
@@ -4055,7 +4271,7 @@
           "p_holm": 0.00078
         }
       },
-      "mem0_input_tokens": 497.69
+      "mem0_as_reported_input_tokens": 497.69
     }
   },
   "mem0_tokens": {

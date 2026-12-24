@@ -306,17 +306,18 @@ Opus 5.6 in this run, the other four in the earlier run).
 </picture>
 
 - **One-shot LORE 0.62.53 scores 71.6–88.0%,** against 45.8–56.2% for LORE
-  0.62.50 in the earlier run. Its prompt is 2,995 o200k tokens per question,
-  97.1% fewer than the full history's 103,683.
+  0.62.50 in the earlier run. It sends 3,017 o200k tokens per question, 97.1%
+  fewer than the full history's 103,705; both are the same for every model.
 - **Multi-turn scores 67.4–98.8%** and beats one-shot for five of six models;
   Opus 5.6 reaches 98.8% and Sonnet 5.6 98.0%. For Sonnet 5.6, Opus 5.6,
   Haiku 5.5 and DeepSeek V4.1 Flash 1214 it shows no significant difference
-  from the same model's full history (p = 0.31–1), at 13–23% of its input
+  from the same model's full history (p = 0.31–1), at 9.4–20.5% of its o200k
   tokens; that is not proof that they are equal. GPT-6.2-Sol and GPT-6-Luna
   stay below their full history, and one-shot is below it for all but
   GPT-6-Luna. GPT-6-Luna ran about one command per question and scored lower
-  than one-shot (p = 0.029). Multi-turn sends 2.0–7.9 times the one-shot
-  input, because each command resends the conversation.
+  than one-shot (p = 0.029). Multi-turn sends 3.2–7.0
+  times as many o200k tokens as one-shot, because each model call resends the
+  conversation.
 - **One-shot LORE 0.62.53 answers more questions right than Mem0** on 150
   questions for every model, by 9–30 (outside the noise for four of six),
   with 2,731 o200k tokens of evidence against Mem0's 223.
