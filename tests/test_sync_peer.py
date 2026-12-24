@@ -69,6 +69,11 @@ BIN_LORE = REPO_ROOT / "bin" / "lore.py"
 # docs/sync-protocol.md Appendix B: public, fixed, and for these vectors only.
 TEST_HMAC_KEY = "lore-sync-protocol-test-key-DO-NOT-USE-IN-PRODUCTION"
 
+# A developer's own sync settings must never reach these tests: with them a
+# test pulls from, or pushes to, that developer's real hub or peers.
+for _name in [name for name in os.environ if name.startswith("LORE_SYNC_")]:
+    del os.environ[_name]
+
 # Set before any module loads: append_op reads it at call time, so every op
 # these tests author carries a real mac and a receiver has something to check.
 os.environ["LORE_SYNC_HMAC_KEY"] = TEST_HMAC_KEY
