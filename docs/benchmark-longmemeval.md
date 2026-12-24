@@ -279,6 +279,39 @@ over the six models of each comparison. ³ Mem0 answers from the earlier run.
 
 </details>
 
+### What one more right answer costs
+
+One-shot sends the fewest tokens, so tokens per right answer always favour
+it. This chart asks what a better score costs: the o200k tokens an arm adds
+over one-shot on all 500 questions, divided by the right answers it gains.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tradeoff-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53-tradeoff.svg" width="900" alt="Bar chart of extra o200k tokens per additional right answer over one-shot LORE. Multi-turn: 62,000 for Sonnet 5.6 to 367,000 for GPT-6.2-Sol, no gain for GPT-6-Luna. Full history: 932,000 for Sonnet 5.6 and Opus 5.6 to 3,356,000 for GPT-6-Luna.">
+</picture>
+
+- **Multi-turn is the better trade for five of the six models:** one more
+  right answer costs 62,000–367,000 tokens, against 932,000–1,291,000 with
+  the full history, 2.7–15 times as many.
+- **GPT-6.2-Sol gains more with the full history** (51 right answers against
+  20), at 2.7 times the tokens for each.
+- **GPT-6-Luna does best one-shot.** Multi-turn loses 21 right answers, and
+  the full history's gain of 15 is within the noise (p = 0.16).
+
+| Model | Tokens per right answer, one-shot | Multi-turn | Full history | Tokens per additional right answer, multi-turn | Full history |
+|---|---:|---:|---:|---:|---:|
+| Sonnet 5.6 | 3,492 | 10,389 | 106,692 | 62,000 (+58) | 932,000 (+54) |
+| Opus 5.6 | 3,428 | 12,120 | 104,964 | 83,000 (+54) | 932,000 (+54) |
+| Haiku 5.5 | 3,991 | 11,744 | 124,346 | 93,000 (+36) | 1,291,000 (+39) |
+| GPT-6.2-Sol | 3,609 | 20,221 | 110,559 | 367,000 (+20) | 987,000 (+51) |
+| GPT-6-Luna | 4,214 | 15,052 | 139,014 | no gain (−21) | 3,356,000 (+15) |
+| DeepSeek V4.1 Flash 1214 | 3,790 | 23,382 | 116,261 | 163,000 (+56) | 1,049,000 (+48) |
+
+In brackets: right answers gained over one-shot. The gains carry the noise of
+the [paired counts](#results-with-lore-06253), so small gains make unstable
+ratios. These are tokens, not prices: providers charge less for tokens read
+from cache, which multi-turn uses most.
+
 ### Why Mem0's memory is small
 
 Mem0 does its work when a session is stored: gpt-4.1-mini reads the session,
