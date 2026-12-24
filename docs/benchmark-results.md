@@ -96,7 +96,7 @@ and "don't know" is then right.
   DeepSeek V4.1 Flash 1214 (+1.4, −7.0 to 9.8) show no significant
   difference, with 1/166 of the full history's memory tokens; that is not
   proof that they are equal. LORE leads by 18.8 points for Haiku 5.5 (7.9 to
-  29.7) and by 12.9 for GPT-6-Luna (0.6 to 25.1). These questions shaped
+  29.7) and by 12.9 for GPT-6-Luna (0.6 to 25.1, borderline and uncorrected). These questions shaped
   0.62.45.
 - **Against Mem0.** At 200,000 tokens Mem0 with the coding prompt scores
   58.3–59.4% for all six models, 25–34 points below LORE 0.62.53. On the 300
@@ -311,7 +311,7 @@ seen; the charts show it.
   Storing 1,000 sessions costs Mem0 $1.75 and Mem0g $3.25 at gpt-4.1-mini
   prices; LORE's session index makes no model call.
 - **On padded histories** of 10,000 to 400,000 tokens, Mem0 with the coding
-  prompt scored 52.1–65.6% for the nine models that answered it (Opus 5.5 to
+  prompt scored 52.1–65.6% for the eight models that answered it (Opus 5.5 to
   200,000 tokens), 16–30 points below LORE 0.62.44 at every size for the six
   that have it. [Long histories](#long-histories)
 
@@ -384,7 +384,7 @@ and edits that state no fact. Facts, changes and questions stay the same at
 every size. LORE indexed and reviewed each padded history and answered with
 the beliefs and session hits of `lore ask`; the full-history condition pasted
 all of it. Mem0 with the coding prompt stored the same padded histories,
-and nine models answered from it. GPT-6.2-Sol also answered with LORE
+and eight models answered from it. GPT-6.2-Sol also answered with LORE
 0.62.45; its answers, GPT-6.1-Terra's and GPT-6-Luna's Mem0 answers at
 400,000 tokens were written in the same period and are first published with
 the LORE 0.62.53 results. The chart shows the eight models with LORE 0.62.44

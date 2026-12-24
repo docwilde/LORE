@@ -325,7 +325,7 @@ Each system ran twice:
   value.
 
 The answer prompt, models, CLI and effort are those of the other conditions;
-none of the 6,000 answers was invalid. One deviation: Mem0 1.0.11 sends
+none of the 9,600 answers was invalid. One deviation: Mem0 1.0.11 sends
 relation names containing `.`, `:` or `,` to Neo4j unescaped, and the write
 fails. The adapter replaces those characters with `_`.
 

@@ -100,8 +100,9 @@ histories and 95% fewer on long ones (o200k). The full history scored
 85.7–99.0%; only for Opus 5.6 was the difference significant. On 96 questions
 with histories padded to 200,000 tokens, LORE 0.62.53 scored 84.4–93.8% with
 1/166 of the full history's tokens: no significant difference for four
-models, ahead for Haiku 5.5 and GPT-6-Luna. These questions shaped LORE
-0.62.45, and 0.62.53 scored the same as 0.62.45 on them.
+models, ahead for Haiku 5.5 and, borderline, for GPT-6-Luna. These questions
+shaped LORE 0.62.45, and the three models that answered with both versions
+scored the same with 0.62.53.
 
 See the [results and comparisons](docs/benchmark-results.md) and the
 [method and limitations](docs/benchmark.md).

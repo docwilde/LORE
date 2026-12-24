@@ -1,7 +1,7 @@
 {
- "description": "LORE 0.62.53 on the published LEDGER questions (docs/benchmark.md): 300 synthetic questions on short and long histories, and 96 on histories padded to 200,000 o200k tokens; five models; paired with the earlier LORE 0.62.45 and 0.62.44 answers, the full history and Mem0. Questions from the LEDGER generator (arXiv 2611.20927).",
+ "description": "LORE 0.62.53 on the published LEDGER questions (docs/benchmark.md): 300 synthetic questions on short and long histories, and 96 on histories padded to 200,000 o200k tokens; six models; paired with the earlier LORE 0.62.45 and 0.62.44 answers, the full history and Mem0. Questions from the LEDGER generator (arXiv 2611.20927).",
  "date": "2026-12-24",
- "answers_written": "24 December 2026: every LORE 0.62.53 answer, and Sonnet 5.6 and Opus 5.6's full history, no memory and Mem0 answers. The other conditions are the earlier answers of 13-19 December 2026. GPT-6.2-Sol and GPT-6-Luna's LORE 0.62.45 answers (300 questions, and GPT-6.2-Sol's at 200,000 tokens) are published here for the first time; they were written on 19 December, except 44 of the 300 per model whose prompt equals the LORE 0.62.44 prompt and keeps that answer of 13 December.",
+ "answers_written": "24 December 2026: every LORE 0.62.53 answer, Sonnet 5.6, Opus 5.6 and DeepSeek V4.1 Flash 1214's full history, no memory and Mem0 answers, and GPT-6.2-Sol's full history at 200,000 tokens. The other conditions are the earlier answers of 13-19 December 2026. GPT-6.2-Sol and GPT-6-Luna's LORE 0.62.45 answers (300 questions, and GPT-6.2-Sol's at 200,000 tokens) are published here for the first time; they were written on 19 December, except 44 of the 300 per model whose prompt equals the LORE 0.62.44 prompt and keeps that answer of 13 December.",
  "lore": {
   "lore_0_62_53": "0.62.53 (tag v0.62.53, a9da205): `lore ask` returns up to 24 message hits with the text around the best 8",
   "binary_sha256": "73cae0ffc8528815747ca9d739aa2eca7f61766b39dcad0a2a5024b1694eecf8",
@@ -49,7 +49,7 @@
  },
  "transports": {
   "claude": "Claude Code 2.1.358, effort low, no tools (earlier answers: 2.1.346 and 2.1.353)",
-  "codex": "Codex CLI 0.180.0, effort low, no tools (earlier answers: 0.177.4 and 0.179.0)"
+  "codex": "Codex CLI 0.180.0, effort low, no tools (earlier answers: 0.177.4 and 0.179.0)", "deepseek": "DeepSeek API, alias deepseek-flash, no tools"
  },
  "kept_answers": "A prompt identical to one the same model answered earlier keeps that answer, as the earlier pipeline does: 18 of the 300 for Haiku 5.5, GPT-6.2-Sol and GPT-6-Luna (all on short histories), none at 200,000 tokens, none for the 5.6 models.",
  "sets": {
@@ -62,7 +62,7 @@
   "precision": "percent: right values over answers that state a value",
   "wrong_answers": "answers stating a wrong, outdated or deleted value",
   "earlier_values": "right answers to the 54 questions about a value before its change",
-  "tokens_300": "mean input tokens the CLI reported per question minus the same model's mean input with no memory; earlier answers keep the earlier CLI's counts. Claude Code 2.1.358 adds 44 tokens to Haiku 5.5's no-memory input against 2.1.346, so Haiku 5.5 answered the 300 with no memory again (no_memory_input_today) and each new answer is paired with that input; Codex 0.180.0's no-memory input equals 0.177.4's",
+  "tokens_300_as_reported": "mean input tokens the CLI reported per question minus the same model's mean input with no memory; earlier answers keep the earlier CLI's counts. Claude Code 2.1.358 adds 44 tokens to Haiku 5.5's no-memory input against 2.1.346, so Haiku 5.5 answered the 300 with no memory again (no_memory_input_today) and each new answer is paired with that input; Codex 0.180.0's no-memory input equals 0.177.4's",
   "evidence_o200k": "mean o200k tokens of evidence in the prompt; the published unit at 200,000 tokens",
   "pairs": "questions only the first condition got right (a_only), only the second (b_only), exact two-sided sign test p; also for wrong answers. Uncorrected",
   "clusters_200k": "LORE 0.62.53 minus the other condition, percentage points, the 21 user histories weighted equally, 95% t-interval over the history means"
@@ -2927,19 +2927,19 @@
       "b_only": 1,
       "p": 0.0391
      },
-     "mem0gc_vs_mem0c": {
+     "mem0g_coding_vs_mem0_coding": {
       "a_only": 4,
       "b_only": 5,
       "p": 1.0
      }
     },
     "pairs_coding_prompt": {
-     "mem0c_vs_mem0": {
+     "mem0_coding_vs_mem0": {
       "a_only": 26,
       "b_only": 15,
       "p": 0.1173
      },
-     "mem0gc_vs_mem0g": {
+     "mem0g_coding_vs_mem0g": {
       "a_only": 23,
       "b_only": 20,
       "p": 0.7608
@@ -3282,19 +3282,19 @@
       "b_only": 0,
       "p": 0.0625
      },
-     "mem0gc_vs_mem0c": {
+     "mem0g_coding_vs_mem0_coding": {
       "a_only": 3,
       "b_only": 4,
       "p": 1.0
      }
     },
     "pairs_coding_prompt": {
-     "mem0c_vs_mem0": {
+     "mem0_coding_vs_mem0": {
       "a_only": 26,
       "b_only": 14,
       "p": 0.0807
      },
-     "mem0gc_vs_mem0g": {
+     "mem0g_coding_vs_mem0g": {
       "a_only": 24,
       "b_only": 18,
       "p": 0.4408
@@ -3637,19 +3637,19 @@
       "b_only": 3,
       "p": 0.3438
      },
-     "mem0gc_vs_mem0c": {
+     "mem0g_coding_vs_mem0_coding": {
       "a_only": 4,
       "b_only": 6,
       "p": 0.7539
      }
     },
     "pairs_coding_prompt": {
-     "mem0c_vs_mem0": {
+     "mem0_coding_vs_mem0": {
       "a_only": 27,
       "b_only": 13,
       "p": 0.0385
      },
-     "mem0gc_vs_mem0g": {
+     "mem0g_coding_vs_mem0g": {
       "a_only": 24,
       "b_only": 16,
       "p": 0.2682
@@ -5833,7 +5833,7 @@
     "lo95": -18.7,
     "hi95": -2.2
    },
-   "ask24d_vs_full": {
+   "lore_0_62_45_vs_full": {
     "clusters": 21,
     "diff": 18.6,
     "lo95": 7.7,
@@ -5865,7 +5865,7 @@
     "lo95": -46.5,
     "hi95": -26.4
    },
-   "ask24d_vs_full": {
+   "lore_0_62_45_vs_full": {
     "clusters": 21,
     "diff": -3.3,
     "lo95": -9.6,
@@ -5903,7 +5903,7 @@
     "lo95": -26.6,
     "hi95": 1.4
    },
-   "ask24d_vs_full": {
+   "lore_0_62_45_vs_full": {
     "clusters": 21,
     "diff": 12.6,
     "lo95": 0.2,
