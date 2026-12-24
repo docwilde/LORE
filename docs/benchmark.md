@@ -531,7 +531,9 @@ difference between sizes mixes the size with the run.
 
 ## LongMemEval
 
-LORE 0.62.50 also answered the 500 questions of LongMemEval_S, a public
-benchmark of recall from chats with an assistant, with seven models; Mem0 and
-three LORE variants ran on parts of it. Its method, results and limits are on
+LORE also answered the 500 questions of LongMemEval_S, a public benchmark of
+recall from chats with an assistant: LORE 0.62.53 with six models, from one
+`lore ask` and with the model running `lore` itself, and earlier LORE 0.62.50
+with seven models against no memory and the full history; Mem0 ran on part of
+the questions in both. The method, results and limits are on
 [their own page](benchmark-longmemeval.md).
