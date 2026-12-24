@@ -4,7 +4,8 @@ This page describes how the charts in the [benchmark results](benchmark-results.
 measured, and what they do not show. The numbers are in
 [`benchmark/2026-12-models.json`](benchmark/2026-12-models.json). The
 comparison with Mem0 and Mem0g is [below](#mem0-and-mem0g); the run on long
-histories is described [at the end](#long-histories).
+histories is described [at the end](#long-histories). LongMemEval_S, a public
+benchmark of recall from chats, has [its own page](benchmark-longmemeval.md).
 
 ## Questions
 
@@ -527,3 +528,10 @@ difference between sizes mixes the size with the run.
   within noise.
 - The data is synthetic; answers use low reasoning effort; LORE reviewed each
   history once per size, and reviews are not deterministic.
+
+## LongMemEval
+
+LORE 0.62.50 also answered the 500 questions of LongMemEval_S, a public
+benchmark of recall from chats with an assistant, with seven models; Mem0 and
+three LORE variants ran on parts of it. Its method, results and limits are on
+[their own page](benchmark-longmemeval.md).

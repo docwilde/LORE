@@ -8,7 +8,8 @@ also answered with LORE 0.62.45, Mem0 and Mem0g; the DeepSeek models (DeepSeek-V
 and DeepSeek-V4.1-Flash-1017) were added after the first publication. LORE 0.62.45 follows for the other models when
 their usage windows reset. Questions come from the [LEDGER](https://arxiv.org/abs/2611.20927)
 generator; some have no answer, and "don't know" is then right.
-[Method, limits and data](benchmark.md)
+[Method, limits and data](benchmark.md). Results on LongMemEval_S, a public
+benchmark of recall from chats, are [at the end](#longmemeval).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/tokens-dark.svg">
@@ -290,3 +291,25 @@ about 416,000 of GPT-6-Luna's tokens, is over its 272,000-token context window,
 and Antigravity cuts the Gemini models' prompts above about 190 KB, so those
 sizes have no full history.
 
+### LongMemEval
+
+Seven models answered the 500 questions of LongMemEval_S, a public benchmark of
+recall from chats with an assistant: with one `lore ask` from LORE 0.62.50, with
+the full history, and with no memory.
+[Method, all results and limits](benchmark-longmemeval.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-dark.svg">
+  <img src="../assets/benchmark/longmemeval.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for seven models. With LORE 0.62.50 the models score 45.8 to 56.2%; with the full history 74.6 to 96.2%. DeepSeek V4 Pro was not run on the full history.">
+</picture>
+
+- **LORE 0.62.50 scores 45.8–56.2%, the full history 74.6–96.2%,** and no
+  memory 5.8–6.4%. LORE's evidence is under 1% of the history: 960 o200k
+  tokens per question against 103,484.
+- **Mem0 scores higher than LORE 0.62.50** on the questions where both ran: by
+  23–29 of 150 questions for three models (Holm-corrected p ≤ 0.011), and by
+  2–7 of 49, within the noise, for four.
+- **A wider `lore ask` (LORE 0.62.52)** scored 83 of 100 unseen questions with
+  Sonnet 5.5, against 52 for 0.62.50 and 86 for the full history. Letting the
+  model run LORE 0.62.50 itself scored 90. These are subsets, not LongMemEval
+  scores.
