@@ -90,6 +90,13 @@ Opus 5.5**, a different model, paired by question. The data file also gives
 each p corrected by Holm's method over the six models of a column; at the
 0.05 level it changes no conclusion.
 
+The earlier run has no full-history answer for 6 (Sonnet 5.5), 7 (Opus 5.5)
+and 6 (Haiku 5.5) questions; the last two columns count them as wrong.
+Leaving those questions out, multi-turn against the full history is 34 / 5
+(p = 2.4 × 10⁻⁶) for Sonnet 5.6, **7 / 1 (p = 0.07) for Opus 5.6** and
+39 / 47 (p = 0.45) for Haiku 5.5; one-shot against it is 19 / 47, 6 / 53 and
+26 / 70 (p < 0.001 for each).
+
 </details>
 
 <details>
@@ -103,6 +110,10 @@ each p corrected by Holm's method over the six models of a column; at the
 | GPT-6.2-Sol | 39 / 23, p = 0.056 | 143 / 9, p = 3.5 × 10⁻³² | 168 / 18, p = 1.1 × 10⁻³¹ | 6 / 51, p = 5.7 × 10⁻¹⁰ | 8 / 37, p = 1.5 × 10⁻⁵ |
 | GPT-6-Luna | 31 / 45, p = 0.14 | 136 / 23, p = 1.0 × 10⁻²⁰ | 129 / 30, p = 7.9 × 10⁻¹⁶ | 39 / 51, p = 0.25 | 34 / 60, p = 0.0095 |
 | DeepSeek V4.1 Flash 1214 | 55 / 7, p = 2.4 × 10⁻¹⁰ | 143 / 8, p = 4.1 × 10⁻³³ | 190 / 7, p = 2.1 × 10⁻⁴⁷ | 11 / 55, p = 3.6 × 10⁻⁸ | 24 / 20, p = 0.65 |
+
+Missing full-history answers count as wrong here too. Leaving them out,
+multi-turn against the full history is 32 / 5 for Sonnet 5.6, 6 / 1
+(p = 0.12) for Opus 5.6 and 36 / 44 (p = 0.43) for Haiku 5.5.
 
 </details>
 
