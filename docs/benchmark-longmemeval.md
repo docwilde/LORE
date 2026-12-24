@@ -7,14 +7,15 @@ tokens (o200k). This page reports two runs on all 500 questions.
 
 - **LORE 0.62.53, answered on 24 December 2026.** Six models answered every
   question twice: once from one `lore ask` (one-shot), and once by running
-  `lore search`, `lore session` and `lore ask` themselves (multi-turn). Mem0
-  answered 150 of the questions. The numbers, and every verdict by question
-  id, are in
+  `lore search`, `lore session` and `lore ask` themselves (multi-turn).
+  Sonnet 5.6 and Opus 5.6 also answered with the full history; for the other
+  four models it is the earlier run's. Mem0 answered 150 of the questions.
+  The numbers, and every verdict by question id, are in
   [`benchmark/2026-12-longmemeval-0.62.53.json`](benchmark/2026-12-longmemeval-0.62.53.json).
 - **LORE 0.62.50, answered on 21–23 December 2026** (the
   [earlier run](#earlier-run-lore-06250)). Seven models answered from one
-  `lore ask`, with no memory and with the full history; Mem0 and three LORE
-  variants ran on parts of the questions. Its data is in
+  `lore ask` and with no memory, and six of them with the full history; Mem0
+  and three LORE variants ran on parts of the questions. Its data is in
   [`benchmark/2026-12-longmemeval.json`](benchmark/2026-12-longmemeval.json).
 
 LongMemEval tests recall from chats with an assistant, not coding work. LORE
@@ -24,7 +25,7 @@ was built for coding sessions. See the [limits](#limits).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%; Opus 5.6 98.8%, Sonnet 5.6 98.0%. The earlier run's full history, for the four models it ran with: Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
+  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53, one-shot and multi-turn, and the same model's full history. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%. Full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
 </picture>
 
 - **One `lore ask` of LORE 0.62.53 scores 71.6–88.0%,** against 45.8–56.2%
@@ -38,82 +39,88 @@ was built for coding sessions. See the [limits](#limits).
   448 unseen questions). GPT-6-Luna got worse: 32 gained, 53 lost (p = 0.029;
   0.14 on the unseen questions). See [why](#why-gpt-6-luna-got-worse).
 - **Sonnet 5.6 and Opus 5.6 reach 98.0% and 98.8% multi-turn,** 438 and 442
-  of the 448 unseen questions. Neither was run with the full history. The
-  earlier run's Sonnet 5.5 and Opus 5.5, a different model, scored 91.0% and
-  96.2% with it.
-- **DeepSeek and Haiku multi-turn are level with their own full history**
-  from the earlier run: 454 against 446 right (28 gained, 20 lost, p = 0.31)
-  and 414 against 417 (44 and 47, p = 0.83), at 23% and 13% of its input
-  tokens. GPT-6.2-Sol and GPT-6-Luna stay below theirs. One-shot is below the
-  full history for Haiku, GPT-6.2-Sol and DeepSeek, and within the noise for
-  GPT-6-Luna (p = 0.16).
+  of the 448 unseen questions, and 97.2% and 98.8% with their own full
+  history.
+- **For four models, multi-turn shows no significant difference from the
+  same model's full history:** Sonnet 5.6 (9 questions right only
+  multi-turn, 5 only with the full history, p = 0.42), Opus 5.6 (3 and 3,
+  p = 1), Haiku 5.5 (44 and 47, p = 0.83) and DeepSeek (28 and 20, p = 0.31),
+  at 13–23% of the full history's input tokens. No significant difference is
+  not proof that the two are equal: a difference of a few questions would
+  not show in a test of this size. GPT-6.2-Sol and GPT-6-Luna stay below
+  their full history (8 against 39 and 37 against 73).
+- **One-shot is clearly below the full history** for every model but
+  GPT-6-Luna (p ≤ 0.00013; GPT-6-Luna 42 against 57, p = 0.16).
 - **The one-shot prompt is 97.1% smaller than the full history:** 2,995 o200k
   tokens against 103,683. Multi-turn sends 2.0–7.9 times the one-shot input,
   because every command resends the conversation. See
   [tokens](#tokens-per-question).
 - **The 448 questions not seen before the runs** give the same picture: every
-  arm within 0.8 points of its score on all 500.
+  arm of this run within 0.8 points of its score on all 500.
 
-| Model | One-shot | Multi-turn | One-shot, 448 unseen | Multi-turn, 448 unseen | Earlier: LORE 0.62.50 | Earlier: full history |
-|---|---:|---:|---:|---:|---:|---:|
-| Sonnet 5.6 | 86.4% (432) | 98.0% (490) | 86.2% (386) | 97.8% (438) | 55.4% (277) ² | 91.0% (455) ¹ ² |
-| Opus 5.6 | 88.0% (440) | 98.8% (494) | 87.5% (392) | 98.7% (442) | 56.2% (281) ² | 96.2% (481) ¹ ² |
-| Haiku 5.5 | 75.6% (378) | 82.8% (414) | 75.2% (337) | 82.4% (369) | 45.8% (229) | 83.4% (417) ¹ |
-| GPT-6.2-Sol | 83.6% (418) | 87.6% (438) | 83.3% (373) | 86.8% (389) | 53.6% (268) | 93.8% (469) |
-| GPT-6-Luna | 71.6% (358) | 67.4% (337) | 71.0% (318) | 67.9% (304) | 45.8% (229) | 74.6% (373) |
-| DeepSeek V4.1 Flash 1214 | 79.6% (398) | 90.8% (454) | 79.7% (357) | 90.4% (405) | 49.4% (247) | 89.2% (446) |
+| Model | One-shot | Multi-turn | Full history | One-shot, 448 unseen | Multi-turn, 448 unseen | Full history, 448 unseen | LORE 0.62.50, earlier run |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Sonnet 5.6 | 86.4% (432) | 98.0% (490) | 97.2% (486) | 86.2% (386) | 97.8% (438) | 97.1% (435) | 55.4% (277) ² |
+| Opus 5.6 | 88.0% (440) | 98.8% (494) | 98.8% (494) | 87.5% (392) | 98.7% (442) | 98.7% (442) | 56.2% (281) ² |
+| Haiku 5.5 | 75.6% (378) | 82.8% (414) | 83.4% (417) ¹ | 75.2% (337) | 82.4% (369) | 83.0% (372) ¹ | 45.8% (229) |
+| GPT-6.2-Sol | 83.6% (418) | 87.6% (438) | 93.8% (469) | 83.3% (373) | 86.8% (389) | 93.3% (418) | 53.6% (268) |
+| GPT-6-Luna | 71.6% (358) | 67.4% (337) | 74.6% (373) | 71.0% (318) | 67.9% (304) | 73.7% (330) | 45.8% (229) |
+| DeepSeek V4.1 Flash 1214 | 79.6% (398) | 90.8% (454) | 89.2% (446) | 79.7% (357) | 90.4% (405) | 89.5% (401) | 49.4% (247) |
 
 Percent of 500 questions (448 in the unseen columns), right answers in
-brackets. Every question of this run has an answer. ¹ In the earlier run,
-no stored answer for 6 (Sonnet 5.5), 7 (Opus 5.5) and 6 (Haiku 5.5)
-full-history questions; they count as wrong. ² Sonnet 5.6 and Opus 5.6 were
-not in the earlier run: these cells are **Sonnet 5.5 and Opus 5.5**, a
-different model.
+brackets. Every question of this run has an answer. The full history is the
+same model's: Sonnet 5.6 and Opus 5.6 answered with it in this run, through
+Claude Code; the other four models' full history is the earlier run's.
+¹ The earlier run has no stored full-history answer for 6 Haiku 5.5
+questions; they count as wrong. ² Sonnet 5.6 and Opus 5.6 were not in the
+earlier run: this cell is **Sonnet 5.5 and Opus 5.5**, a different model.
+With the full history, through the Anthropic API, those scored 91.0% and
+96.2%, with 6 and 7 answers missing.
 
 <details>
 <summary>Paired counts, all 500 questions</summary>
 
-| Model | Multi-turn against one-shot | One-shot against LORE 0.62.50 | Multi-turn against LORE 0.62.50 | One-shot against the full history | Multi-turn against the full history |
+| Model | Multi-turn against one-shot | Multi-turn against the full history | One-shot against the full history | One-shot against LORE 0.62.50 | Multi-turn against LORE 0.62.50 |
 |---|---|---|---|---|---|
-| Sonnet 5.6 ² | 61 / 3, p = 4.7 × 10⁻¹⁵ | 163 / 8, p = 1.1 × 10⁻³⁸ | 216 / 3, p = 4.2 × 10⁻⁶⁰ | 24 / 47, p = 0.0086 | 40 / 5, p = 7.9 × 10⁻⁸ |
-| Opus 5.6 ² | 57 / 3, p = 6.2 × 10⁻¹⁴ | 167 / 8, p = 8.1 × 10⁻⁴⁰ | 214 / 1, p = 8.2 × 10⁻⁶³ | 12 / 53, p = 2.8 × 10⁻⁷ | 14 / 1, p = 0.00098 |
-| Haiku 5.5 | 59 / 23, p = 8.7 × 10⁻⁵ | 170 / 21, p = 3.6 × 10⁻³⁰ | 198 / 13, p = 1.2 × 10⁻⁴³ | 31 / 70, p = 0.00013 | 44 / 47, p = 0.83 |
-| GPT-6.2-Sol | 44 / 24, p = 0.021 | 159 / 9, p = 1.3 × 10⁻³⁶ | 189 / 19, p = 2.1 × 10⁻³⁶ | 6 / 57, p = 1.6 × 10⁻¹¹ | 8 / 39, p = 5.5 × 10⁻⁶ |
-| GPT-6-Luna | 32 / 53, p = 0.029 | 153 / 24, p = 3.5 × 10⁻²⁴ | 141 / 33, p = 4.2 × 10⁻¹⁷ | 42 / 57, p = 0.16 | 37 / 73, p = 0.00077 |
-| DeepSeek V4.1 Flash 1214 | 63 / 7, p = 2.3 × 10⁻¹² | 159 / 8, p = 1.4 × 10⁻³⁷ | 214 / 7, p = 2.9 × 10⁻⁵⁴ | 12 / 60, p = 8.1 × 10⁻⁹ | 28 / 20, p = 0.31 |
+| Sonnet 5.6 ² | 61 / 3, p = 4.7 × 10⁻¹⁵ | 9 / 5, p = 0.42 | 5 / 59, p = 9.0 × 10⁻¹³ | 163 / 8, p = 1.1 × 10⁻³⁸ | 216 / 3, p = 4.2 × 10⁻⁶⁰ |
+| Opus 5.6 ² | 57 / 3, p = 6.2 × 10⁻¹⁴ | 3 / 3, p = 1 | 4 / 58, p = 2.6 × 10⁻¹³ | 167 / 8, p = 8.1 × 10⁻⁴⁰ | 214 / 1, p = 8.2 × 10⁻⁶³ |
+| Haiku 5.5 | 59 / 23, p = 8.7 × 10⁻⁵ | 44 / 47, p = 0.83 | 31 / 70, p = 0.00013 | 170 / 21, p = 3.6 × 10⁻³⁰ | 198 / 13, p = 1.2 × 10⁻⁴³ |
+| GPT-6.2-Sol | 44 / 24, p = 0.021 | 8 / 39, p = 5.5 × 10⁻⁶ | 6 / 57, p = 1.6 × 10⁻¹¹ | 159 / 9, p = 1.3 × 10⁻³⁶ | 189 / 19, p = 2.1 × 10⁻³⁶ |
+| GPT-6-Luna | 32 / 53, p = 0.029 | 37 / 73, p = 0.00077 | 42 / 57, p = 0.16 | 153 / 24, p = 3.5 × 10⁻²⁴ | 141 / 33, p = 4.2 × 10⁻¹⁷ |
+| DeepSeek V4.1 Flash 1214 | 63 / 7, p = 2.3 × 10⁻¹² | 28 / 20, p = 0.31 | 12 / 60, p = 8.1 × 10⁻⁹ | 159 / 8, p = 1.4 × 10⁻³⁷ | 214 / 7, p = 2.9 × 10⁻⁵⁴ |
 
 Each cell: questions only the first arm got right / questions only the second
-got right, and the exact two-sided sign test on those counts. LORE 0.62.50 and
-the full history are the earlier run's answers by the same model. ² For
-Sonnet 5.6 and Opus 5.6 the last three columns compare with **Sonnet 5.5 and
-Opus 5.5**, a different model, paired by question. The data file also gives
-each p corrected by Holm's method over the six models of a column; at the
-0.05 level it changes no conclusion.
+got right, and the exact two-sided sign test on those counts. The full
+history is the same model's, as in the table above; LORE 0.62.50 is the
+earlier run's. ² For Sonnet 5.6 and Opus 5.6 the LORE 0.62.50 columns compare
+with **Sonnet 5.5 and Opus 5.5**, a different model, paired by question. The
+data file also gives each p corrected by Holm's method over the six models of
+a column; at the 0.05 level it changes no conclusion.
 
-The earlier run has no full-history answer for 6 (Sonnet 5.5), 7 (Opus 5.5)
-and 6 (Haiku 5.5) questions; the last two columns count them as wrong.
-Leaving those questions out, multi-turn against the full history is 34 / 5
-(p = 2.4 × 10⁻⁶) for Sonnet 5.6, **7 / 1 (p = 0.07) for Opus 5.6** and
-39 / 47 (p = 0.45) for Haiku 5.5; one-shot against it is 19 / 47, 6 / 53 and
-26 / 70 (p < 0.001 for each).
+The earlier run has no full-history answer for 6 Haiku 5.5 questions; the
+full-history columns count them as wrong. Leaving those questions out, Haiku
+5.5's multi-turn against the full history is 39 / 47 (p = 0.45) and its
+one-shot 26 / 70 (p = 8.1 × 10⁻⁶). Against the earlier run's Sonnet 5.5 and
+Opus 5.5 with the full history (a different model, 6 and 7 answers missing,
+counted wrong), multi-turn was 40 / 5 and 14 / 1; with the missing questions
+left out, 34 / 5 and 7 / 1 (p = 0.07).
 
 </details>
 
 <details>
 <summary>Paired counts, 448 unseen questions</summary>
 
-| Model | Multi-turn against one-shot | One-shot against LORE 0.62.50 | Multi-turn against LORE 0.62.50 | One-shot against the full history | Multi-turn against the full history |
+| Model | Multi-turn against one-shot | Multi-turn against the full history | One-shot against the full history | One-shot against LORE 0.62.50 | Multi-turn against LORE 0.62.50 |
 |---|---|---|---|---|---|
-| Sonnet 5.6 ² | 55 / 3, p = 2.3 × 10⁻¹³ | 146 / 8, p = 6.0 × 10⁻³⁴ | 193 / 3, p = 2.5 × 10⁻⁵³ | 22 / 43, p = 0.013 | 36 / 5, p = 7.8 × 10⁻⁷ |
-| Opus 5.6 ² | 53 / 3, p = 8.1 × 10⁻¹³ | 150 / 8, p = 4.6 × 10⁻³⁵ | 193 / 1, p = 1.5 × 10⁻⁵⁶ | 11 / 49, p = 7.6 × 10⁻⁷ | 13 / 1, p = 0.0018 |
-| Haiku 5.5 | 53 / 21, p = 0.00026 | 154 / 21, p = 3.4 × 10⁻²⁶ | 178 / 13, p = 3.3 × 10⁻³⁸ | 29 / 64, p = 0.00037 | 41 / 44, p = 0.83 |
-| GPT-6.2-Sol | 39 / 23, p = 0.056 | 143 / 9, p = 3.5 × 10⁻³² | 168 / 18, p = 1.1 × 10⁻³¹ | 6 / 51, p = 5.7 × 10⁻¹⁰ | 8 / 37, p = 1.5 × 10⁻⁵ |
-| GPT-6-Luna | 31 / 45, p = 0.14 | 136 / 23, p = 1.0 × 10⁻²⁰ | 129 / 30, p = 7.9 × 10⁻¹⁶ | 39 / 51, p = 0.25 | 34 / 60, p = 0.0095 |
-| DeepSeek V4.1 Flash 1214 | 55 / 7, p = 2.4 × 10⁻¹⁰ | 143 / 8, p = 4.1 × 10⁻³³ | 190 / 7, p = 2.1 × 10⁻⁴⁷ | 11 / 55, p = 3.6 × 10⁻⁸ | 24 / 20, p = 0.65 |
+| Sonnet 5.6 ² | 55 / 3, p = 2.3 × 10⁻¹³ | 8 / 5, p = 0.58 | 5 / 54, p = 1.9 × 10⁻¹¹ | 146 / 8, p = 6.0 × 10⁻³⁴ | 193 / 3, p = 2.5 × 10⁻⁵³ |
+| Opus 5.6 ² | 53 / 3, p = 8.1 × 10⁻¹³ | 3 / 3, p = 1 | 4 / 54, p = 3.2 × 10⁻¹² | 150 / 8, p = 4.6 × 10⁻³⁵ | 193 / 1, p = 1.5 × 10⁻⁵⁶ |
+| Haiku 5.5 | 53 / 21, p = 0.00026 | 41 / 44, p = 0.83 | 29 / 64, p = 0.00037 | 154 / 21, p = 3.4 × 10⁻²⁶ | 178 / 13, p = 3.3 × 10⁻³⁸ |
+| GPT-6.2-Sol | 39 / 23, p = 0.056 | 8 / 37, p = 1.5 × 10⁻⁵ | 6 / 51, p = 5.7 × 10⁻¹⁰ | 143 / 9, p = 3.5 × 10⁻³² | 168 / 18, p = 1.1 × 10⁻³¹ |
+| GPT-6-Luna | 31 / 45, p = 0.14 | 34 / 60, p = 0.0095 | 39 / 51, p = 0.25 | 136 / 23, p = 1.0 × 10⁻²⁰ | 129 / 30, p = 7.9 × 10⁻¹⁶ |
+| DeepSeek V4.1 Flash 1214 | 55 / 7, p = 2.4 × 10⁻¹⁰ | 24 / 20, p = 0.65 | 11 / 55, p = 3.6 × 10⁻⁸ | 143 / 8, p = 4.1 × 10⁻³³ | 190 / 7, p = 2.1 × 10⁻⁴⁷ |
 
-Missing full-history answers count as wrong here too. Leaving them out,
-multi-turn against the full history is 32 / 5 for Sonnet 5.6, 6 / 1
-(p = 0.12) for Opus 5.6 and 36 / 44 (p = 0.43) for Haiku 5.5.
+The missing Haiku 5.5 full-history answers count as wrong here too; leaving
+them out, its multi-turn against the full history is 36 / 44 (p = 0.43).
 
 </details>
 
@@ -163,49 +170,64 @@ model that does not search sees less than it would one-shot.
 ### By question type
 
 <details>
-<summary>Right answers by question type, one-shot / multi-turn, all 500 questions</summary>
+<summary>Right answers by question type, one-shot / multi-turn / full history, all 500 questions</summary>
 
 | Question type | Questions | Sonnet 5.6 | Opus 5.6 | Haiku 5.5 | GPT-6.2-Sol | GPT-6-Luna | DeepSeek V4.1 Flash 1214 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| single-session-user | 64 | 64 / 64 | 63 / 64 | 58 / 61 | 62 / 63 | 60 / 57 | 61 / 61 |
-| single-session-assistant | 56 | 51 / 56 | 51 / 56 | 49 / 55 | 52 / 56 | 53 / 54 | 50 / 56 |
-| single-session-preference | 30 | 24 / 29 | 28 / 30 | 11 / 14 | 20 / 24 | 15 / 3 | 13 / 21 |
-| multi-session | 121 | 89 / 116 | 91 / 118 | 70 / 80 | 82 / 96 | 63 / 58 | 79 / 103 |
-| knowledge-update | 72 | 70 / 71 | 71 / 72 | 65 / 67 | 68 / 60 | 66 / 59 | 68 / 69 |
-| temporal-reasoning | 127 | 105 / 125 | 107 / 124 | 96 / 107 | 105 / 112 | 76 / 83 | 99 / 117 |
-| abstention | 30 | 29 / 29 | 29 / 30 | 29 / 30 | 29 / 27 | 25 / 23 | 28 / 27 |
+| single-session-user | 64 | 64 / 64 / 64 | 63 / 64 / 64 | 58 / 61 / 62 | 62 / 63 / 63 | 60 / 57 / 62 | 61 / 61 / 63 |
+| single-session-assistant | 56 | 51 / 56 / 56 | 51 / 56 / 56 | 49 / 55 / 54 | 52 / 56 / 56 | 53 / 54 / 56 | 50 / 56 / 56 |
+| single-session-preference | 30 | 24 / 29 / 29 | 28 / 30 / 30 | 11 / 14 / 17 | 20 / 24 / 23 | 15 / 3 / 18 | 13 / 21 / 14 |
+| multi-session | 121 | 89 / 116 / 114 | 91 / 118 / 119 | 70 / 80 / 91 | 82 / 96 / 108 | 63 / 58 / 71 | 79 / 103 / 100 |
+| knowledge-update | 72 | 70 / 71 / 71 | 71 / 72 / 72 | 65 / 67 / 64 | 68 / 60 / 70 | 66 / 59 / 65 | 68 / 69 / 68 |
+| temporal-reasoning | 127 | 105 / 125 / 123 | 107 / 124 / 123 | 96 / 107 / 101 | 105 / 112 / 121 | 76 / 83 / 76 | 99 / 117 / 117 |
+| abstention | 30 | 29 / 29 / 29 | 29 / 30 / 30 | 29 / 30 / 28 | 29 / 27 / 28 | 25 / 23 / 25 | 28 / 27 / 28 |
 
-Questions whose id ends in `_abs` count only as abstention. Per-type counts
-for the 448 unseen questions are in the data file.
+Questions whose id ends in `_abs` count only as abstention. The full history
+is the same model's, as in the main table. Multi-turn trails it most on
+multi-session questions: Haiku 5.5 80 against 91, GPT-6.2-Sol 96 against 108,
+GPT-6-Luna 58 against 71. Per-type counts for the 448 unseen questions are in
+the data file.
 
 </details>
 
 ### Tokens per question
 
-| Model | One-shot | Multi-turn | Multi-turn ÷ one-shot | Read from cache, multi-turn | Full history, earlier run | Multi-turn ÷ full history |
-|---|---:|---:|---:|---:|---:|---:|
-| Sonnet 5.6 | 5,206 | 22,528 | 4.3 × | 61% | — | — |
-| Opus 5.6 | 5,202 | 24,183 | 4.6 × | 51% | — | — |
-| Haiku 5.5 | 5,227 | 21,293 | 4.1 × | 55% | 167,775 | 13% |
-| GPT-6.2-Sol | 8,268 | 29,266 | 3.5 × | 75% | 108,989 | 27% |
-| GPT-6-Luna | 8,126 | 16,127 | 2.0 × | 35% | 108,847 | 15% |
-| DeepSeek V4.1 Flash 1214 | 3,093 | 24,300 | 7.9 × | 58% | 104,926 | 23% |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tokens-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of mean input tokens per question for six models, as each interface reported them: one-shot 3,093 to 8,268, multi-turn 16,127 to 29,266, the same model's full history 104,926 to 168,704. Against the full history, one-shot uses 92 to 97% fewer tokens and multi-turn 73 to 87% fewer. Claude's tokenizer counts the same text as about 1.6 times as many tokens as the others.">
+</picture>
+
+| Model | One-shot | Multi-turn | Full history | Multi-turn ÷ one-shot | Read from cache, multi-turn | One-shot ÷ full history | Multi-turn ÷ full history |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Sonnet 5.6 | 5,206 | 22,528 | 168,704 | 4.3 × | 61% | 3% | 13% |
+| Opus 5.6 | 5,202 | 24,183 | 168,372 | 4.6 × | 51% | 3% | 14% |
+| Haiku 5.5 | 5,227 | 21,293 | 167,775 | 4.1 × | 55% | 3% | 13% |
+| GPT-6.2-Sol | 8,268 | 29,266 | 108,989 | 3.5 × | 75% | 8% | 27% |
+| GPT-6-Luna | 8,126 | 16,127 | 108,847 | 2.0 × | 35% | 7% | 15% |
+| DeepSeek V4.1 Flash 1214 | 3,093 | 24,300 | 104,926 | 7.9 × | 58% | 3% | 23% |
 
 Mean input tokens per question as each interface reported them, cache reads
 included. Claude Code and Codex count their own fixed prompt; the DeepSeek
-API counts the request alone. Multi-turn sums every round. The full history is
-the earlier run's, by the same model; for Haiku 5.5 it went through the
-Anthropic API, not Claude Code. Sonnet 5.6 and Opus 5.6 were not run with it.
+API counts the request alone. Multi-turn sums every round. The full history
+is the same model's: Sonnet 5.6 and Opus 5.6 through Claude Code in this run,
+the other four in the earlier run, Haiku 5.5 through the Anthropic API.
 
-- **One-shot:** the prompt is 2,995 o200k tokens on average, of which 2,769
-  are LORE's evidence (LORE 0.62.50: 933). The full history's prompt is
-  103,683, so the one-shot prompt is 97.1% smaller.
+Every model received the same text: the full-history prompt is 103,683 o200k
+tokens per question on average. Claude's tokenizer counts it as about 1.6
+times as many tokens (167,775 for Haiku 5.5 through the Anthropic API), while
+GPT-6.2-Sol's 108,989 include about 5,300 tokens of Codex's own prompt and
+DeepSeek counts 104,926. Compare reported counts within a model; across
+models, use the o200k sizes: the one-shot prompt is 2,995 o200k tokens against
+103,683 for the full history, 97.1% smaller.
+
+- **One-shot** sends 3–8% of the full history's input. Its prompt's 2,995
+  o200k tokens include 2,769 of LORE's evidence (LORE 0.62.50: 933).
 - **Multi-turn sends 2.0–7.9 times the one-shot input** (4.1–4.6 times for
-  the Claude models). Each command starts a new round, and each round sends
-  the whole conversation again: the system text, the snapshot, the question,
-  and every earlier command with its output. The providers read 35–75% of it
-  from their cache. DeepSeek's ratio is the largest because its one-shot count
-  carries no CLI prompt.
+  the Claude models), 13–27% of the full history's. Each command starts a new
+  round, and each round sends the whole conversation again: the system text,
+  the snapshot, the question, and every earlier command with its output. The
+  providers read 35–75% of it from their cache. DeepSeek's ratio to one-shot
+  is the largest because its one-shot count carries no CLI prompt.
 - **Output** grows too: 132 to 386 tokens per question for Sonnet 5.6, 138 to
   505 for DeepSeek; all per model in the data file.
 
@@ -298,14 +320,24 @@ reply could be read.
   of 10 commands, and asks for the same JSON answer. The user text has the
   answer prompt's layout, with the store's `lore snapshot` as the memory. After
   10 commands the next is refused and the model answers.
+- **Full history** (Sonnet 5.6 and Opus 5.6, added after this run's first
+  publication) uses the earlier full-history arm's prompt unchanged: answer
+  prompt version 2 with the whole history in date order as the memory, 103,683
+  o200k tokens on average. In the earlier run, Haiku 5.5's full history (as
+  Sonnet 5.5's and Opus 5.5's) went through the Anthropic API, without Claude
+  Code's context; GPT's through Codex, DeepSeek's through its API.
 - **Models and transport, effort low for all.**
 
-| Model | Model id | One-shot and Mem0 | Multi-turn |
-|---|---|---|---|
-| Sonnet 5.6, Opus 5.6, Haiku 5.5 | `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-5-5` | Claude Code CLI 2.1.357, no tools | Claude Code CLI 2.1.357, one Bash tool held to the three commands |
-| GPT-6.2-Sol, GPT-6-Luna | `gpt-6.2-sol`, `gpt-6-luna` | Codex CLI 0.179.0 | Codex CLI 0.179.0, the three commands as MCP tools, nothing else |
-| DeepSeek V4.1 Flash 1214 | `deepseek-flash` | DeepSeek API | DeepSeek API, a tool loop with the three commands |
+| Model | Model id | One-shot and Mem0 | Multi-turn | Full history |
+|---|---|---|---|---|
+| Sonnet 5.6, Opus 5.6, Haiku 5.5 | `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-5-5` | Claude Code CLI, no tools | Claude Code CLI, one Bash tool held to the three commands | Sonnet 5.6, Opus 5.6: Claude Code CLI, no tools; Haiku 5.5: earlier run, Anthropic API |
+| GPT-6.2-Sol, GPT-6-Luna | `gpt-6.2-sol`, `gpt-6-luna` | Codex CLI 0.179.0 | Codex CLI 0.179.0, the three commands as MCP tools, nothing else | Earlier run, Codex CLI |
+| DeepSeek V4.1 Flash 1214 | `deepseek-flash` | DeepSeek API | DeepSeek API, a tool loop with the three commands | Earlier run, DeepSeek API |
 
+- **Claude Code version.** Claude Code updated itself from 2.1.357 to
+  2.1.358 at 05:05 on 24 December. The one-shot and Mem0 answers ran on
+  2.1.357; of each Claude model's 500 multi-turn answers, 115–117 ran on
+  2.1.357 and the rest on 2.1.358, as did all full-history answers.
 - **Claude.** An allow-list, a check of each command before it runs and a
   wrapper hold the Bash tool to `lore search`, `lore session` and `lore ask`
   with the options the system text names; the wrapper refuses an 11th command.
@@ -349,7 +381,7 @@ reply could be read.
 
 ### Changes during the run
 
-Four changes were made after the protocol was written.
+Five changes were made after the protocol was written.
 
 1. **Codex tools.** Codex offers GPT-6.x models their tools through a
    code-running tool by default. A model catalog derived from Codex's own
@@ -368,13 +400,18 @@ Four changes were made after the protocol was written.
    other 13 at once, as the check intends. The 13 answers in which a command
    had waited on the old check were asked again with the new one; only the new
    answers are scored.
+5. **Full history for Sonnet 5.6 and Opus 5.6,** added after this run's first
+   publication, with the earlier full-history arm's prompt, through Claude
+   Code like their other arms. Every one of the 1,000 answers was stored and
+   judged.
 
 ### Hand checks
 
 40 verdicts were read by hand, 20 per arm across the six models, 10 of them
 on abstention questions. All 20 one-shot verdicts agree with the reader's
 reading; one of them is lenient. 19 of the 20 multi-turn verdicts agree; the
-20th is strict and stands under the rubric.
+20th is strict and stands under the rubric. The full-history verdicts of
+Sonnet 5.6 and Opus 5.6 were not read by hand.
 
 ## Earlier run: LORE 0.62.50
 
@@ -700,13 +737,22 @@ the 448 others.
   stores rebuilt and reviewed with LORE 0.62.53, starts from the store's
   snapshot instead of the one-shot evidence, and has its own system text. The
   one-shot beliefs come from the earlier run's stores.
-- **Models across runs.** Sonnet 5.6 and Opus 5.6 were not run with the full
-  history or with no memory; their comparisons with the earlier run use
-  Sonnet 5.5 and Opus 5.5, a different model. The full history was not run
-  again: every full-history number is the earlier run's.
+- **No difference found is not equality.** Where multi-turn and the full
+  history show no significant difference, a difference of a few questions
+  could still exist.
+- **Full history from two runs.** Sonnet 5.6 and Opus 5.6 answered with the
+  full history in this run, through Claude Code; the other four models' full
+  history is the earlier run's, and Haiku 5.5's went through the Anthropic API
+  without Claude Code's context. Sonnet 5.6 and Opus 5.6 were not run with no
+  memory, and their comparisons with LORE 0.62.50 use Sonnet 5.5 and Opus 5.5,
+  a different model.
+- **The models could tell it was a benchmark.** In the multi-turn arm, LORE's
+  output showed the models the name of the project folder, which contained the
+  words "lore-bench". They had no access to the dataset.
 - **Tokens as each interface counts them.** Claude Code and Codex include
-  their own fixed prompt and the models' tokenizers differ, so input counts
-  compare across arms of one model, not across models. Only the o200k counts
+  their own fixed prompt and the models' tokenizers differ (Claude's counts
+  the same text as about 1.6 times as many tokens), so input counts compare
+  across arms of one model, not across models. Only the o200k counts
   are the same unit for every model.
 - **Seen questions.** The wider `lore ask` was designed on the 52 seen
   questions, and the 150 Mem0 questions include them; the 448 and 98 unseen
