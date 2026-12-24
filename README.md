@@ -92,12 +92,17 @@ five of six. On 150 of the questions, one-shot LORE 0.62.53 answered more right 
 Mem0 for every model, outside the noise for four of six
 ([LongMemEval](docs/benchmark-longmemeval.md)).
 
-In a synthetic benchmark of 300 questions about changing facts, LORE 0.62.45
-scored 89.7–91.3% across the five Claude and DeepSeek models tested (Opus, Sonnet and Haiku 5.5, DeepSeek V4 Pro 0813 and
-DeepSeek V4.1 Flash 1017), using
-fewer input tokens than full conversation histories. Results vary by model
-and history length; full history remained more accurate for several models on
-long histories. The long-history questions helped shape 0.62.45.
+On LEDGER, a synthetic benchmark of 300 questions about facts that changed
+over coding sessions, LORE 0.62.53 scored 86.0–93.7% across six models
+(Sonnet 5.6, Opus 5.6, Haiku 5.5, GPT-6.2-Sol, GPT-6-Luna and DeepSeek V4.1
+Flash 1214), with 71% fewer memory tokens than the full history on short
+histories and 95% fewer on long ones (o200k). The full history scored
+85.7–99.0%; only for Opus 5.6 was the difference significant. On 96 questions
+with histories padded to 200,000 tokens, LORE 0.62.53 scored 84.4–93.8% with
+1/166 of the full history's tokens: no significant difference for four
+models, ahead for Haiku 5.5 and, borderline, for GPT-6-Luna. These questions
+shaped LORE 0.62.45, and the three models that answered with both versions
+scored the same with 0.62.53.
 
 See the [results and comparisons](docs/benchmark-results.md) and the
 [method and limitations](docs/benchmark.md).
