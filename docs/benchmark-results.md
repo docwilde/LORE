@@ -63,7 +63,7 @@ and "don't know" is then right.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/ledger-0.62.53-dark.svg">
-  <img src="../assets/benchmark/ledger-0.62.53.svg" width="960" alt="Bar charts of accuracy per model, models sorted by LORE 0.62.53, with Mem0 (coding prompt), the same model's LORE 0.62.45 and its full history. On the 300 questions LORE 0.62.53 scores 86.0 to 93.7%, the full history 85.7 to 99.0% and Mem0 65.0 to 65.3% for the three models that ran it. On the 96 questions at 200,000 tokens LORE 0.62.53 scores 84.4 to 93.8%, the same as LORE 0.62.45 for Haiku 5.5, GPT-6.2-Sol and GPT-6-Luna, the full history 68.8 to 97.9% and Mem0 58.3 to 59.4%.">
+  <img src="../assets/benchmark/ledger-0.62.53.svg" width="960" alt="Bar charts of accuracy per model, models sorted by LORE 0.62.53, with Mem0 (coding prompt), the same model's LORE 0.62.45 and its full history. On the 300 questions LORE 0.62.53 scores 86.0 to 93.7%, the full history 85.7 to 99.0% and Mem0 65.0 to 66.0%. On the 96 questions at 200,000 tokens LORE 0.62.53 scores 84.4 to 93.8%, the same as LORE 0.62.45 for five models, the full history 68.8 to 97.9% and Mem0 58.3 to 59.4%.">
 </picture>
 
 <picture>
@@ -75,10 +75,10 @@ and "don't know" is then right.
 <summary>What the numbers show</summary>
 
 - **The 300 questions.** LORE 0.62.53 scores 86.0–93.7%. No model improves
-  significantly over its own LORE 0.62.45 answers: Haiku 5.5, GPT-6.2-Sol and
-  GPT-6-Luna answer 2–3 more questions right net (p ≥ 0.38). Against LORE
-  0.62.44 they answer 9–13 more right, a significant difference for Haiku
-  and GPT-6.2-Sol.
+  significantly over its own LORE 0.62.45 answers: the six models answer 0–4
+  more questions right net (p ≥ 0.22). Against LORE 0.62.44, Haiku 5.5,
+  GPT-6.2-Sol and GPT-6-Luna answer 9–13 more right, a significant difference
+  for Haiku and GPT-6.2-Sol.
 - **Against the full history** over all 300, five of six models show no
   significant difference. Opus 5.6 is the exception: its full history is
   clearly better, 99.0% against 93.7% with LORE (1 question gained, 17 lost,
@@ -88,9 +88,9 @@ and "don't know" is then right.
   p = 0.002) and DeepSeek V4.1 Flash 1214 (10 against 29, p = 0.0003); Opus
   5.6 states 6 against 3. Precision is 90.4–97.1% with LORE and 86.2–98.6%
   with the full history.
-- **At 200,000 tokens** LORE 0.62.53 scores 84.4–93.8%. Haiku 5.5,
-  GPT-6.2-Sol and GPT-6-Luna score exactly what they scored with LORE 0.62.45,
-  so 0.62.53 is no improvement there. Against the full history, with the 21
+- **At 200,000 tokens** LORE 0.62.53 scores 84.4–93.8%. Five
+  models score exactly what they score with LORE 0.62.45 and DeepSeek V4.1
+  Flash 1214 one question less, so 0.62.53 is no improvement there. Against the full history, with the 21
   histories weighted equally, Sonnet 5.6 (−3.1 points, 95% interval −9.6 to
   3.4), Opus 5.6 (−4.0, −9.4 to 1.3), GPT-6.2-Sol (−3.1, −10.2 to 4.0) and
   DeepSeek V4.1 Flash 1214 (+1.4, −7.0 to 9.8) show no significant
@@ -100,15 +100,15 @@ and "don't know" is then right.
   0.62.45.
 - **Against Mem0.** At 200,000 tokens Mem0 with the coding prompt scores
   58.3–59.4% for all six models, 25–34 points below LORE 0.62.53. On the 300
-  it scored 65.0–65.3% for the three models that ran it.
+  it scores 65.0–66.0%, 21–28 points below.
 - **Tokens.** LORE 0.62.53 adds 304 o200k tokens per question on short
   histories and 505 on long ones, 71% and 95% fewer than the full history and
   12–19% fewer than LORE 0.62.45; at 200,000 tokens 1,199 against 199,372.
   With no memory every model scores 26.7%.
-- **Other versions.** Sonnet 5.6 and Opus 5.6 have no LORE 0.62.45 answers;
-  Sonnet 5.5 and Opus 5.5, a different model, scored 0.7 and 4.0 points lower
-  with it on the 300. The earlier DeepSeek rows are V4.1 Flash 1017, an
-  earlier version under the same API alias.
+- **When it was answered.** Sonnet 5.6, Opus 5.6 and DeepSeek V4.1 Flash 1214
+  answered LORE 0.62.45's and Mem0's stored evidence on 24 December, after
+  the other results were known. The earlier DeepSeek rows below are V4.1
+  Flash 1017, an earlier version under the same API alias.
 
 Accuracy counts right answers, including a right "don't know", over all
 questions. Recall counts right values over the questions that have one.
@@ -140,19 +140,19 @@ questions played no part in designing 0.62.45 or 0.62.53.
 
 | Model | Accuracy, short | Accuracy, long | Recall, short | Recall, long | Precision, short | Precision, long |
 |---|---:|---:|---:|---:|---:|---:|
-| Opus 5.6 | 94.7 / — / 98.7 | 92.7 / — / 99.3 | 92.7 / — / 98.2 | 90.1 / — / 99.1 | 97.1 / — / 98.2 | 97.1 / — / 99.1 |
+| Opus 5.6 | 94.7 / 94.7 / 98.7 | 92.7 / 90.0 / 99.3 | 92.7 / 92.7 / 98.2 | 90.1 / 86.5 / 99.1 | 97.1 / 97.1 / 98.2 | 97.1 / 95.0 / 99.1 |
 | GPT-6.2-Sol | 94.0 / 94.0 / 93.3 | 91.3 / 90.0 / 94.0 | 91.7 / 91.7 / 90.8 | 89.2 / 86.5 / 92.8 | 96.2 / 96.2 / 90.8 | 96.1 / 96.0 / 94.5 |
 | Haiku 5.5 | 92.7 / 92.7 / 91.3 | 92.0 / 90.0 / 90.7 | 89.9 / 89.9 / 88.1 | 89.2 / 86.5 / 88.3 | 97.0 / 96.1 / 88.9 | 97.1 / 96.0 / 90.7 |
-| Sonnet 5.6 | 93.3 / — / 94.0 | 90.7 / — / 95.3 | 90.8 / — / 91.7 | 87.4 / — / 93.7 | 95.2 / — / 91.7 | 97.0 / — / 96.3 |
-| DeepSeek V4.1 Flash 1214 | 92.0 / — / 88.0 | 90.0 / — / 88.7 | 89.0 / — / 83.5 | 87.4 / — / 86.5 | 93.3 / — / 84.3 | 95.1 / — / 88.1 |
+| Sonnet 5.6 | 93.3 / 94.0 / 94.0 | 90.7 / 90.0 / 95.3 | 90.8 / 91.7 / 91.7 | 87.4 / 86.5 / 93.7 | 95.2 / 96.2 / 91.7 | 97.0 / 96.0 / 96.3 |
+| DeepSeek V4.1 Flash 1214 | 92.0 / 92.0 / 88.0 | 90.0 / 88.7 / 88.7 | 89.0 / 89.9 / 83.5 | 87.4 / 84.7 / 86.5 | 93.3 / 93.3 / 84.3 | 95.1 / 94.9 / 88.1 |
 | GPT-6-Luna | 86.7 / 87.3 / 84.7 | 85.3 / 82.7 / 86.7 | 81.7 / 82.6 / 78.9 | 81.1 / 77.5 / 82.0 | 89.0 / 90.9 / 83.5 | 91.8 / 87.8 / 90.1 |
 
 | Model, 200,000 tokens | Accuracy | Recall | Precision |
 |---|---:|---:|---:|
-| Opus 5.6 | 93.8 / — / 97.9 | 92.0 / — / 98.7 | 98.6 / — / 98.7 |
-| Sonnet 5.6 | 91.7 / — / 94.8 | 89.3 / — / 96.0 | 97.1 / — / 94.7 |
+| Opus 5.6 | 93.8 / 93.8 / 97.9 | 92.0 / 92.0 / 98.7 | 98.6 / 98.6 / 98.7 |
+| Sonnet 5.6 | 91.7 / 91.7 / 94.8 | 89.3 / 89.3 / 96.0 | 97.1 / 97.1 / 94.7 |
 | GPT-6.2-Sol | 91.7 / 91.7 / 94.8 | 89.3 / 90.7 / 94.7 | 97.1 / 95.8 / 94.7 |
-| DeepSeek V4.1 Flash 1214 | 90.6 / — / 88.5 | 88.0 / — / 85.3 | 94.3 / — / 87.7 |
+| DeepSeek V4.1 Flash 1214 | 90.6 / 91.7 / 88.5 | 88.0 / 89.3 / 85.3 | 94.3 / 94.4 / 87.7 |
 | Haiku 5.5 | 87.5 / 87.5 / 68.8 | 84.0 / 84.0 / 62.7 | 94.0 / 94.0 / 74.6 |
 | GPT-6-Luna | 84.4 / 84.4 / 71.9 | 80.0 / 80.0 / 66.7 | 89.6 / 89.6 / 80.6 |
 | Sonnet 5.6, Mem0 | 59.4 | 48.0 | 80.0 |
@@ -161,19 +161,19 @@ questions played no part in designing 0.62.45 or 0.62.53.
 
 | LORE 0.62.53 against, all 300 | LORE 0.62.45 | LORE 0.62.44 | Full history |
 |---|---|---|---|
-| Opus 5.6 | — | — | 1 / 17, p = 0.0001 |
+| Opus 5.6 | 5 / 1, p = 0.22 | — | 1 / 17, p = 0.0001 |
 | GPT-6.2-Sol | 3 / 1, p = 0.63 | 12 / 2, p = 0.013 | 12 / 15, p = 0.70 |
 | Haiku 5.5 | 4 / 1, p = 0.38 | 15 / 2, p = 0.002 | 19 / 15, p = 0.61 |
-| Sonnet 5.6 | — | — | 10 / 18, p = 0.18 |
-| DeepSeek V4.1 Flash 1214 | — | — | 24 / 16, p = 0.27 |
+| Sonnet 5.6 | 3 / 3, p = 1 | — | 10 / 18, p = 0.18 |
+| DeepSeek V4.1 Flash 1214 | 5 / 3, p = 0.73 | — | 24 / 16, p = 0.27 |
 | GPT-6-Luna | 12 / 9, p = 0.66 | 17 / 8, p = 0.11 | 27 / 26, p = 1 |
 
 | LORE 0.62.53 against, 200,000 tokens | LORE 0.62.45 | Full history | Mem0, coding prompt |
 |---|---|---|---|
-| Opus 5.6 | — | 1 / 5, p = 0.22 | 34 / 1, p < 0.0001 |
-| Sonnet 5.6 | — | 3 / 6, p = 0.51 | 32 / 1, p < 0.0001 |
+| Opus 5.6 | 0 / 0, p = 1 | 1 / 5, p = 0.22 | 34 / 1, p < 0.0001 |
+| Sonnet 5.6 | 0 / 0, p = 1 | 3 / 6, p = 0.51 | 32 / 1, p < 0.0001 |
 | GPT-6.2-Sol | 1 / 1, p = 1 | 3 / 6, p = 0.51 | 33 / 1, p < 0.0001 |
-| DeepSeek V4.1 Flash 1214 | — | 8 / 6, p = 0.79 | 32 / 2, p < 0.0001 |
+| DeepSeek V4.1 Flash 1214 | 0 / 1, p = 1 | 8 / 6, p = 0.79 | 32 / 2, p < 0.0001 |
 | Haiku 5.5 | 1 / 1, p = 1 | 24 / 6, p = 0.001 | 31 / 3, p < 0.0001 |
 | GPT-6-Luna | 3 / 3, p = 1 | 18 / 6, p = 0.023 | 27 / 3, p < 0.0001 |
 
