@@ -195,7 +195,7 @@ the data file.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tokens-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question. The full history, 103,705, and one-shot, 3,017, are the same for every model. Multi-turn: Sonnet 5.6 10,182, Opus 5.6 11,975, Haiku 5.5 9,724, GPT-6.2-Sol 17,713, GPT-6-Luna 10,145, DeepSeek V4.1 Flash 1214 21,231. Against the full history, one-shot sends 97% fewer tokens and multi-turn 80 to 91% fewer.">
+  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question. Mem0, on its 150 questions: 461. The full history, 103,705, and one-shot, 3,017, are the same for every model. Multi-turn: Sonnet 5.6 10,182, Opus 5.6 11,975, Haiku 5.5 9,724, GPT-6.2-Sol 17,713, GPT-6-Luna 10,145, DeepSeek V4.1 Flash 1214 21,231. Against the full history, one-shot sends 97% fewer tokens and multi-turn 80 to 91% fewer.">
 </picture>
 
 | Model | One-shot | Multi-turn | Full history | Multi-turn ÷ one-shot | Multi-turn ÷ full history | Model calls per question |
@@ -240,6 +240,11 @@ o200k tokens; the fit never cut one. Counted like LORE's arms, the Mem0 prompt
 is 461 o200k tokens per question on these questions, against 2,980 for
 one-shot LORE.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-mem0-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53-mem0.svg" width="900" alt="Bar chart of accuracy on the 150 LongMemEval_S questions Mem0 answered. Mem0: 62.7 to 70.7%. LORE 0.62.53 one-shot: 72.0 to 90.7%. Multi-turn: 64.7 to 99.3%. Full history: 78.7 to 98.7%.">
+</picture>
+
 | Model | Mem0 | LORE one-shot | Mem0 right, one-shot wrong / the reverse | p | p, Holm | LORE multi-turn | Mem0 right, multi-turn wrong / the reverse | p | p, Holm |
 |---|---:|---:|---|---:|---:|---:|---|---:|---:|
 | Sonnet 5.6 | 104 | 129 | 10 / 35 | 0.00025 | 0.00099 | 147 | 0 / 43 | 2.3 × 10⁻¹³ | 1.4 × 10⁻¹² |
@@ -262,6 +267,9 @@ over the six models of each comparison. ³ Mem0 answers from the earlier run.
 - **Multi-turn is 25–43 questions ahead of Mem0 for five models**
   (Holm-corrected p ≤ 0.0005). GPT-6-Luna multi-turn is level with Mem0: 97
   against 98.
+- **One-shot is a cheap step up from Mem0:** each additional right answer costs
+  12,600–42,000 o200k tokens (Opus 5.6 lowest, Haiku 5.5 highest; for Haiku 5.5
+  and GPT-6-Luna the gain itself is within the noise).
 - **Mem0's memory is a twelfth of LORE's evidence:** 223 o200k tokens of
   memory per question against 2,731 for one-shot LORE on the same questions.
 
@@ -278,6 +286,39 @@ over the six models of each comparison. ³ Mem0 answers from the earlier run.
 | DeepSeek V4.1 Flash 1214 ³ | 61 | 74 | 9 / 22 | 0.029 | 83 | 6 / 28 | 0.00019 |
 
 </details>
+
+### What one more right answer costs
+
+One-shot sends the fewest tokens, so tokens per right answer always favour
+it. This chart asks what a better score costs: the o200k tokens an arm adds
+over one-shot on all 500 questions, divided by the right answers it gains.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tradeoff-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53-tradeoff.svg" width="900" alt="Bar chart of extra o200k tokens per additional right answer over one-shot LORE. Multi-turn: 62,000 for Sonnet 5.6 to 367,000 for GPT-6.2-Sol, no gain for GPT-6-Luna. Full history: 932,000 for Sonnet 5.6 and Opus 5.6 to 3,356,000 for GPT-6-Luna.">
+</picture>
+
+- **Multi-turn is the better trade for five of the six models:** one more
+  right answer costs 62,000–367,000 tokens, against 932,000–1,291,000 with
+  the full history, 2.7–15 times as many.
+- **GPT-6.2-Sol gains more with the full history** (51 right answers against
+  20), at 2.7 times the tokens for each.
+- **GPT-6-Luna does best one-shot.** Multi-turn loses 21 right answers, and
+  the full history's gain of 15 is within the noise (p = 0.16).
+
+| Model | Tokens per right answer, one-shot | Multi-turn | Full history | Tokens per additional right answer, multi-turn | Full history |
+|---|---:|---:|---:|---:|---:|
+| Sonnet 5.6 | 3,492 | 10,389 | 106,692 | 62,000 (+58) | 932,000 (+54) |
+| Opus 5.6 | 3,428 | 12,120 | 104,964 | 83,000 (+54) | 932,000 (+54) |
+| Haiku 5.5 | 3,991 | 11,744 | 124,346 | 93,000 (+36) | 1,291,000 (+39) |
+| GPT-6.2-Sol | 3,609 | 20,221 | 110,559 | 367,000 (+20) | 987,000 (+51) |
+| GPT-6-Luna | 4,214 | 15,052 | 139,014 | no gain (−21) | 3,356,000 (+15) |
+| DeepSeek V4.1 Flash 1214 | 3,790 | 23,382 | 116,261 | 163,000 (+56) | 1,049,000 (+48) |
+
+In brackets: right answers gained over one-shot. The gains carry the noise of
+the [paired counts](#results-with-lore-06253), so small gains make unstable
+ratios. These are tokens, not prices: providers charge less for tokens read
+from cache, which multi-turn uses most.
 
 ### Why Mem0's memory is small
 

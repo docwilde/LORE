@@ -82,13 +82,6 @@ configured reviewer; see [who reviews](docs/manual.md#who-reviews).
 
 ## Benchmark
 
-In a synthetic benchmark of 300 questions about changing facts, LORE 0.62.45
-scored 89.7–91.3% across the five Claude and DeepSeek models tested (Opus, Sonnet and Haiku 5.5, DeepSeek V4 Pro 0813 and
-DeepSeek V4.1 Flash 1017), using
-fewer input tokens than full conversation histories. Results vary by model
-and history length; full history remained more accurate for several models on
-long histories. The long-history questions helped shape 0.62.45.
-
 On LongMemEval_S, a public benchmark of recall from chats with an assistant,
 LORE 0.62.53 scored 71.6–88.0% across six models with one `lore ask` per
 question and 67.4–98.8% when the model ran `lore` itself (LORE 0.62.50:
@@ -98,6 +91,13 @@ significant difference from the same model with the full history, at
 five of six. On 150 of the questions, one-shot LORE 0.62.53 answered more right than
 Mem0 for every model, outside the noise for four of six
 ([LongMemEval](docs/benchmark-longmemeval.md)).
+
+In a synthetic benchmark of 300 questions about changing facts, LORE 0.62.45
+scored 89.7–91.3% across the five Claude and DeepSeek models tested (Opus, Sonnet and Haiku 5.5, DeepSeek V4 Pro 0813 and
+DeepSeek V4.1 Flash 1017), using
+fewer input tokens than full conversation histories. Results vary by model
+and history length; full history remained more accurate for several models on
+long histories. The long-history questions helped shape 0.62.45.
 
 See the [results and comparisons](docs/benchmark-results.md) and the
 [method and limitations](docs/benchmark.md).
