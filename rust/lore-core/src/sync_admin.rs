@@ -6,7 +6,7 @@ use crate::{
     memory::{self, Scope},
     store, sync_apply, Error, Result,
 };
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,28 +15,21 @@ use std::{
     time::{Duration, Instant},
 };
 const CAP: usize = 100_000;
-fn enabled(cfg: &Config, class: &str) -> bool {
-    cfg.sync.enabled
-        && cfg.sync.classes.contains(match class {
-            "belief" => "beliefs",
-            "skill" => "skills",
-            s => s,
-        })
+/// What a seed reads of the log. Small in tests, so that they can pass it.
+const LOG_BYTES: usize = if cfg!(test) { 1 << 20 } else { 128 << 20 };
+const COLUMNS: &str =
+    "op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac,created,applied";
+fn wire(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let payload: String = row.get(7)?;
+    Ok(json!({"op_id":row.get::<_,String>(0)?,"machine_id":row.get::<_,String>(1)?,"machine_seq":row.get::<_,i64>(2)?,"lamport":row.get::<_,i64>(3)?,"class":row.get::<_,String>(4)?,"op":row.get::<_,String>(5)?,"project_key":row.get::<_,Option<String>>(6)?,"payload":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),"mac":row.get::<_,Option<String>>(8)?,"created":row.get::<_,String>(9)?,"applied":row.get::<_,i64>(10)?}))
 }
-fn tuple(op: &Value) -> Value {
-    json!([
-        op["op_id"],
-        op["machine_id"],
-        op["machine_seq"],
-        op["lamport"],
-        op["class"],
-        op["op"],
-        op["project_key"],
-        op["payload"]
-    ])
-}
+/// The operations a seed compares the store with. Whole copies of sessions fill
+/// most of a log, and a seed has no use for them.
 fn ops(conn: &Connection) -> Result<Vec<Value>> {
-    let mut stmt=conn.prepare("SELECT op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac,created,applied FROM sync_ops ORDER BY lamport,machine_id,machine_seq LIMIT 100001")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS},length(payload) FROM sync_ops WHERE class IN ('memory','filemap','belief','skill')
+         ORDER BY lamport,machine_id,machine_seq LIMIT 100001"
+    ))?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     let mut bytes = 0;
@@ -44,12 +37,11 @@ fn ops(conn: &Connection) -> Result<Vec<Value>> {
         if out.len() >= CAP {
             return Err(Error::TooLarge);
         }
-        let payload: String = row.get(7)?;
-        bytes += payload.len();
-        if bytes > 128 * 1024 * 1024 {
+        bytes += crate::beliefs::sql_count(row, 11)? as usize;
+        if bytes > LOG_BYTES {
             return Err(Error::TooLarge);
         }
-        out.push(json!({"op_id":row.get::<_,String>(0)?,"machine_id":row.get::<_,String>(1)?,"machine_seq":row.get::<_,i64>(2)?,"lamport":row.get::<_,i64>(3)?,"class":row.get::<_,String>(4)?,"op":row.get::<_,String>(5)?,"project_key":row.get::<_,Option<String>>(6)?,"payload":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),"mac":row.get::<_,Option<String>>(8)?,"created":row.get::<_,String>(9)?,"applied":row.get::<_,i64>(10)?}));
+        out.push(wire(row)?);
     }
     Ok(out)
 }
@@ -92,12 +84,17 @@ pub fn resign(cfg: &Config, apply: bool, replace: bool) -> Result<Value> {
     let key = cfg.sync.key.as_deref().ok_or(Error::Untrusted)?;
     let mut conn = store::connect(cfg)?;
     let machine = store::machine_id(&conn)?;
-    let rows = ops(&conn)?;
     let (mut unsigned, mut current, mut other, mut malformed, mut foreign, mut foreign_unsigned) =
         (0, 0, 0, 0, 0, 0);
-    let mut plan = Vec::new();
-    for op in rows {
-        if op["machine_id"] != machine {
+    // The operations to sign, with the signature each has now. A log can be
+    // larger than memory should hold, so it is read one row at a time.
+    let mut plan: Vec<(String, Value)> = Vec::new();
+    let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM sync_ops"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let op = wire(row)?;
+        // An unverified row under this machine's id is only a claim to be it.
+        if op["machine_id"] != machine || op["applied"] == sync_apply::APPLIED_UNVERIFIED {
             foreign += 1;
             if op["mac"].is_null() || op["mac"] == "" {
                 foreign_unsigned += 1
@@ -111,18 +108,23 @@ pub fn resign(cfg: &Config, apply: bool, replace: bool) -> Result<Value> {
             malformed += 1;
             continue;
         }
-        if op["mac"].is_null() || op["mac"] == "" {
+        let sign = if op["mac"].is_null() || op["mac"] == "" {
             unsigned += 1;
-            plan.push(op)
+            true
         } else if sync_apply::verify_mac(&op, Some(key)) {
-            current += 1
+            current += 1;
+            false
         } else {
             other += 1;
-            if replace {
-                plan.push(op)
-            }
+            replace
+        };
+        if sign {
+            let id = op["op_id"].as_str().ok_or(Error::InvalidRequest)?;
+            plan.push((id.to_owned(), op["mac"].clone()));
         }
     }
+    drop(rows);
+    drop(stmt);
     let saved = if apply && !plan.is_empty() {
         Some(backup(cfg, &conn)?)
     } else {
@@ -130,22 +132,18 @@ pub fn resign(cfg: &Config, apply: bool, replace: bool) -> Result<Value> {
     };
     if apply && !plan.is_empty() {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for op in &plan {
-            let current = tx.query_row("SELECT op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac FROM sync_ops WHERE op_id=?", [op["op_id"].as_str().ok_or(Error::InvalidRequest)?], |row| {
-                let payload: String = row.get(7)?;
-                Ok(json!({"op_id":row.get::<_,String>(0)?,"machine_id":row.get::<_,String>(1)?,"machine_seq":row.get::<_,i64>(2)?,"lamport":row.get::<_,i64>(3)?,"class":row.get::<_,String>(4)?,"op":row.get::<_,String>(5)?,"project_key":row.get::<_,Option<String>>(6)?,"payload":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),"mac":row.get::<_,Option<String>>(8)?}))
-            })?;
-            if tuple(&current) != tuple(op) || current["mac"] != op["mac"] {
+        for (id, mac) in &plan {
+            // What is signed is the row as it is now, still this machine's own.
+            let op = tx.query_row(
+                &format!("SELECT {COLUMNS} FROM sync_ops WHERE op_id=? AND machine_id=? AND applied!=2"),
+                [id, &machine],
+                wire,
+            )?;
+            if op["mac"] != *mac {
                 return Err(Error::Changed);
             }
-            let signature = sync_apply::compute_mac(op, key)?;
-            if tx.execute(
-                "UPDATE sync_ops SET mac=? WHERE op_id=? AND machine_id=?",
-                params![signature, op["op_id"].as_str(), machine],
-            )? != 1
-            {
-                return Err(Error::Changed);
-            }
+            let signature = sync_apply::compute_mac(&op, key)?;
+            tx.execute("UPDATE sync_ops SET mac=? WHERE op_id=?", [&signature, id])?;
         }
         tx.commit()?;
     }
@@ -263,19 +261,14 @@ fn names(dir: &Path) -> Result<Vec<std::ffi::OsString>> {
     names.sort();
     Ok(names)
 }
-pub fn seed(cfg: &Config, apply: bool) -> Result<Value> {
-    if cfg.sync.key.is_none() {
-        return Err(Error::Untrusted);
-    }
-    let usage_preflight = crate::skills::sync_seed::skill_usage(cfg, false)?;
-    let mut conn = store::connect(cfg)?;
-    let machine = store::machine_id(&conn)?;
-    let log = ops(&conn)?;
+/// What the store holds and its log does not say.
+fn seed_plan(cfg: &Config, conn: &Connection) -> Result<Vec<Descriptor>> {
+    let log = ops(conn)?;
     let mut plan = Vec::new();
-    if enabled(cfg, "memory") {
+    if cfg.sync.allows("memory") {
         file_plan(
             cfg,
-            &conn,
+            conn,
             &log,
             &mut plan,
             "memory",
@@ -295,17 +288,17 @@ pub fn seed(cfg: &Config, apply: bool) -> Result<Value> {
             }
             file_plan(
                 cfg,
-                &conn,
+                conn,
                 &log,
                 &mut plan,
                 "memory",
-                Some(store::project_key_for_slug(&conn, slug)?),
+                Some(store::project_key_for_slug(conn, slug)?),
                 &format!("project:{slug}"),
                 &path,
             )?
         }
     }
-    if enabled(cfg, "filemap") {
+    if cfg.sync.allows("filemap") {
         let dir = cfg.root.join("filemap");
         for name in names(&dir)? {
             let Some(slug) = name
@@ -317,20 +310,20 @@ pub fn seed(cfg: &Config, apply: bool) -> Result<Value> {
             };
             file_plan(
                 cfg,
-                &conn,
+                conn,
                 &log,
                 &mut plan,
                 "filemap",
-                Some(store::project_key_for_slug(&conn, slug)?),
+                Some(store::project_key_for_slug(conn, slug)?),
                 slug,
                 &dir.join(&name),
             )?
         }
     }
-    if enabled(cfg, "belief") {
-        belief_plan(&conn, &log, &mut plan)?
+    if cfg.sync.allows("belief") {
+        belief_plan(conn, &log, &mut plan)?
     }
-    if enabled(cfg, "skill") {
+    if cfg.sync.allows("skill") {
         let dir = &cfg.skills;
         for name in names(dir)? {
             let Some(name) = name.to_str().filter(|s| config::valid_skill_name(s)) else {
@@ -363,19 +356,31 @@ pub fn seed(cfg: &Config, apply: bool) -> Result<Value> {
             }
         }
     }
-    let mut classes = json!({});
-    for class in ["memory", "filemap", "belief", "skill"] {
-        let n = plan.iter().filter(|p| p.class == class).count();
-        classes[class] =
-            json!({"enabled":enabled(cfg,class),"candidates":n,"seeded":if apply{n}else{0}})
+    Ok(plan)
+}
+pub fn seed(cfg: &Config, apply: bool) -> Result<Value> {
+    seed_after(cfg, apply, || {})
+}
+/// `planned` runs between the first plan and the transaction, for tests.
+fn seed_after(cfg: &Config, apply: bool, planned: impl FnOnce()) -> Result<Value> {
+    if cfg.sync.key.is_none() {
+        return Err(Error::Untrusted);
     }
+    let usage_preflight = crate::skills::sync_seed::skill_usage(cfg, false)?;
+    let mut conn = store::connect(cfg)?;
+    let machine = store::machine_id(&conn)?;
+    let mut plan = seed_plan(cfg, &conn)?;
     let saved = if apply && (!plan.is_empty() || usage_preflight["enabled"] == true) {
         Some(backup(cfg, &conn)?)
     } else {
         None
     };
+    planned();
     if apply && !plan.is_empty() {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Other processes went on writing. A writer changes its file first and
+        // logs it second, so what is read in here is not behind the log.
+        plan = seed_plan(cfg, &tx)?;
         for row in &plan {
             store::append_op(
                 cfg,
@@ -387,6 +392,12 @@ pub fn seed(cfg: &Config, apply: bool) -> Result<Value> {
             )?
         }
         tx.commit()?;
+    }
+    let mut classes = json!({});
+    for class in ["memory", "filemap", "belief", "skill"] {
+        let n = plan.iter().filter(|p| p.class == class).count();
+        classes[class] =
+            json!({"enabled":cfg.sync.allows(class),"candidates":n,"seeded":if apply{n}else{0}})
     }
     drop(conn);
     let usage = if apply {
@@ -541,9 +552,57 @@ use rusqlite::OptionalExtension;
 
 #[cfg(test)]
 mod tests {
-    use super::replay;
-    use crate::gate;
-    use serde_json::json;
+    use super::*;
+    use crate::gate::Authority;
+    use rusqlite::params;
+
+    #[test]
+    fn whole_session_copies_do_not_stop_seed_and_resign() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::for_root(temp.path().join("lore"));
+        cfg.sync.enabled = true;
+        cfg.sync.key = Some("owned-test-key".into());
+        cfg.sync.classes = ["memory", "sessions"].map(String::from).into_iter().collect();
+        files::private_dir(&cfg.root).unwrap();
+        std::fs::write(cfg.root.join("USER.md"), "- A fact\n").unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        let machine = store::machine_id(&conn).unwrap();
+        let copy = json!({"session_id":"long","rows":[{"ts":"t","role":"user","content":"x".repeat(LOG_BYTES / 4)}]}).to_string();
+        for seq in 1..=6 {
+            conn.execute("INSERT INTO sync_ops(op_id,machine_id,machine_seq,lamport,class,op,payload,created,applied) VALUES(?1,?2,?3,?3,'session','msgs',?4,'2026-12-01T00:00:00Z',1)", params![format!("copy-{seq}"), machine, seq, copy]).unwrap();
+        }
+        assert_eq!(seed(&cfg, true).unwrap()["total_seeded"], 1);
+        assert_eq!(resign(&cfg, true, false).unwrap()["resigned"], 6);
+        let done = resign(&cfg, false, false).unwrap();
+        assert_eq!((&done["signed_current"], &done["to_resign"]), (&json!(7), &json!(0)));
+        let page = crate::sync_network::ops_page(&cfg, 0, 500, None).unwrap();
+        for op in page["ops"].as_array().unwrap() {
+            assert!(sync_apply::verify_mac(op, cfg.sync.key.as_deref()));
+        }
+    }
+    #[test]
+    fn seeding_does_not_bring_back_what_was_removed_meanwhile() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::for_root(temp.path().join("lore"));
+        cfg.sync.enabled = true;
+        cfg.sync.key = Some("owned-test-key".into());
+        cfg.sync.classes = ["memory", "beliefs"].map(String::from).into_iter().collect();
+        files::private_dir(&cfg.root).unwrap();
+        // Both facts are older than the log.
+        std::fs::write(cfg.root.join("USER.md"), "- Kept fact\n- Removed fact\n").unwrap();
+        let auth = Authority::Interactive { agent: "fixture".into(), engine: "test".into() };
+        let report = seed_after(&cfg, true, || {
+            memory::mutate(
+                &cfg, Scope::User, "user", "remove", "Removed", "", "direct", None, None, &auth,
+            )
+            .unwrap();
+        })
+        .unwrap();
+        assert_eq!(report["total_seeded"], 1);
+        let log = ops(&store::connect(&cfg).unwrap()).unwrap();
+        let verbs: Vec<_> = log.iter().map(|op| (&op["op"], &op["payload"]["text"])).collect();
+        assert_eq!(verbs, [(&json!("remove"), &Value::Null), (&json!("add"), &json!("Kept fact"))]);
+    }
 
     #[test]
     fn seed_replay_translates_foreign_project_keys() {

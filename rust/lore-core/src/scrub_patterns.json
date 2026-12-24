@@ -31,7 +31,7 @@
   },
   {
     "kind": "aws",
-    "pattern": "AKIA[A-Z0-9]{16}",
+    "pattern": "A(?:KIA|SIA)[A-Z0-9]{16}",
     "flags": 32
   },
   {
@@ -42,6 +42,16 @@
   {
     "kind": "github",
     "pattern": "gh[posru]_[A-Za-z0-9]{36,}",
+    "flags": 32
+  },
+  {
+    "kind": "gitlab",
+    "pattern": "\\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|agent|imt)-[A-Za-z0-9_-]{20,}(?:\\.[A-Za-z0-9_-]+)*",
+    "flags": 32
+  },
+  {
+    "kind": "huggingface",
+    "pattern": "\\bhf_[A-Za-z0-9]{30,}",
     "flags": 32
   },
   {
@@ -85,6 +95,11 @@
     "flags": 32
   },
   {
+    "kind": "url-token",
+    "pattern": "https?://[A-Za-z0-9_.~%+-]{16,}@(?=[A-Za-z0-9\\[])",
+    "flags": 32
+  },
+  {
     "kind": "COOKIE_HEADER",
     "pattern": "(?<![\\w-])((?:set-)?cookie)([\\\"']?[ \\t]*:[ \\t]*)([^\\r\\n]+)",
     "flags": 34
@@ -103,6 +118,26 @@
     "kind": "FLAG_SECRET",
     "pattern": "(?<![\\w-])(--(?:token|password|secret|api[-_]key|apikey|access[-_]token|auth[-_]token|client[-_]secret|private[-_]key))((?:[ \\t]+(?:\\\\\\r?\\n[ \\t]*)?|=))(?![\\\"'])(?!--)(\\S+)",
     "flags": 34
+  },
+  {
+    "kind": "CURL_USER_QUOTED",
+    "pattern": "((?<![\\w-])curl(?![\\w-])(?:\\\\\\r?\\n|(?!(?<![\\w-])curl(?![\\w-]))[^\\r\\n])*?(?<![\\w-])(?:-[sSkLfiIvgGnNOJjlRaZ#0-46]*[uU]|--(?:proxy-)?user(?![\\w-])))((?:[ \\t]*(?:\\\\\\r?\\n[ \\t]*)?|=))([\\\"'])([^:\\\"'\\r\\n]*:)((?:\\\\.|(?!\\3)[^\\\\\\r\\n])*)\\3",
+    "flags": 32
+  },
+  {
+    "kind": "CURL_USER",
+    "pattern": "((?<![\\w-])curl(?![\\w-])(?:\\\\\\r?\\n|(?!(?<![\\w-])curl(?![\\w-]))[^\\r\\n])*?(?<![\\w-])(?:-[sSkLfiIvgGnNOJjlRaZ#0-46]*[uU]|--(?:proxy-)?user(?![\\w-])))((?:[ \\t]*(?:\\\\\\r?\\n[ \\t]*)?|=)(?![\\\"'])[^\\s:]*:)(\\S+)",
+    "flags": 32
+  },
+  {
+    "kind": "MYSQL_PASS_QUOTED",
+    "pattern": "((?<![\\w-])(?:mysql|mariadb)[\\w-]*(?![\\w-])(?:\\\\\\r?\\n|(?!(?<![\\w-])(?:mysql|mariadb))[^\\r\\n])*?(?<=\\s))(-p)([\\\"'])((?:\\\\.|(?!\\3)[^\\\\\\r\\n])*)\\3",
+    "flags": 32
+  },
+  {
+    "kind": "MYSQL_PASS",
+    "pattern": "((?<![\\w-])(?:mysql|mariadb)[\\w-]*(?![\\w-])(?:\\\\\\r?\\n|(?!(?<![\\w-])(?:mysql|mariadb))[^\\r\\n])*?(?<=\\s))(-p)(?![\\\"'])(\\S+)",
+    "flags": 32
   },
   {
     "kind": "KV_SECRET_QUOTED",

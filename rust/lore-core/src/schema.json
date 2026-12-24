@@ -1,10 +1,12 @@
 [
   "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, stamp TEXT, lines_indexed INTEGER)",
   "ALTER TABLE files ADD COLUMN lines_indexed INTEGER",
+  "CREATE TABLE IF NOT EXISTS index_prefix(path TEXT PRIMARY KEY, lines INTEGER NOT NULL, sha256 TEXT NOT NULL, first_prompt TEXT)",
   "CREATE TABLE IF NOT EXISTS reviewed(session_id TEXT PRIMARY KEY, project TEXT, ts TEXT)",
   "CREATE TABLE IF NOT EXISTS sessions(session_id TEXT PRIMARY KEY, project TEXT, cwd TEXT, title TEXT,first_ts TEXT, last_ts TEXT, messages INTEGER,engine TEXT NOT NULL DEFAULT 'claude')",
   "ALTER TABLE sessions ADD COLUMN engine TEXT NOT NULL DEFAULT 'claude'",
   "CREATE TABLE IF NOT EXISTS sync_projects(project_key TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, origin TEXT, created TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS sync_project_aliases(project_key TEXT PRIMARY KEY, slug TEXT NOT NULL)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS msg USING fts5(session_id UNINDEXED, project UNINDEXED, ts UNINDEXED, role UNINDEXED,content, tokenize='porter unicode61')",
   "CREATE TABLE IF NOT EXISTS beliefs(id INTEGER PRIMARY KEY, subject TEXT NOT NULL, claim TEXT NOT NULL,confidence REAL NOT NULL, status TEXT NOT NULL DEFAULT 'active',superseded_by INTEGER, resolution TEXT, created TEXT, updated TEXT,last_referenced TEXT)",
   "ALTER TABLE beliefs ADD COLUMN last_referenced TEXT",

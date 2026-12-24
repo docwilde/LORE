@@ -94,7 +94,7 @@ lore filemap replace --match "<substring>" <path> "<purpose>"
 lore filemap remove --match "<substring>"
 ```
 
-The match is only ever the flag; positional words are the new text (memory) or path and purpose (file map). A missing or empty `--match`, or a positional the command does not take, is `invalid_request`. A match that hits no entry is `match_not_found`; one that hits several is `match_ambiguous` and changes nothing — use a longer substring. `review_changed` is reserved for a reviewed snapshot that changed underneath you.
+The match is only ever the flag; positional words are the new text (memory) or path and purpose (file map). A missing or empty `--match`, or a positional the command does not take, is `invalid_request`. A match that hits no entry is `match_not_found`; one that hits several is `match_ambiguous` and changes nothing — use a longer substring, or the whole text of the entry, which always names it. Replacing an entry with one that is there already leaves one of them. A file that is over its cap takes writes that make it smaller. `review_changed` is reserved for a reviewed snapshot that changed underneath you.
 
 `lore index` and `lore search` read Claude transcripts from `~/.claude/projects` and native Codex transcripts from `${CODEX_HOME:-~/.codex}/sessions`. Both use the same project-scoped FTS5 index. Search hits and `lore session` display the source engine; it is provenance, not a separate memory scope. Codex sessions use ids prefixed with `codex:` in LORE. LORE records what each native Codex transcript held (a session, nothing, or too much to index) with its size, time and inode, and reads it again only when one of them changes or with `--force`. DOXA's Codex transcripts are already indexed in Claude-shaped form, so their matching native Codex rollouts are skipped when DOXA's thread sidecar is present. Override the native directory with `LORE_CODEX_SESSIONS_DIR`.
 
@@ -125,6 +125,8 @@ The same pass indexes each tool call: its tool name and scrubbed arguments (the 
 - **Machine memory does not sync.** The wire encodes a memory op's scope entirely in `project_key` (`null` means user), so a machine op has no correct shape: `null` files a single box's quirk into every machine's `USER.md`, and a resolved key invents a project named after a host. It stays on the store that learned it until the receiver can name the scope. A machine-scoped *proposal* does cross, carrying the host it names, so approving it elsewhere files it under that host and never injects it there.
 - **Migration:** `lore memory move --scope user --match "<substring>" --to-machine <host>`. Nothing is reclassified automatically — a sweep guessing which user entries are "about this box" would be a model deleting from your memory unsupervised. The *removal* propagates as a sync op, so the fact stops being asserted on the machines it already reached; the arrival does not, so it lands only where it is true.
 - `lore project move <old> <new> [--dry-run]` re-files a whole project identity: beliefs (a verbatim duplicate the destination already holds is superseded by it), evidence, the session index, staged proposals, `MEMORY.md` and the file map. Use it when a checkout moves on disk — its slug is its path, so the old one is dead the moment the directory is. `<old>` may also be a bare belief subject (`finch-releases`), folded into the project it is about. `lore index --force` re-reads transcripts from their original directories and would re-file those sessions under the old slug.
+- A linked git worktree shares the memory of its main checkout. LORE takes a folder for one only if the main repository lists it (`.git/worktrees/<name>/gitdir`), as `git worktree add` records it. After moving a worktree by hand, `git worktree repair` updates that record; until then the folder counts as a project of its own.
+- Between machines a project is named by its `origin` remote, or by its path where there is none. The first session start in a checkout records that name. What arrives for a project before it has a checkout here waits in a `sync-…` folder that no session reads: `lore doctor` lists it under `synced_without_checkout`, and `lore project move sync-… <path of the checkout>` files it there, with everything that arrives under that name later.
 
 The snapshot injects at `SessionStart`, after `/clear` and compaction, and again whenever its content changes — `UserPromptSubmit` hashes it each prompt and re-sends only on a difference (`LORE_REFRESH_ON_CHANGE=0` opts out). It carries the user and project scopes, this host's machine memory when it has any, a one-line file-map pointer, and the top user-model beliefs as a labeled interaction-model section.
 
@@ -280,7 +282,7 @@ The snapshot states this order as a rule: never re-measure what steps 2–4 alre
 
 ## Configuration
 
-Every value below is optional and lives in `~/.claude/settings.json` → `"env"`, where hooks and commands both see it. `lore config set <VAR> <value>` and `lore config unset <VAR>` write that block for you (`LORE_*` only). Hook-read switches apply from a session's next hook fire; a restart refreshes everything.
+Every value below is optional and lives in `~/.claude/settings.json` → `"env"`, where hooks and commands both see it. `lore config set <VAR> <value>` and `lore config unset <VAR>` write that block for you (`LORE_*` only). Some settings only a person can set or unset, in a terminal of their own: the programs LORE starts (`LORE_*_BIN`, `LORE_RS`, `LORE_NATIVE_CACHE`), the write gate (`LORE_WRITE_GATE`), and who gets your memory and whose changes are applied (`LORE_SYNC_URL`, `LORE_SYNC_AUTH`, `LORE_SYNC_TOKEN`, `LORE_SYNC_HMAC_KEY`, `LORE_SYNC_PEER`, `LORE_SYNC_PEER_SECRET`, `LORE_SYNC_PEER_AUTH`, `LORE_SYNC_PEER_ALLOW`, `LORE_TEAM_*`). For an agent or a hook these answer `untrusted_write` and change nothing. To change one, open a terminal outside the agent and run for example `lore-rs config set LORE_SYNC_URL https://hub.example`. Hook-read switches apply from a session's next hook fire; a restart refreshes everything.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -371,7 +373,7 @@ Off until `LORE_SYNC_URL` is set. With it set, every write to a synced class app
 | `lore sync pull` | drain everything past the cursor — from the hub and from every configured peer — sort into canonical order, apply, then advance each cursor. A large history is received, applied and saved in parts of at most 128 MiB, so an interrupted pull continues after the last part. `--peer <name>` pulls from that one peer alone. |
 | `lore sync bootstrap` | fill a fresh `LORE_ROOT` from the hub, or from `--peer <name>`. Refuses a populated one and says what is in it; `--merge` proceeds as an ordinary pull. |
 | `lore sync serve` | Transport B: serve this machine's op log to a peer. Pull side only, loopback unless told otherwise, and started by nothing but this command. |
-| `lore sync login <token>` | store this machine's bearer token in `settings.json` → `"env"`. The token is never echoed. |
+| `lore sync login <token>` | store this machine's bearer token in `settings.json` → `"env"`. The token is never echoed. Only from your own terminal, not through an agent. |
 | `lore sync classes [+class\|-class]` | show or edit `LORE_SYNC_CLASSES` |
 | `lore sync export <new-file>` | write a private, signed bundle of portable content ops for manual offline transfer; never overwrite a file |
 | `lore sync import <file>` | validate and merge an offline bundle through the normal sync apply engine |
@@ -384,7 +386,19 @@ If export refuses an op as unsigned — a log that grew before `LORE_SYNC_HMAC_K
 
 If a store curated memory, beliefs, skills, or a file map for a while before the sync log (or the key) existed at all, `sync resign` alone is not enough: it can only sign ops that are already in the log, and pre-log state has no op to sign. Run `lore sync seed --apply` after resigning — it appends exactly the ops the log is missing, one per piece of state, so export (and a fresh peer's bootstrap) ship the store as it stands today rather than only the fragment written after sync was switched on.
 
-A pull runs detached at SessionStart and never on the prompt loop; a push runs after the review worker finishes. Both are silent when the hub is unreachable — ops accumulate and the next push drains them — and an explicit `lore sync` prints the error. A `409` from the hub means the client's log has a gap: it is reported, never retried around, because a lost op means a store that is no longer a function of its log.
+A pull runs detached at SessionStart and never on the prompt loop; a push runs after the review worker finishes. Both are silent when the hub is unreachable — ops accumulate and the next push drains them — and an explicit `lore sync` prints the error. A `409` from the hub means that the client's log has a gap, or that its machine id is in use elsewhere: it is reported with what to do, never retried around, because a lost op means a store that is no longer a function of its log.
+
+#### A machine id that is already in use
+
+`machine_seq_conflict` means that the hub holds other operations under this machine's id and numbers. Either two stores use one `LORE_MACHINE_ID`, or a store was rebuilt with its old id and could not take over the old numbering: `lore sync bootstrap` continues it only from operations whose signature verifies, because anybody can write an unsigned one. Nothing is lost locally, but nothing more is sent. The store needs an id of its own:
+
+1. `lore sync export beliefs.json` saves the signed operations of this store.
+2. Remove `LORE_MACHINE_ID` from the environment and from `settings.json`.
+3. Move `state.db`, `state.db-wal` and `state.db-shm` out of `LORE_ROOT` while no session runs, and keep them. Memory, file maps and skills are files and stay.
+4. `lore sync pull`, then `lore sync seed --apply`: memory, file maps and skills are logged again under a new id.
+5. `lore sync import beliefs.json` brings the beliefs back to this machine, and `lore index` the sessions. `lore sync push` sends what step 4 logged. Beliefs written between the rebuild and now stay on this machine.
+
+A machine that pulls from such a store directly, or imports its bundle, counts what it had to leave out as `conflicting` and names the machine. Nothing is applied twice and nothing is overwritten; what is missing arrives once that store has its own id.
 
 With `skill_usage` enabled, `sync seed` also baselines local legacy counters and
 records subsequent per-author observations. The class travels through network
@@ -426,6 +440,22 @@ Serving is opt-in and never on by default: nothing but `lore sync serve` binds a
 What that trust is worth, plainly: the identity header is trusted on loopback because `tailscale serve` is *supposed* to be the only thing that can reach it, and nothing enforces that. Anything running as you can connect to `127.0.0.1` and write the header itself, and can read `LORE_SYNC_PEER_ALLOW` out of the environment to pick a login that is on it — **loopback trust is same-user trust**. The startup banner and `GET /v1/whoami` say so rather than letting "auth: tailscale" imply more. For a credential a co-resident process does not already have, set `LORE_SYNC_PEER_SECRET` to a random string on the listener and on every machine that pulls from it; it is required on every request alongside the identity header, and it is never printed. It does not replace the MAC: the secret says who may *read* this machine's log, the MAC says whose ops may be *applied*.
 
 What Transport B does not do: a cloud sandbox is not a tailnet node and cannot pull from anything; a machine that is off holds its ops until it is on again; and a fresh machine has to be told which peer to start from (`lore sync bootstrap --peer <name>`). Those are the reasons the hub exists, not reasons not to use a peer.
+
+### What an agent may run without asking
+
+`lore setup` adds permission rules to `permissions.allow` in `~/.claude/settings.json`, so that Claude Code runs these commands without a prompt:
+
+| Group | Commands |
+|---|---|
+| `memory` | `show`, `entries`, `list`, `usage`, `review`, `add`, `replace`, `remove`, `move` |
+| `filemap` | `show`, `add`, `replace`, `remove` |
+| `belief` | `list`, `search`, `show`, `review`, `edges`, `add`, `retract` |
+| `pending` | `list`, `page`, `show` |
+| others | `search`, `session`, `ask`, `status`, `doctor` |
+
+Everything else asks first: `approve`, `reject`, `belief decide`, `config`, `sync`, `reset`, `teardown`, `setup`, `project move` and the rest. A slash command of the plugin does not ask for the commands it needs. Each rule names the bare command, for example `Bash(lore memory add *)`: Claude Code puts the plugin's `bin` folder on the PATH of its Bash tool, so the rules survive an update of the plugin.
+
+Earlier versions added `Bash(*/plugins/*/bin/lore *)` instead, which covered every LORE command. `lore setup` replaces it and names it under `replaced_permissions`; `lore teardown` removes both. `lore doctor` shows `broad_permission: true` while the old rule is there, and a `warning` under `lore_on_path` when a bare `lore` is another program or another version than the plugin.
 
 ## Hooks
 

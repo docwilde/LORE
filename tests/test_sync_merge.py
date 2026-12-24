@@ -139,6 +139,15 @@ def _signed(mod, *, machine_id: str, machine_seq: int, lamport: int, cls: str,
     return op
 
 
+def _switch_on_opt_in_classes(case: unittest.TestCase) -> None:
+    """`transcripts`, `tabsets` and `worktrees` are applied only on request."""
+    patcher = patch.dict(os.environ, {
+        "LORE_SYNC_CLASSES": "memory,filemap,beliefs,pending,skills,sessions,"
+                             "transcripts,tabsets,worktrees"})
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
 def _entries(mod, scope="user", slug=""):
     return mod.read_entries(mod.memory_path(scope, slug))
 
@@ -1485,6 +1494,9 @@ class TestTranscriptChunks(unittest.TestCase):
 
     KEY = "github.com/docwilde/lore"
 
+    def setUp(self):
+        _switch_on_opt_in_classes(self)
+
     def _chunk(self, mod, seq, lamport, from_line, to_line, lines,
                session_id="T-1", project_key=KEY):
         return _signed(mod, machine_id=MACHINE_A, machine_seq=seq, lamport=lamport,
@@ -1598,6 +1610,9 @@ class TestRemoteRecordRules(unittest.TestCase):
     have each machine's put erase the last one, and the sidebar these exist to
     feed would show one machine's tabs labelled with another's name.
     """
+
+    def setUp(self):
+        _switch_on_opt_in_classes(self)
 
     def _record(self, mod, seq, lamport, *, cls, verb="put", machine_id=MACHINE_A,
                 project_key="github.com/docwilde/lore", record=None):
@@ -1749,6 +1764,7 @@ class TestRetryReachesAFixpoint(unittest.TestCase):
         operator would then be told to pull again for something no pull can
         fix.
         """
+        _switch_on_opt_in_classes(self)
         _, tgt = _machine("fixpoint")
         dispatched, landed = self._chain(
             tgt, {"first": "second", "second": "third", "third": None})
@@ -1778,6 +1794,7 @@ class TestRetryReachesAFixpoint(unittest.TestCase):
         dependency will never arrive must leave the drain, not hold it. A loop
         that re-ran while anything was still deferred would hang the pull --
         and a pull is what the SessionStart hook waits on."""
+        _switch_on_opt_in_classes(self)
         _, tgt = _machine("fixpoint-stall")
         dispatched, landed = self._chain(tgt, {"stranded": "never-arrives"})
 
@@ -2196,6 +2213,33 @@ class TestUnverifiedOpHoldsNothing(unittest.TestCase):
             "the unverified row is still held, and still relayed (S7)")
         conn.close()
 
+    def test_a_forged_op_under_this_machines_id_is_never_its_own(self):
+        """`applied = 2` rows may carry THIS machine's id. Counted as its own,
+        one with the highest `machine_seq` stopped every later write, and
+        `resign` signed it for `push` to send as genuine."""
+        _, tgt = _machine("own-id-forge", MACHINE_A)
+        self.assertIsNone(tgt.memory_add("user", "", "written here"))
+        forged = [_signed(tgt, machine_id=MACHINE_A, machine_seq=seq, lamport=3,
+                          cls="memory", verb="add",
+                          payload={"text": f"claimed {seq}", "via": "direct",
+                                   "writer": "terminal"}, key=None)
+                  for seq in (2, 2 ** 63 - 1)]
+        self.assertEqual(_apply(tgt, forged)["unverified"], 2)
+        self.assertIsNone(tgt.memory_add("user", "", "also written here"))
+
+        conn = tgt.db_connect()
+        own = tgt.own_ops_after(conn, MACHINE_A, 0, 10)
+        self.assertEqual([op["machine_seq"] for op in own], [1, 2])
+        self.assertEqual(tgt.unpushed_op_count(conn, MACHINE_A), 2)
+        report = tgt.resign_ops(conn, TEST_HMAC_KEY, apply=True,
+                                replace_foreign_key=True)
+        self.assertEqual((report["own_total"], report["resigned"]), (2, 0))
+        conn.close()
+
+        self.assertIn("this machine's own id",
+                      tgt.apply_op_after_approval(forged[0]) or "")
+        self.assertCountEqual(_entries(tgt), ["written here", "also written here"])
+
     def test_a_forged_op_does_not_move_this_machines_lamport_clock(self):
         """`observe_lamport` ran before `verify_mac`, so anyone who could
         reach this machine's pull could set its logical clock to anything --
@@ -2339,6 +2383,7 @@ class TestPayloadsThatWouldEscapeOrErase(unittest.TestCase):
         """ROOT/transcripts/<key>/<session_id>.jsonl was built from the wire
         `session_id` raw, so `../../escaped` wrote ROOT/escaped.jsonl -- an
         arbitrary-path write from any op that verifies."""
+        _switch_on_opt_in_classes(self)
         _, tgt = _machine("transcript-escape")
         escaped = Path(tgt.ROOT) / "escaped.jsonl"
 
@@ -2404,6 +2449,16 @@ class TestReceiveSideClassAllowList(unittest.TestCase):
             conn.execute("SELECT count(*) FROM sync_ops").fetchone()[0], 0)
         conn.close()
 
+    def test_an_opt_in_class_is_declined_until_it_is_switched_on(self):
+        _, tgt = _machine("opt-in")
+        ops = [_signed(tgt, machine_id=MACHINE_A, machine_seq=seq, lamport=seq, cls=cls,
+                       verb="put", project_key="k",
+                       payload={"machine_id": MACHINE_A, "project_key": "k", "record": {}})
+               for seq, cls in ((1, "tabset"), (2, "worktree"))]
+        self.assertEqual(_apply(tgt, ops)["skipped"], 2)
+        _switch_on_opt_in_classes(self)
+        self.assertEqual(_apply(tgt, ops)["applied"], 2)
+
     def test_a_class_left_on_still_applies(self):
         _, tgt = _machine("classes-on")
         os.environ["LORE_SYNC_CLASSES"] = "memory"
@@ -2447,6 +2502,7 @@ class TestReceiveSideClassAllowList(unittest.TestCase):
 
 class TestDeferredReport(unittest.TestCase):
     def test_retry_failure_is_reported_as_failed(self):
+        _switch_on_opt_in_classes(self)
         _, tgt = _machine("retry-report")
         appliers = tgt.apply_ops.__globals__["_APPLIERS"]
         original = appliers["worktree"]

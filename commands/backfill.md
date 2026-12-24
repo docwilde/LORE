@@ -19,8 +19,10 @@ the current project.
    (default 300), one deriver call (haiku) per window. For anything over ~20
    windows, gate on the user's go with AskUserQuestion.
 3. Run each transcript sequentially:
-   `LORE_DEFER_DREAM=1 LORE_NOTIFY=0 "${CLAUDE_PLUGIN_ROOT}/bin/lore" review --transcript <path> --cwd <cwd> --foreground --full --workers 4`
-4. After the batch: `"${CLAUDE_PLUGIN_ROOT}/bin/lore" dream` once,
+   `LORE_DEFER_DREAM=1 LORE_NOTIFY=0 lore review --transcript <path> --cwd <cwd> --foreground --full --workers 4`
+4. After the batch: `lore dream` once,
    then `status`, then send the user to `/lore:pending` for triage. Warn that a
    many-window backfill can stage a large triage pile — that is expected; the
    durable value is the belief store.
+
+If Bash does not find `lore`, run `"${CLAUDE_PLUGIN_ROOT}/bin/lore"` instead.

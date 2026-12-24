@@ -9,8 +9,10 @@ use crate::contract::{self, Check, Contract};
 use crate::state::{ApprovedStore, Paths};
 use crate::{Error, Result};
 use serde::Deserialize;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -138,6 +140,17 @@ pub trait IssueFetcher {
 /// `gh issue view N --repo OWNER/REPO --json title,body,number,url`.
 pub struct GhCli;
 
+/// What a pipe carries, read in a thread of its own. No issue comes near the cap.
+fn read_to_end(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(pipe) = pipe {
+            let _ = pipe.take(8 << 20).read_to_end(&mut bytes);
+        }
+        bytes
+    })
+}
+
 impl IssueFetcher for GhCli {
     fn fetch(&self, repo: &str, number: u64) -> Result<Issue> {
         let mut child = Command::new("gh")
@@ -159,10 +172,13 @@ impl IssueFetcher for GhCli {
                     "cannot run `gh` ({e}); is the GitHub CLI installed and signed in?"
                 ))
             })?;
+        // Read while it runs: a pipe holds 64 KiB, and an issue can be longer.
+        let out = read_to_end(child.stdout.take());
+        let err = read_to_end(child.stderr.take());
         let start = Instant::now();
-        loop {
+        let status = loop {
             match child.try_wait()? {
-                Some(_) => break,
+                Some(status) => break status,
                 None if start.elapsed() > Duration::from_secs(30) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -170,15 +186,16 @@ impl IssueFetcher for GhCli {
                 }
                 None => std::thread::sleep(Duration::from_millis(20)),
             }
-        }
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
+        };
+        let joined = |pipe: JoinHandle<Vec<u8>>| pipe.join().unwrap_or_default();
+        let (out, err) = (joined(out), joined(err));
+        if !status.success() {
             return Err(Error(format!(
                 "`gh issue view` failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                String::from_utf8_lossy(&err).trim()
             )));
         }
-        serde_json::from_slice(&out.stdout)
+        serde_json::from_slice(&out)
             .map_err(|e| Error(format!("unexpected `gh issue view` output: {e}")))
     }
 }

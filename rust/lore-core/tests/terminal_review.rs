@@ -1,6 +1,6 @@
 //! Who may answer LORE's review prompt, driven through a real pseudo-terminal.
 #![cfg(target_os = "linux")]
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -477,6 +477,68 @@ fn belief_decide_accepts_rejects_and_cancels() {
 }
 
 #[test]
+fn only_a_person_chooses_programs_the_gate_and_who_is_trusted() {
+    let fixture = Fixture::new();
+    let settings = fixture.home.join(".claude/settings.json");
+    let codex = ("CODEX_THREAD_ID", "owned-codex-session");
+    for name in [
+        "LORE_CLAUDE_BIN",
+        "LORE_CODEX_BIN",
+        "LORE_ANTIGRAVITY_BIN",
+        "LORE_OMP_BIN",
+        "LORE_RS",
+        "LORE_NATIVE_CACHE",
+        "LORE_WRITE_GATE",
+        "LORE_SYNC_URL",
+        "LORE_SYNC_PEER",
+        "LORE_SYNC_PEER_SECRET",
+        "LORE_SYNC_PEER_AUTH",
+        "LORE_SYNC_PEER_ALLOW",
+        "LORE_SYNC_HMAC_KEY",
+        "LORE_SYNC_TOKEN",
+        "LORE_SYNC_AUTH",
+        "LORE_TEAM_URL",
+        "LORE_TEAM_ACCOUNT",
+        "LORE_TEAM_TOKEN",
+    ] {
+        for (args, env) in [
+            (vec!["config", "set", name, "off"], AGENT_SHELL),
+            (vec!["config", "set", "--var", name, "--value", "off"], AGENT_SHELL),
+            (vec!["config", "set", name, ""], AGENT_SHELL),
+            (vec!["config", "unset", name], AGENT_SHELL),
+            (vec!["config", "set", name, "off"], codex),
+            (vec!["config", "set", name, "off"], ("LORE_WRITE_GATE", "off")),
+        ] {
+            let (ok, out, err) = fixture.piped(&args, &[env], "");
+            assert!(!ok && err.contains("untrusted_write"), "{args:?}: {out}{err}");
+            assert!(err.contains(name) && err.contains("terminal"), "{err}");
+        }
+    }
+    let (ok, _, err) = fixture.piped(&["sync", "login", "owned-token"], &[AGENT_SHELL], "");
+    assert!(!ok && err.contains("LORE_SYNC_TOKEN") && !err.contains("owned-token"), "{err}");
+    assert!(!settings.exists());
+    // Ordinary settings, and looking at the others, stay with the agent.
+    for args in [
+        ["config", "set", "LORE_REFRESH_SECS", "1800"].as_slice(),
+        &["config", "unset", "LORE_REFRESH_SECS"],
+        &["sync", "classes", "-sessions"],
+        &["config", "show"],
+    ] {
+        let (ok, out, err) = fixture.piped(args, &[AGENT_SHELL], "");
+        assert!(ok, "{out}{err}");
+    }
+    let saved = || -> Value { serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap() };
+    for (args, name, value) in [
+        (["config", "set", "LORE_CLAUDE_BIN", "/opt/claude"].as_slice(), "LORE_CLAUDE_BIN", json!("/opt/claude")),
+        (&["sync", "login", "owned-token"], "LORE_SYNC_TOKEN", json!("owned-token")),
+        (&["config", "unset", "LORE_SYNC_TOKEN"], "LORE_SYNC_TOKEN", Value::Null),
+    ] {
+        let (ok, screen) = fixture.terminal(args, &[]).end();
+        assert!(ok, "{screen}");
+        assert_eq!(saved()["env"][name], value);
+    }
+}
+#[test]
 fn belief_decide_refuses_an_agent_and_a_claim_that_moved() {
     let fixture = Fixture::new();
     let id = fixture.believe("the claim as it was read");
@@ -495,4 +557,115 @@ fn belief_decide_refuses_an_agent_and_a_claim_that_moved() {
     terminal.typed_after_reading("\n");
     assert!(!terminal.end().0);
     assert_eq!(fixture.belief(&id)["outcomes"]["confirmed"], 0);
+}
+
+/// Claude Code matches everything before the first `*` as written, and the `*`
+/// takes any text. So the words of a rule must settle what LORE does.
+#[test]
+fn a_permission_rule_settles_what_the_command_does() {
+    let rules: Value = serde_json::from_str(include_str!("../src/permissions.json")).unwrap();
+    let fixture = Fixture::new();
+    let pid = fixture.propose("must stay staged");
+    let expected = json!({"sha256":"0".repeat(64),"inode":1}).to_string();
+    let overrides = json!({"op":"resolve_reviewed_v1","decision":"approve","action":"remove",
+        "pid":pid,"var":"LORE_REFRESH_SECS","value":"60"})
+    .to_string();
+    for rule in rules["allow"].as_array().unwrap() {
+        let command = rule.as_str().unwrap().strip_prefix("Bash(lore ").unwrap();
+        let command = command.strip_suffix(')').unwrap();
+        let words: Vec<_> = command.strip_suffix(" *").unwrap_or(command).split(' ').collect();
+        assert!(words.iter().all(|word| word.bytes().all(|b| b.is_ascii_lowercase())), "{rule}");
+        assert!(
+            !["approve", "reject", "decide", "config", "sync", "reset", "teardown", "setup",
+                "project", "request", "hook", "mcp", "review", "backfill", "dream", "index"]
+            .contains(words.last().unwrap()) || words == ["memory", "review"] || words == ["belief", "review"],
+            "{rule}"
+        );
+        for more in [
+            ["config", "set", "LORE_REFRESH_SECS", "60"].as_slice(),
+            &["x/bin/lore", "config", "set", "LORE_REFRESH_SECS", "60"],
+            &["approve", &pid, "--expected", &expected],
+            &["--json", &overrides],
+            &["--decision", "approve", "--pid", &pid],
+        ] {
+            let args: Vec<_> = words.iter().chain(more).copied().collect();
+            fixture.piped(&args, &[AGENT_SHELL], "");
+        }
+        assert!(!fixture.home.join(".claude/settings.json").exists(), "{rule}");
+        let staged = fs::read_dir(fixture.home.join("lore/pending")).unwrap();
+        let staged: Vec<_> = staged.map(|entry| entry.unwrap().file_name()).collect();
+        assert!(staged.contains(&format!("{pid}.json").into()), "{rule}");
+    }
+    // A global option in front is not a subcommand.
+    let (ok, _, _) = fixture.piped(&["--cwd", "/", "memory", "show"], &[AGENT_SHELL], "");
+    assert!(!ok);
+}
+
+const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+#[test]
+fn a_staged_proposal_holds_no_secret_and_can_be_answered() {
+    let fixture = Fixture::new();
+    let id = fixture.believe("a claim someone wants gone");
+    let note = format!("uses {SECRET} to deploy");
+    let stage = |args: &[&str]| {
+        let (ok, out, err) = fixture.piped(args, &[PLUGIN], "");
+        assert!(ok, "{args:?}: {out}{err}");
+        let pid = serde_json::from_str::<Value>(&out).unwrap()["pid"].as_str().unwrap().to_owned();
+        let raw = fs::read_to_string(fixture.home.join(format!("lore/pending/{pid}.json"))).unwrap();
+        assert!(!raw.contains(SECRET) && raw.contains("[REDACTED"), "{raw}");
+        pid
+    };
+    let staged = [
+        stage(&["filemap", "add", "deploy.sh", &note]),
+        stage(&["filemap", "add", &format!("{SECRET}.txt"), "a file"]),
+        stage(&["belief", "add", "--subject", "project", &note]),
+        stage(&["belief", "retract", &id, "--reason", &note]),
+        stage(&["memory", "replace", "--scope", "user", "--match", SECRET, "a new fact"]),
+    ];
+    for (pid, answer) in staged.iter().zip(["a\n", "r\n", "a\n", "a\n", "r\n"]) {
+        let mut terminal = fixture.terminal(&["approve", pid], &[]);
+        terminal.wait_for(ASKS);
+        terminal.typed(answer);
+        let (ok, screen) = terminal.end();
+        assert!(ok, "{screen}");
+    }
+    assert_eq!(fixture.pending(), 0);
+}
+
+#[test]
+fn a_proposal_that_already_holds_a_secret_can_only_be_rejected() {
+    let fixture = Fixture::new();
+    let pid = fixture.propose("a placeholder");
+    // As an earlier version wrote it.
+    let path = fixture.home.join(format!("lore/pending/{pid}.json"));
+    let raw = fs::read_to_string(&path).unwrap().replace("a placeholder", &format!("token {SECRET}"));
+    fs::write(&path, raw).unwrap();
+    let (ok, out, err) = fixture.piped(&["pending", "show", &pid], &[], "");
+    assert!(ok && !out.contains(SECRET), "{out}{err}");
+    let shown: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((&shown["complete"], &shown["withheld"]), (&json!(false), &json!(true)));
+
+    let mut terminal = fixture.terminal(&["approve", &pid], &[]);
+    terminal.wait_for(ASKS);
+    assert!(terminal.screen().contains("can only be rejected"), "{}", terminal.screen());
+    terminal.typed("a\n");
+    let (ok, screen) = terminal.end();
+    assert!(!ok && !screen.contains(SECRET), "{screen}");
+    // Nor with the exact proof of a review.
+    let expected = json!({"sha256":shown["sha256"],"inode":shown["inode"]}).to_string();
+    let args = ["approve", pid.as_str(), "--expected", expected.as_str()];
+    let (_, screen) = fixture.terminal(&args, &[]).end();
+    assert!(screen.contains("untrusted_write"), "{screen}");
+    assert_eq!((fixture.pending(), fixture.memory()), (1, String::new()));
+
+    let mut terminal = fixture.terminal(&["reject", &pid], &[]);
+    terminal.wait_for(ASKS);
+    terminal.typed("r\n");
+    let (ok, screen) = terminal.end();
+    assert!(ok && screen.contains("rejected"), "{screen}");
+    assert_eq!(fixture.pending(), 0);
+    for entry in fs::read_dir(fixture.home.join("lore/pending/archive")).unwrap() {
+        assert!(!fs::read_to_string(entry.unwrap().path()).unwrap().contains(SECRET));
+    }
 }

@@ -149,7 +149,7 @@ def own_ops_after(conn: sqlite3.Connection, machine_id: str, seq: int,
     rows = conn.execute(
         "SELECT seq, op_id, machine_id, machine_seq, lamport, class, op,"
         " project_key, payload, mac, created FROM sync_ops"
-        " WHERE machine_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        " WHERE machine_id = ? AND seq > ? AND applied != 2 ORDER BY seq LIMIT ?",
         (machine_id, seq, limit),
     ).fetchall()
     return [
@@ -313,10 +313,11 @@ def conflict_report(exc: SyncConflict, machine_id: str) -> str:
                      " stopped; nothing was retried")
     if exc.code == "machine_seq_conflict":
         lines += [
-            "Two different ops claim one machine_seq slot from this machine —",
-            "a client-side bug, never normal operation: machine_seq is a local",
-            "counter only this machine advances.",
-            "  next: `lore sync status`, and report it — do not re-push over it.",
+            "The hub already holds other operations under this machine's id and",
+            "numbers: another store uses the same LORE_MACHINE_ID, or this one was",
+            "rebuilt with that id and could not verify its old operations.",
+            "  next: do not re-push over it. Give this store an id of its own:",
+            "  docs/manual.md, \"A machine id that is already in use\".",
         ]
     else:
         lines += [
@@ -591,7 +592,8 @@ def root_is_populated(conn: sqlite3.Connection, machine_id: str) -> "list[str]":
     staged = len(list(pending_dir.glob("*.json"))) if pending_dir.exists() else 0
     if staged:
         reasons.append(f"{staged} staged proposal(s)")
-    own = conn.execute("SELECT count(*) FROM sync_ops WHERE machine_id = ?",
+    own = conn.execute("SELECT count(*) FROM sync_ops WHERE machine_id = ?"
+                       " AND applied != 2",
                        (machine_id,)).fetchone()[0]
     if own:
         reasons.append(f"{own} op(s) authored here")

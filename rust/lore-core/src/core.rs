@@ -200,9 +200,8 @@ impl crate::pending::PendingApplier for Applier {
         let mut request = item.clone();
         match item["action"].as_str().unwrap_or("insert") {
             "retract" => {
-                request["belief_id"] = item["id"].clone();
                 request["reason"] = json!(item["reason"].as_str().unwrap_or("manually retracted"));
-                crate::beliefs::retract(cfg, &request, authority)?;
+                crate::beliefs::retract_proposed(cfg, &request, authority)?;
             }
             "insert" | "add" => {
                 let slug = match item["project"].as_str() {

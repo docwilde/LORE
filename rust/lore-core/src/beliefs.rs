@@ -566,6 +566,35 @@ pub(crate) fn outcome_in_transaction(
     }
     Ok(())
 }
+/// Evidence, citations and edges follow a superseded belief to its successor.
+fn carry(conn: &Connection, from: i64, to: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE belief_evidence SET belief_id=? WHERE belief_id=?",
+        params![to, from],
+    )?;
+    crate::tool_actions::move_citations(conn, from, to)?;
+    crate::graph::repoint(conn, from, to)
+}
+pub(crate) fn successor(conn: &Connection, bid: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT superseded_by FROM beliefs WHERE id=? AND status='superseded'",
+            [bid],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+/// A supersession can arrive after its winner was superseded in turn. What it
+/// brought goes on to the belief that is active now.
+pub(crate) fn carry_on(conn: &Connection, mut bid: i64) -> Result<()> {
+    let mut seen = BTreeSet::from([bid]);
+    while let Some(next) = successor(conn, bid)?.filter(|next| seen.insert(*next)) {
+        carry(conn, bid, next)?;
+        bid = next;
+    }
+    Ok(())
+}
 pub(crate) fn supersede_in_transaction(
     cfg: &Config,
     conn: &Connection,
@@ -583,12 +612,7 @@ pub(crate) fn supersede_in_transaction(
     if conn.execute("UPDATE beliefs SET status='superseded',superseded_by=?,resolution=?,updated=? WHERE id=? AND status='active'",params![by,reason,crate::utcnow(),bid])?==0{return Ok(false)}
     if let Some(by) = by {
         let (by_uid, _) = uid_subject(conn, by)?;
-        conn.execute(
-            "UPDATE belief_evidence SET belief_id=? WHERE belief_id=?",
-            params![by, bid],
-        )?;
-        crate::tool_actions::move_citations(conn, bid, by)?;
-        crate::graph::repoint(conn, bid, by)?;
+        carry(conn, bid, by)?;
         let pk = key(conn, &subject)?;
         store::append_op(
             cfg,
@@ -660,6 +684,37 @@ pub fn retract(cfg: &Config, req: &Value, authority: &Authority) -> Result<Value
     )?;
     tx.commit()?;
     Ok(json!({"changed":changed}))
+}
+/// The belief a staged retraction names. Its number counts only on the machine
+/// that staged it, so it is found by its uid, and a proposal from elsewhere
+/// without one names nothing here.
+fn proposed(conn: &Connection, item: &Value) -> Result<i64> {
+    if let Some(uid) = optional(item, "belief_uid", 128)? {
+        return crate::sync_apply::resolve_uid(conn, &uid)?.ok_or(Error::NoMatch);
+    }
+    let received = conn
+        .query_row(
+            "SELECT 1 FROM sync_ops WHERE class='pending' AND op='stage'
+             AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.uid') END=?
+             AND machine_id NOT IN (SELECT machine_id FROM sync_machine) LIMIT 1",
+            [item["uid"].as_str().unwrap_or("")],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if received || item["id"].is_null() {
+        return Err(Error::NoMatch);
+    }
+    id(item, "id")
+}
+pub fn retract_proposed(cfg: &Config, item: &Value, authority: &Authority) -> Result<()> {
+    require_write(authority)?;
+    let mut conn = store::connect(cfg)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let bid = proposed(&tx, item)?;
+    retract_in_transaction(cfg, &tx, bid, text(item, "reason", 4096)?, authority)?;
+    tx.commit()?;
+    Ok(())
 }
 pub fn supersede(cfg: &Config, req: &Value, authority: &Authority) -> Result<Value> {
     require_write(authority)?;

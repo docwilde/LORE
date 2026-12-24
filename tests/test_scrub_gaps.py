@@ -65,6 +65,10 @@ class TestPatternTableParity(unittest.TestCase):
                 ("HEADER_SECRET", S.HEADER_SECRET),
                 ("FLAG_SECRET_QUOTED", S.FLAG_SECRET_QUOTED),
                 ("FLAG_SECRET", S.FLAG_SECRET),
+                ("CURL_USER_QUOTED", S.CURL_USER_QUOTED),
+                ("CURL_USER", S.CURL_USER),
+                ("MYSQL_PASS_QUOTED", S.MYSQL_PASS_QUOTED),
+                ("MYSQL_PASS", S.MYSQL_PASS),
                 ("KV_SECRET_QUOTED", S.KV_SECRET_QUOTED),
                 ("KV_SECRET", S.KV_SECRET),
                 ("HEX_RUN", S.HEX_RUN),
@@ -110,6 +114,13 @@ class TestNewRulesAreLinear(unittest.TestCase):
             "api-key header repeated": fill("", "x-api-key:", size),
             "api-key then quotes": fill("x-api-key: ", "\"'", size),
             "hyphen soup": fill("", "-", size),
+            "curl repeated": fill("", "curl ", size),
+            "curl then options": fill("curl", " -sSu -u", size),
+            "curl then an open quote": fill("curl", " -u \"a:b -u 'c:", size),
+            "curl then half a user": fill("curl -u ", "1", size),
+            "mysql repeated": fill("", "mysql ", size),
+            "mysql then options": fill("mysql", " -p -u", size),
+            "mysql then an open quote": fill("mysql", " -p\"a -p'b", size),
             "32-hex runs split by spaces": fill("", h32 + " ", size),
             "33-hex runs split by spaces": fill("", h32 + "a ", size),
             "words": fill("", "the token for this secret api-key is rotated weekly. ", size),
@@ -121,7 +132,8 @@ class TestNewRulesAreLinear(unittest.TestCase):
         # run of letters is left out: the existing `conn-string` rule is
         # quadratic on one in Python, 60,000 characters take about 11 s, and
         # this file does not set out to measure it. For the same reason there
-        # is no line of hex runs joined by hyphens, which the Rust test has.)
+        # is no line of hex runs or of `mysql` joined by hyphens and none of
+        # repeated URLs, which the Rust test has.)
         for size in (30_000, 120_000):
             for name, line in self.lines(size).items():
                 with self.subTest(f"{size} {name}"):

@@ -240,13 +240,7 @@ pub fn append_file_op(
     slug: Option<&str>,
     payload: &Value,
 ) -> Result<()> {
-    let configured = match class {
-        "belief" => "beliefs",
-        "skill" => "skills",
-        "session" => "sessions",
-        other => other,
-    };
-    if !cfg.sync.enabled || !cfg.sync.classes.contains(configured) {
+    if !cfg.sync.allows(class) {
         return Ok(());
     }
     let mut conn = crate::store::connect(cfg)?;
@@ -279,6 +273,12 @@ pub fn stage(cfg: &Config, item: &Value, authority: &Authority) -> Result<String
         payload["source_engine"] = json!(current_engine(authority.engine()));
     }
     payload["uid"] = json!(uuid::Uuid::new_v4().to_string());
+    // A secret must not reach the disk, and a review refuses what holds one. An
+    // operation from sync is kept as it was signed.
+    if payload["kind"] != "sync" {
+        payload =
+            crate::scrub::scrub_json_with_digests(&payload, &["diagnostic_trace_sha256"])?;
+    }
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|_| Error::Unavailable)?;
     if bytes.len() > crate::MAX_REVIEW_BYTES {
         return Err(Error::TooLarge);

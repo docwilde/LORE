@@ -9,7 +9,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -185,10 +185,16 @@ pub fn build_context(
         return Err(Error::InvalidRequest);
     }
     let slug = project_slug(cwd);
+    // Claude Code puts the plugin's `bin` on the PATH of its Bash tool, and the
+    // permission rules of `lore setup` name the bare command.
+    let cli = if engine == "claude" { "lore" } else { "lore-rs" };
     let mut parts = vec![
         "LORE MEMORY — curated, hard-capped, Hermes-pattern. You maintain it.".into(),
-        "Native carrier: lore-rs (memory, filemap, beliefs and reviewed pending operations)."
-            .into(),
+        if engine == "claude" {
+            "CLI (run via Bash): lore <command> (memory, filemap, belief, search, session, ask, pending). If Bash does not find it: lore-rs <command>.".into()
+        } else {
+            "Native carrier: lore-rs (memory, filemap, beliefs and reviewed pending operations).".into()
+        },
         String::new(),
     ];
     for tier in [Scope::User, Scope::Project] {
@@ -228,7 +234,7 @@ pub fn build_context(
         } else {
             let count = crate::filemap::entries_for(cfg, &slug).map_or(0, |entries| entries.len());
             if count > 0 {
-                parts.push(format!("File map: {count} {} (path — purpose) — run lore-rs filemap show before hunting for files.",if count==1{"entry"}else{"entries"}));
+                parts.push(format!("File map: {count} {} (path — purpose) — run {cli} filemap show before hunting for files.",if count==1{"entry"}else{"entries"}));
                 parts.push(String::new());
             }
         }
@@ -251,7 +257,7 @@ pub fn build_context(
             .filter(|name| name != &host)
             .collect::<Vec<_>>();
         if !others.is_empty() {
-            parts.push(format!("Other machines on file: {} — not loaded. Use lore-rs memory show --scope machine --host <name> only when needed.",others.join(", ")));
+            parts.push(format!("Other machines on file: {} — not loaded. Use {cli} memory show --scope machine --host <name> only when needed.",others.join(", ")));
             parts.push(String::new());
         }
     }
@@ -571,6 +577,31 @@ pub fn graph_awareness_op(cfg: &Config, _req: &Value) -> Result<Value> {
 fn refresh_frame(text: &str, message: &str) -> Value {
     json!({"suppressOutput":true,"systemMessage":message,"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":text}})
 }
+/// The file that says which snapshot a session has, and since when; locked.
+fn stamp(cfg: &Config, session: &str) -> Result<(PathBuf, PathBuf, files::Locks)> {
+    let dir = cfg.root.join(".refresh");
+    files::private_dir(&dir)?;
+    let stamp = dir.join(session);
+    let lock = files::Locks::acquire(&cfg.root, &[stamp.clone()], cfg.timeout)?;
+    Ok((dir, stamp, lock))
+}
+fn now() -> Result<f64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    Ok(since.map_err(|_| Error::Unavailable)?.as_secs_f64())
+}
+fn record(stamp: &Path, now: f64, hash: &str) -> Result<()> {
+    files::atomic_write(stamp, format!("{now:.0} {hash}").as_bytes())
+}
+/// Record the snapshot a session starts with. What changes before its first
+/// prompt, such as memory pulled at the start, is then sent with that prompt.
+pub(crate) fn started_with(cfg: &Config, session: &str, text: &str) -> Result<()> {
+    let policy = RefreshPolicy::from_config(cfg);
+    if policy.interval_secs.is_none() && !policy.on_change {
+        return Ok(());
+    }
+    let (_, stamp, _lock) = stamp(cfg, session)?;
+    record(&stamp, now()?, &crate::digest(text.as_bytes()))
+}
 pub fn refresh(cfg: &Config, req: &Value) -> Result<Value> {
     let skills = if cfg.disabled("LORE_DISABLE_SKILLS") {
         Vec::new()
@@ -598,24 +629,23 @@ pub fn refresh_with_skills(cfg: &Config, req: &Value, skills: &[Value]) -> Resul
             refresh_frame(&graph, "lore graph context")
         });
     }
-    let dir = cfg.root.join(".refresh");
-    files::private_dir(&dir)?;
-    let stamp = dir.join(session);
-    let _lock = files::Locks::acquire(&cfg.root, &[stamp.clone()], cfg.timeout)?;
+    let (dir, stamp, _lock) = stamp(cfg, session)?;
     let old = if stamp.try_exists()? {
         String::from_utf8(files::read_regular(&stamp, 4096)?).ok()
     } else {
         None
     };
-    let text = snapshot(cfg, req)?
+    // The hook names its engine, so that a refresh reads like the first snapshot.
+    let text = match req["engine"].as_str() {
+        Some(engine) => snapshot_for_engine(cfg, req, engine)?,
+        None => snapshot(cfg, req)?,
+    };
+    let text = text
         .as_str()
         .ok_or(Error::Unavailable)?
         .to_owned();
     let hash = crate::digest(text.as_bytes());
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Unavailable)?
-        .as_secs_f64();
+    let now = now()?;
     let last = old.as_deref().and_then(|value| {
         let mut parts = value.split_whitespace();
         let when = parts
@@ -630,7 +660,7 @@ pub fn refresh_with_skills(cfg: &Config, req: &Value, skills: &[Value]) -> Resul
         decision,
         RefreshDecision::RecordOnly | RefreshDecision::Inject
     ) {
-        files::atomic_write(&stamp, format!("{now:.0} {hash}").as_bytes())?;
+        record(&stamp, now, &hash)?;
         prune_stamps(&dir, now);
     }
     if decision == RefreshDecision::Inject {

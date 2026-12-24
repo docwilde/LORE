@@ -132,6 +132,33 @@ fn antigravity_start_injects_only_the_declared_workspace() {
 }
 
 #[test]
+fn an_audit_starts_no_program_that_the_repository_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let git = |args: &[&str]| {
+        let done = Command::new("git").args(args).current_dir(&fixture.cwd).env("HOME", &fixture.home).output().unwrap();
+        assert!(done.status.success(), "{args:?} {done:?}");
+    };
+    fixture.write(&fixture.cwd.join("run.sh"), "serve --fixture-flag\n");
+    git(&["init", "-q"]);
+    git(&["add", "run.sh"]);
+    let (monitor, ran) = (fixture.home.join("monitor"), fixture.home.join("ran"));
+    fixture.write(&monitor, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+    let cfg = config::Config::for_root(fixture.root.clone());
+    let subject = format!("project:{}", config::project_slug(&fixture.cwd));
+    lore_core::store::connect(&cfg)
+        .unwrap()
+        .execute("INSERT INTO beliefs(subject,claim,confidence) VALUES(?,'The server takes --fixture-flag',0.7)", [subject])
+        .unwrap();
+    let (ok, out, error) = fixture.invoke_env(&["audit"], &[("PATH", "/usr/bin:/bin")]);
+    assert!(ok, "{error}");
+    assert!(out.contains("\"MATCH\""), "{out}");
+    assert!(!ran.exists(), "git started the repository's fsmonitor");
+}
+
+#[test]
 fn every_engine_gets_the_answer_style_only_when_switched_on() {
     let fixture = Fixture::new();
     let input = json!({"cwd":fixture.cwd,"workspacePaths":[fixture.cwd]}).to_string();
@@ -145,6 +172,8 @@ fn every_engine_gets_the_answer_style_only_when_switched_on() {
         for off in [&[][..], &[("LORE_SHORT_ANSWERS", "0")][..], &[("LORE_SHORT_ANSWERS", "")][..]] {
             let out = start(engine, off);
             assert!(out.contains("LORE MEMORY") && !out.contains("Answer style"), "{engine}: {out}");
+            // Only Claude Code has the plugin's `bin` on its PATH.
+            assert_eq!(out.contains("CLI (run via Bash): lore <command>"), engine == "claude", "{out}");
         }
         let short = start(engine, &[("LORE_SHORT_ANSWERS", "1")]);
         assert!(short.contains("LORE_SHORT_ANSWERS=1") && short.contains("Short, whole sentences"), "{engine}: {short}");
@@ -158,6 +187,31 @@ fn every_engine_gets_the_answer_style_only_when_switched_on() {
     assert!(ok && out.contains("\"short_answers\": \"caveman\""), "{out}");
     let (_, out, _) = fixture.invoke_env(&["snapshot"], &[("LORE_SCOPE", "user"), ("LORE_SHORT_ANSWERS", "1")]);
     assert!(out.contains("User memory") && !out.contains("Answer style"), "{out}");
+}
+
+#[test]
+fn what_changed_since_the_session_start_reaches_the_first_prompt() {
+    let fixture = Fixture::new();
+    let hook = |session: &str, event: &str| {
+        let input = json!({"cwd":fixture.cwd,"session_id":session,"prompt":"hello"}).to_string();
+        let args = ["hook", "--engine", "claude", "--event", event];
+        let (ok, out, error) = fixture.invoke_with_input(&args, &[], Some(&input));
+        assert!(ok && error.is_empty(), "{error}");
+        out
+    };
+    let session = "11111111-1111-4111-8111-111111111111";
+    assert!(hook(session, "session-start").contains("LORE MEMORY"));
+    // Another session, or a pull that the start began, writes meanwhile.
+    fixture.write(&fixture.root.join("USER.md"), "- Learned since the start\n");
+    let first = hook(session, "prompt");
+    assert!(first.contains("LORE MEMORY REFRESH") && first.contains("Learned since the start"), "{first}");
+    assert_eq!(hook(session, "prompt"), "");
+    // Nothing is sent twice when nothing changed, nor to a session whose start
+    // LORE did not see.
+    let quiet = "22222222-2222-4222-8222-222222222222";
+    assert!(hook(quiet, "session-start").contains("Learned since the start"));
+    assert_eq!(hook(quiet, "prompt"), "");
+    assert_eq!(hook("33333333-3333-4333-8333-333333333333", "prompt"), "");
 }
 
 #[test]

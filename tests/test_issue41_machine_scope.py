@@ -649,6 +649,23 @@ class TestTheRestOfTheSurface(unittest.TestCase):
         self.assertIn("lore-export-machine-gpu-box.md", plan,
                       "another host's memory is not reproducible anywhere else")
 
+    def test_teardown_takes_back_the_permission_rules_of_setup(self):
+        shared = json.loads((Path(__file__).resolve().parent.parent
+                             / "rust/lore-core/src/permissions.json").read_text(encoding="utf-8"))
+        rules = shared["allow"] + shared["replaced"]
+        self.assertCountEqual(lore.SETUP_PERMISSIONS, rules)
+        home = Path(tempfile.mkdtemp(prefix="lore-test-teardown-home-"))
+        settings = home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({
+            "autoMemoryEnabled": True,
+            "permissions": {"allow": ["Read", *rules], "deny": ["Edit"]},
+        }), encoding="utf-8")
+        with quiet(), as_host(HOST), mock.patch.object(lore.Path, "home", return_value=home):
+            self.assertEqual(lore.cmd_teardown(Namespace(dry_run=False, cwd=TMP)), 0)
+        self.assertEqual(json.loads(settings.read_text(encoding="utf-8"))["permissions"],
+                         {"allow": ["Read"], "deny": ["Edit"]})
+
     def test_each_hosts_export_gets_its_own_filename(self):
         """One `lore-export-machine.md` for a whole fleet would have each host
         overwrite the last."""

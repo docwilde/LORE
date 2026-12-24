@@ -455,7 +455,7 @@ pub fn exchange(cfg: &Config, targets: &[Transport], push_hub: bool) -> Result<V
     Ok(reports)
 }
 fn empty_report() -> Value {
-    json!({"applied":0,"deferred":0,"quarantined":0,"unverified":0,"duplicate":0,"unknown":0,"failed":0,"skipped":0,"may_have_applied":0,"staged":0})
+    json!({"applied":0,"deferred":0,"quarantined":0,"unverified":0,"duplicate":0,"conflicting":0,"unknown":0,"failed":0,"skipped":0,"may_have_applied":0,"staged":0})
 }
 /// All framing is checked before the first receiver call. Split by bytes and
 /// count only after canonical ordering, retaining cross-page merge ordering.
@@ -696,23 +696,33 @@ fn drain(
     let mut drained = from;
     let mut ops = Vec::new();
     let mut bytes = 0;
+    let mut limit = 500;
     let started = Instant::now();
     loop {
         if *pages >= 10000 || started.elapsed() > Duration::from_secs(600) {
             return Err(Error::TooLarge);
         }
-        let response = transport
-            .request(
-                "GET",
-                "ops",
-                &[
-                    ("since", cursor.to_string()),
-                    ("limit", "500".into()),
-                    ("exclude", exclude.to_owned()),
-                ],
-                None,
-            )
-            .map_err(|_| Error::Unavailable)?;
+        let response = match transport.request(
+            "GET",
+            "ops",
+            &[
+                ("since", cursor.to_string()),
+                ("limit", limit.to_string()),
+                ("exclude", exclude.to_owned()),
+            ],
+            None,
+        ) {
+            Ok(response) => response,
+            // An earlier LORE refuses a page over its size limit.
+            Err(error)
+                if limit > 1 && (error.status == 413 || error.code == "response_too_large") =>
+            {
+                limit /= 2;
+                continue;
+            }
+            Err(_) => return Err(Error::Unavailable),
+        };
+        limit = (limit * 2).min(500);
         let page = response["ops"]
             .as_array()
             .filter(|p| p.len() <= 512)
@@ -769,6 +779,19 @@ fn drain(
         }
     }
 }
+/// What a refused push means and what to do, for the person who reads it.
+fn refusal(code: &str) -> &'static str {
+    if code == "machine_seq_conflict" {
+        "The hub already holds other operations under this machine's id and numbers. Another store \
+         uses the same LORE_MACHINE_ID, or this store was rebuilt with that id and could not verify \
+         its old operations. Nothing is lost here, but nothing more is sent. Give this store an id \
+         of its own: docs/manual.md, \"A machine id that is already in use\"."
+    } else {
+        "An operation of this machine never reached the hub, so the hub refuses the ones after it. \
+         Nothing is lost here. `lore sync push --from 0` offers the whole log again; what the hub \
+         has is skipped."
+    }
+}
 pub fn push(cfg: &Config, transport: &Transport, from: Option<i64>) -> Result<Value> {
     if !cfg.sync.enabled || transport.peer != "hub" {
         return Err(Error::Untrusted);
@@ -803,7 +826,7 @@ pub fn push(cfg: &Config, transport: &Transport, from: Option<i64>) -> Result<Va
             return Err(Error::TooLarge);
         }
         let mut stmt = conn.prepare(&format!(
-            "{SELECT} WHERE machine_id=? AND seq>? ORDER BY seq LIMIT ?"
+            "{SELECT} WHERE machine_id=? AND seq>? AND applied!=2 ORDER BY seq LIMIT ?"
         ))?;
         let mut window = Vec::new();
         let mut budget = 0usize;
@@ -911,7 +934,7 @@ pub fn push(cfg: &Config, transport: &Transport, from: Option<i64>) -> Result<Va
         )?;
         if let Some(error) = error {
             return Ok(
-                json!({"accepted":accepted,"duplicate":duplicate,"pages":pages,"pushed_seq":cursor,"error":error,"partial":true}),
+                json!({"accepted":accepted,"duplicate":duplicate,"pages":pages,"pushed_seq":cursor,"error":error,"message":refusal(&error),"partial":true}),
             );
         }
         if settled != seqs.len() {
@@ -938,8 +961,9 @@ pub fn ops_page(cfg: &Config, since: i64, limit: usize, exclude: Option<&str>) -
     let mut budget = 0usize;
     for row in stmt.query_map(params![since, limit.min(500) as i64], wire)? {
         let mut op = row?;
-        last = op["seq"].as_i64().ok_or(Error::InvalidRequest)?;
+        let position = op["seq"].as_i64().ok_or(Error::InvalidRequest)?;
         if exclude.is_some_and(|e| op["machine_id"] == e) {
+            last = position;
             continue;
         }
         let seq = op.as_object_mut().unwrap().remove("seq").unwrap();
@@ -948,8 +972,14 @@ pub fn ops_page(cfg: &Config, since: i64, limit: usize, exclude: Option<&str>) -
             .map_err(|_| Error::InvalidRequest)?
             .len();
         if budget > RESPONSE_BYTES - 1024 {
-            return Err(Error::TooLarge);
+            if ops.is_empty() {
+                return Err(Error::TooLarge);
+            }
+            // The rest is the next page: the same request would meet the same
+            // operations again.
+            break;
         }
+        last = position;
         ops.push(op)
     }
     let more = conn
@@ -960,20 +990,12 @@ pub fn ops_page(cfg: &Config, since: i64, limit: usize, exclude: Option<&str>) -
         .is_some();
     Ok(json!({"ops":ops,"next":if more{Some(last)}else{None},"scanned_to":last}))
 }
-fn enabled(cfg: &Config, class: &str) -> bool {
-    cfg.sync.enabled
-        && cfg.sync.classes.contains(match class {
-            "belief" => "beliefs",
-            "skill" => "skills",
-            other => other,
-        })
-}
 pub fn export_bundle(cfg: &Config, path: &Path) -> Result<Value> {
     let key = cfg.sync.key.as_deref().ok_or(Error::Untrusted)?;
     let conn = store::connect(cfg)?;
     let classes = PORTABLE
         .iter()
-        .filter(|c| enabled(cfg, c))
+        .filter(|c| cfg.sync.allows(c))
         .map(|s| s.to_string())
         .collect::<BTreeSet<_>>();
     let mut stmt = conn.prepare(&format!(

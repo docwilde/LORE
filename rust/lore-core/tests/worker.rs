@@ -7,7 +7,7 @@ use lore_core::{
     config::{self, Config},
     files,
     gate::Authority,
-    pending, store,
+    pending, skills, store,
 };
 use serde_json::{json, Value};
 use std::{
@@ -570,6 +570,7 @@ fn claude_session_end_returns_before_review_and_reads_the_actual_worktree() {
     let gitdir = fixture.home.join("main/.git/worktrees/review");
     fs::create_dir_all(&gitdir).unwrap();
     fs::write(fixture.cwd.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    fs::write(gitdir.join("gitdir"), format!("{}/.git\n", fixture.cwd.display())).unwrap();
     let project_slug = config::project_slug(&fixture.cwd);
     assert_ne!(fixture.source.parent().unwrap().file_name().unwrap(), project_slug.as_str());
     let rows = (0..3)
@@ -1123,6 +1124,31 @@ fn failed_automatic_dream_preserves_landed_review_and_reports_no_safe_retry() {
 }
 
 #[test]
+fn a_failed_dream_does_not_make_the_next_review_read_the_same_messages_again() {
+    let fixture = Fixture::new("claude", false);
+    fixture.seed_pair();
+    let provider = fixture.home.join("bin/provider");
+    let env = [
+        ("LORE_CLAUDE_BIN", provider.to_str().unwrap()),
+        ("LORE_DERIVER_MODEL", "owned-model"),
+        ("LORE_DREAMER_MODEL", "owned-model"),
+        ("LORE_DEFER_DREAM", "0"),
+    ];
+    let transcript = fixture.source.to_str().unwrap();
+    let args = ["review", "--transcript", transcript, "--incremental"];
+    let first = run_lore(&fixture, &args, "dream_failure", &env, "");
+    assert!(first.status.success(), "{first:?}");
+    let told: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert!(told["dream"]["error"].is_string(), "{told}");
+    assert!(String::from_utf8_lossy(&first.stderr).contains("dream"), "{first:?}");
+    let again = run_lore(&fixture, &args, "dream_success", &env, "");
+    let told: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(told["reason"], "no_new_messages", "{told}");
+    let roles = fixture.calls().iter().map(|call| call["role"].clone()).collect::<Vec<_>>();
+    assert_eq!(roles, ["deriver", "dreamer"]);
+}
+
+#[test]
 fn persisted_worker_provider_and_model_preferences() {
     let fixture = Fixture::new("claude", false);
     let mut worker = fixture.spawn("claude", "persisted_preferences");
@@ -1167,6 +1193,59 @@ fn native_review_attaches_local_diagnostic_trace_without_expanding_provider_dige
     let reviewed=pending::review(&cfg,&json!({"cwd":fixture.cwd,"pid":pid})).unwrap();
     assert!(reviewed["raw"].as_str().unwrap().contains(hash));
     fixture.assert_not_curated();
+}
+
+#[test]
+fn reviews_from_hooks_count_each_skill_use_once_and_capture_traces() {
+    let fixture = Fixture::new("claude", false);
+    let skill = fixture.home.join("skills/fixture/SKILL.md");
+    files::atomic_write(&skill, b"---\nname: fixture\ndescription: owned (lore-learned)\n---\nRun it.\n").unwrap();
+    let append = |rows: &[Value]| {
+        let mut source = fs::read_to_string(&fixture.source).unwrap();
+        rows.iter().for_each(|row| source.push_str(&format!("{row}\n")));
+        fs::write(&fixture.source, source).unwrap();
+    };
+    let used = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"owned-call","name":"Skill","input":{"skill":"fixture"}}]}});
+    let asked = |text: &str| json!({"type":"user","message":{"content":text}});
+    let provider = fixture.home.join("bin/provider");
+    let env = [
+        ("LORE_CLAUDE_BIN", provider.to_str().unwrap()),
+        ("LORE_DERIVER_MODEL", "owned-model"),
+        ("LORE_DIAGNOSTIC_TRACES", "1"),
+    ];
+    let transcript = fixture.source.to_str().unwrap();
+    let review = |mode: &str, more: &[&str]| {
+        let args = [&["review", "--transcript", transcript], more].concat();
+        run_lore(&fixture, &args, mode, &env, "").status.success()
+    };
+    let uses = || skills::load_usage(&fixture.config()).unwrap()["fixture"]["uses"].as_u64();
+    append(&[used.clone()]);
+    // A review that failed is repeated, and counts then.
+    assert!(!review("error", &["--incremental"]));
+    assert_eq!(uses(), None);
+    assert!(review("diagnostic", &["--incremental"]));
+    assert_eq!(uses(), Some(1));
+    let hash = fixture.pending()[0]["diagnostic_trace_sha256"].clone();
+    let trace = lore_core::diagnostics::show(&fixture.config(), &json!({"sha256":hash})).unwrap();
+    assert!(trace["events"].to_string().contains("owned-call"), "{trace}");
+    append(&[asked("more"), used]);
+    assert!(review("diagnostic", &["--incremental"]));
+    assert_eq!(uses(), Some(2));
+    assert!(review("diagnostic", &["--incremental"]) && review("diagnostic", &[]) && review("diagnostic", &["--full"]));
+    assert_eq!(uses(), Some(2), "reading a session again is no further use");
+    // Half a line, as a session leaves it that is still writing.
+    let mut whole = fs::read_to_string(&fixture.source).unwrap();
+    whole.push_str(&format!("{}\n{{\"type\":\"assi", asked("and more")));
+    fs::write(&fixture.source, whole).unwrap();
+    assert!(review("diagnostic", &["--incremental"]));
+    // A damaged line has no trace, and the review still takes place.
+    let mut damaged = fs::read_to_string(&fixture.source).unwrap();
+    damaged.push_str(&format!("\n{}\n", asked("after the damage")));
+    fs::write(&fixture.source, damaged).unwrap();
+    let args = ["review", "--transcript", transcript, "--incremental"];
+    let output = run_lore(&fixture, &args, "diagnostic", &env, "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("without a diagnostic trace"), "{output:?}");
 }
 
 /// An oh-my-pi session with a failed and a successful call, LORE's own

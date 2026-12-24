@@ -284,6 +284,15 @@ class TestAppendOp(unittest.TestCase):
         row = conn.execute("SELECT payload FROM sync_ops WHERE op_id = ?", (e["op_id"],)).fetchone()[0]
         self.assertNotIn(secret, row)
 
+    def test_keys_of_a_payload_are_scrubbed_too(self):
+        conn = self.lore.db_connect()
+        payload = {"text": "a", "more": {"run --token abc123def": 1}}
+        e = self.lore.append_op(conn, "memory", "add", None, payload)
+        self.assertEqual(e["payload"]["more"], {"run --token [REDACTED:value]": 1})
+        payload["more"]["run --token xyz987654"] = 2
+        with self.assertRaises(ValueError):
+            self.lore.append_op(conn, "memory", "add", None, payload)
+
 
 # ---------------------------------------------------------------------------
 # E) canonical order ignores the wall clock

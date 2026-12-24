@@ -112,15 +112,16 @@ def resign_ops(conn: sqlite3.Connection, key: str, *,
     conn.commit()
     rows = conn.execute(
         "SELECT op_id, machine_id, machine_seq, lamport, class, op, project_key,"
-        " payload, mac, created FROM sync_ops"
+        " payload, mac, created, applied FROM sync_ops"
     ).fetchall()
 
     to_resign = []
     unsigned = signed_current = signed_other = malformed = 0
     foreign_total = foreign_unsigned = 0
     for (op_id, row_machine, machine_seq, lamport, class_, op, project_key,
-         payload_text, mac, created) in rows:
-        if row_machine != machine_id:
+         payload_text, mac, created, applied) in rows:
+        # An unverified row under this machine's id is only a claim to be it.
+        if row_machine != machine_id or applied == 2:
             # Never this machine's to sign -- see the module docstring. Not
             # even inspected for well-formedness: the only thing a foreign op
             # is ever reported as here is "unsigned or not", because that is
@@ -168,7 +169,8 @@ def resign_ops(conn: sqlite3.Connection, key: str, *,
                 # so the STALE mac already sitting in `envelope` is simply
                 # overwritten below -- id, content, ordering and author are
                 # every other column, and none of them is in this statement.
-                conn.execute("UPDATE sync_ops SET mac = ? WHERE op_id = ?",
+                conn.execute("UPDATE sync_ops SET mac = ? WHERE op_id = ?"
+                             " AND applied != 2",
                              (compute_mac(envelope, key), envelope["op_id"]))
             conn.commit()
         except Exception:

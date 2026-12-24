@@ -210,8 +210,7 @@ fn outcome_of(
 }
 
 /// `--since`: a UTC time as the transcripts write it, `YYYY-MM-DD` or
-/// `YYYY-MM-DDTHH:MM[:SS[.fraction]]Z`. Compared as text, which is how that
-/// format sorts, so a value is accepted only in a shape that sorts correctly.
+/// `YYYY-MM-DDTHH:MM[:SS[.fraction]]Z`. `sort_key` puts these shapes in order.
 fn timestamp(value: &str) -> bool {
     let b = value.as_bytes();
     let digits = |s: &[u8]| s.iter().all(u8::is_ascii_digit);
@@ -716,7 +715,7 @@ pub(crate) fn events(cfg: &Config, req: &Value) -> Result<Value> {
         None => None,
         Some(v) => Some(
             v.as_str()
-                .filter(|s| timestamp(s))
+                .and_then(sort_key)
                 .ok_or(Error::InvalidRequest)?,
         ),
     };
@@ -748,7 +747,11 @@ pub(crate) fn events(cfg: &Config, req: &Value) -> Result<Value> {
         .iter()
         .filter(|e| wanted.is_empty() || wanted.contains(&e.kind))
         .filter(|e| !failed_only || e.failed)
-        .filter(|e| since.is_none_or(|s| e.ts.as_deref().is_some_and(|ts| ts >= s)))
+        .filter(|e| {
+            // A time in another shape has no key and is compared as it is.
+            let at = e.ts.as_ref().map(|ts| sort_key(ts).unwrap_or_else(|| ts.clone()));
+            since.is_none() || at >= since
+        })
         .filter(|e| before.is_none_or(|b| e.seq < b))
         .collect();
     let skipped = matching.len().saturating_sub(limit);
@@ -1403,6 +1406,30 @@ mod tests {
         ] {
             assert!(!timestamp(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn since_compares_times_and_not_how_they_are_written() {
+        let (_t, cfg, conn) = fixture();
+        session(&conn, "s1", "p", "claude", "2026-12-19T10:00:09Z");
+        for line in 1..=3 {
+            call(&conn, "s1", "p", &format!("c{line}"), line, None, None);
+        }
+        for (id, ts) in [
+            ("c1", "2026-12-19T10:00:05.999Z"),
+            ("c2", "2026-12-19T10:00:06.123Z"),
+            ("c3", "2026-12-19T10:00:07Z"),
+        ] {
+            conn.execute("UPDATE tool_actions SET ts=? WHERE call_id=?", [ts, id]).unwrap();
+        }
+        let found = |since: &str| run(&cfg, json!({"session":"s1","since":since})).len();
+        assert_eq!(found("2026-12-19T10:00:06Z"), 2);
+        assert_eq!(found("2026-12-19T10:00:06.0Z"), 2);
+        assert_eq!(found("2026-12-19T10:00:06.123Z"), 2);
+        assert_eq!(found("2026-12-19T10:00:06.2Z"), 1);
+        assert_eq!(found("2026-12-19T10:00:07.000Z"), 1);
+        assert_eq!(found("2026-12-19T10:00Z"), 3);
+        assert_eq!(found("2026-12-19"), 3);
     }
 
     #[test]

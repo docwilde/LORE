@@ -285,6 +285,18 @@ different `op_id`, the approval is refused rather than applied beside it:
 two ops cannot both hold one machine's `machine_seq` (§6.2), and the one
 already applied is the one that verified.
 
+Two ops that both verify can still claim one slot, when their author's store
+was restored from a backup or copied. The first one stays, and the other is
+not applied. A receiver MUST NOT count it as a duplicate, which would hide the
+loss: `lore` reports it as `conflicting`, with the author's `machine_id`.
+
+An unverified op may carry the **receiver's own `machine_id`**. The receiver
+stores, stages and relays it like any other, but MUST NOT treat it as its own:
+it does not count toward the next `machine_seq`, is never signed or pushed as
+this machine's, and cannot be approved, because approval would make it one of
+this machine's own ops. An op of the receiver's own that does verify (a store
+restored with `lore sync bootstrap`) applies as usual.
+
 ### 5.5 Ops a receiver accepts but does not apply
 
 Verification decides whether an op is *this account's*; it does not
@@ -644,6 +656,11 @@ unfiltered stream. Unlike `next`, it remains an integer on the terminal page.
 This lets a puller save its cursor when the final page contains only excluded
 ops. Pullers accept older peers and hubs that omit this optional field, using
 the last non-null `next` or delivered `hub_seq` as before.
+
+A LORE peer ends a page before it would pass 32 MiB and answers a `next`, as
+for any page that is shorter than `limit`. An older one answers 413. A puller
+that gets 413, or an answer over its own cap, asks for the same `since` again
+with a smaller `limit`.
 
 A peer:
 

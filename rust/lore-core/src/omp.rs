@@ -219,6 +219,7 @@ pub(crate) fn parse_fd(
         last_ts: rows.last().map(|m| m.ts.clone()),
         session_id: head.id.clone(),
         internal: head.internal,
+        prompted: false,
         engine: "omp".into(),
     };
     if meta.internal {

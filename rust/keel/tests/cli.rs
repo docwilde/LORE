@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use keel::approve::{self, Caller};
 use serde_json::Value;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn simple(env: &Env) {
     env.approve(&contract("echo 1", "false", "max_blocks = 3", ""));
@@ -341,6 +341,80 @@ fn eight_processes_recreating_a_missing_working_database_at_once_all_fail_open_c
         assert!(out.trim().is_empty() || out.contains("\"decision\":\"block\""));
     }
     assert!(env.proj.join(".keel/keel.db").is_file());
+}
+
+/// What a ticket or a cloned repository brings must not steer the terminal or
+/// look like something else than what `sh -c` will get.
+#[test]
+fn review_spells_out_what_a_terminal_would_hide_or_act_on() {
+    let env = Env::new();
+    let hidden = r#"
+keel = 1
+title = "ordinary\nStatus     approved"
+[[objective]]
+id = "O1"
+text = "goal"
+  [[objective.kpi]]
+  id = "K1"
+  text = "lines"
+  measure = { run = "echo 4" }
+  target = { op = ">=", value = 3 }
+[[spec]]
+id = "S1"
+origin = "ticket"
+objective = ["O1\u001b[2J"]
+ref = "gh:o/r#1"
+ref_sha256 = "\u001b[1A\u009b2Kabc\nBudget"
+text = "text\u2066 more"
+check = [{ run = "echo ok # \u202E x\u200B \u00AD y\u2028z" }]
+[[spec]]
+id = "S2"
+origin = "derived"
+objective = ["O1\u001b[2J"]
+text = "text"
+check = [{ files = "exists:\u202Ea" }]
+"#;
+    env.write("keel.toml", hidden);
+    let shown = text(&env.run(&["review"], ""));
+    let steers = |c: char| c.is_control() && c != '\n' && c != '\t';
+    let invisible = ['\u{202e}', '\u{2066}', '\u{200b}', '\u{ad}', '\u{2028}'];
+    assert!(!shown.contains(|c| steers(c) || invisible.contains(&c)), "{shown:?}");
+    for spelled in ["\\u{202e} x\\u{200b}", "\\u{1b}[1A\\u{9b}2Kabc", "derived from O1\\u{1b}[2J"] {
+        assert!(shown.contains(spelled), "{spelled}: {shown}");
+    }
+    // A line break cannot start a line that reads like Keel's own.
+    let own = |line: &str| shown.lines().filter(|l| l.starts_with(line)).count();
+    assert_eq!((own("Status "), own("Budget")), (1, 1), "{shown}");
+    // Nor can the message about a file that does not parse.
+    env.write("keel.toml", "keel = 1\ntitle = \"\u{1b}[2J\u{202e}\n");
+    let refused = env.run(&["review"], "");
+    let told = err_text(&refused);
+    assert!(!refused.status.success() && !told.is_empty());
+    assert!(!told.contains(|c| steers(c) || invisible.contains(&c)), "{told:?}");
+}
+
+#[test]
+fn a_hook_leaves_the_log_of_the_database_for_the_next_one() {
+    let env = Env::new();
+    simple(&env);
+    let p = serde_json::json!({"cwd": env.proj, "tool_name": "Bash", "tool_input": {"command": "cargo test"}, "tool_response": {}}).to_string();
+    // Without it each event has to create the log and wait for the disk twice
+    // before its row is written, within 1.8 seconds.
+    let log = || std::fs::metadata(env.proj.join(".keel/keel.db-wal")).map_or(0, |m| m.len());
+    env.run(&["event"], &p);
+    assert!(log() > 0);
+    env.run(&["stop"], &env.stop_payload(None));
+    let after_stop = log();
+    assert!(after_stop > 0);
+    env.run(&["event"], &p);
+    assert!(log() >= after_stop);
+    assert_eq!(scalar_i64(&env.db(), "SELECT COUNT(*) FROM events"), 2);
+    // Deleting the database alone, with its log left behind, still starts over.
+    env.run(&["event"], &p);
+    assert!(log() > 0);
+    std::fs::remove_file(env.proj.join(".keel/keel.db")).unwrap();
+    env.run(&["stop"], &env.stop_payload(None));
+    assert_eq!(scalar_i64(&env.db(), "SELECT COUNT(*) FROM events"), 0);
 }
 
 #[test]
@@ -691,6 +765,27 @@ fn import_from_github_runs_gh_once_and_hooks_never_fetch() {
         run_with(h, &env.stop_payload(None));
     }
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn a_long_issue_is_imported_without_waiting_for_the_time_limit() {
+    let env = Env::new();
+    env.write("keel.toml", &contract("echo 1", "true", "", ""));
+    let (bin, log) = fake_gh(&env);
+    // The longest text GitHub takes, 65,536 characters, can be more bytes.
+    let words = "eine lange Erklärung ".repeat(3100);
+    let issue = serde_json::json!({"title":"Long","body":words,"number":12,"url":"u"});
+    env.write("issue.json", &issue.to_string());
+    // More than a pipe holds, on both of them.
+    let script = format!("#!/bin/sh\ntr -d '\\0' <{0}/issue.json >&2\ntr -d '\\0' <{0}/issue.json\n", env.proj.display());
+    std::fs::write(bin.join("gh"), script).unwrap();
+    let mut c = env.cmd(&["import", "gh:o/r#12", "--objective", "O1"]);
+    c.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())).env("GH_LOG", &log);
+    let start = Instant::now();
+    let o = run_with(c, "");
+    assert_eq!(o.status.code(), Some(0), "{}", err_text(&o));
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(env.read("keel.toml").contains(words.trim_end()));
 }
 
 #[test]

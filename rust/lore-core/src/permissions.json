@@ -1,0 +1,36 @@
+{
+  "replaced": [
+    "Bash(*/plugins/*/bin/lore *)"
+  ],
+  "allow": [
+    "Bash(lore memory show *)",
+    "Bash(lore memory entries *)",
+    "Bash(lore memory list *)",
+    "Bash(lore memory usage *)",
+    "Bash(lore memory review *)",
+    "Bash(lore memory add *)",
+    "Bash(lore memory replace *)",
+    "Bash(lore memory remove *)",
+    "Bash(lore memory move *)",
+    "Bash(lore filemap show *)",
+    "Bash(lore filemap add *)",
+    "Bash(lore filemap replace *)",
+    "Bash(lore filemap remove *)",
+    "Bash(lore belief list *)",
+    "Bash(lore belief search *)",
+    "Bash(lore belief show *)",
+    "Bash(lore belief review *)",
+    "Bash(lore belief edges *)",
+    "Bash(lore belief add *)",
+    "Bash(lore belief retract *)",
+    "Bash(lore search *)",
+    "Bash(lore session *)",
+    "Bash(lore ask *)",
+    "Bash(lore status *)",
+    "Bash(lore doctor *)",
+    "Bash(lore pending list *)",
+    "Bash(lore pending page *)",
+    "Bash(lore pending show *)",
+    "Bash(lore pending)"
+  ]
+}

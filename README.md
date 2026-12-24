@@ -145,7 +145,7 @@ overrides saved values, including explicit empty values. A custom store
 uses only process overrides unless it belongs to the chosen settings
 directory. Store paths and identity remain process configuration. Saved credentials require a private, owned settings file.
 
-`/lore:setup` walks each `/lore:doctor` finding behind its own confirmation: disabling Claude Code's built-in auto-memory, adding the permission allowlist, porting existing entries, priming the session index.
+`/lore:setup` walks each `/lore:doctor` finding behind its own confirmation: disabling Claude Code's built-in auto-memory, adding permission rules for everyday commands, porting existing entries, priming the session index.
 
 **First run:** review only looks forward, so run `/lore:backfill project` once to derive existing sessions into the belief store.
 

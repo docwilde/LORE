@@ -134,17 +134,9 @@ pub(crate) fn mutate_locked(
             // As in memory: an exact key missing means the file changed since
             // it was resolved; a substring missing is the caller's match.
             let index = if exact {
-                let hits = entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, entry)| (entry == needle).then_some(i))
-                    .collect::<Vec<_>>();
-                if hits.len() != 1 {
-                    return Err(Error::Changed);
-                }
-                hits[0]
+                entries.iter().position(|entry| entry == needle).ok_or(Error::Changed)?
             } else {
-                memory::single_match(&memory::match_entries(&entries, needle))?
+                memory::named_entry(&entries, needle)?
             };
             old = Some(entries[index].clone());
             if action == "remove" {

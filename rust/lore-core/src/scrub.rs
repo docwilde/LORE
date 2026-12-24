@@ -102,7 +102,7 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
     match kind {
         // Secret flags carry no eight-character floor (see scrub_patterns.json
         // and lore_core/scrub.py): an empty value and a pointer are kept.
-        "FLAG_SECRET_QUOTED" => {
+        "FLAG_SECRET_QUOTED" | "MYSQL_PASS_QUOTED" => {
             let key = group(caps, 1)?;
             let sep = group(caps, 2)?;
             let quote = group(caps, 3)?;
@@ -129,7 +129,17 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
                 format!("{key}{sep}{quote}[REDACTED:value]{quote}")
             })
         }
-        "KV_SECRET" | "FLAG_SECRET" | "HEADER_SECRET" => {
+        "CURL_USER_QUOTED" => {
+            let (key, sep) = (group(caps, 1)?, group(caps, 2)?);
+            let (quote, user) = (group(caps, 3)?, group(caps, 4)?);
+            let value = group(caps, 5)?;
+            Ok(if value.trim().is_empty() || pointer(value) {
+                matched.as_str().into()
+            } else {
+                format!("{key}{sep}{quote}{user}[REDACTED:value]{quote}")
+            })
+        }
+        "KV_SECRET" | "FLAG_SECRET" | "HEADER_SECRET" | "CURL_USER" | "MYSQL_PASS" => {
             let key = group(caps, 1)?;
             let sep = group(caps, 2)?;
             let value = group(caps, 3)?;
@@ -177,12 +187,26 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
         kind => Ok(format!("[REDACTED:{kind}]")),
     }
 }
+/// Words without which a pattern cannot match. Looking for them is much faster
+/// than trying a pattern that begins with a lookbehind at every position.
+fn needles(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "CURL_USER_QUOTED" | "CURL_USER" => &["curl"],
+        "MYSQL_PASS_QUOTED" | "MYSQL_PASS" => &["mysql", "mariadb"],
+        "url-token" => &["http"],
+        _ => &[],
+    }
+}
 pub fn scrub(text: &str) -> Result<String> {
     if text.len() > MAX_FRAME_BYTES {
         return Err(Error::TooLarge);
     }
     let mut text = text.to_owned();
     for (kind, regex) in patterns_for(text.len())? {
+        let needles = needles(kind);
+        if !needles.is_empty() && !needles.iter().any(|word| text.contains(word)) {
+            continue;
+        }
         let mut out = String::new();
         let mut offset = 0;
         for captures in regex.captures_iter(text.as_str()) {
@@ -202,6 +226,14 @@ pub fn scrub(text: &str) -> Result<String> {
         text = out;
     }
     Ok(text)
+}
+/// A key that no pattern can match, which nearly all are: each credential with
+/// a shape of its own is longer than this or has other characters.
+fn field_name(key: &str) -> bool {
+    key.len() < 20
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 pub fn scrub_json(value: &serde_json::Value) -> Result<serde_json::Value> {
     scrub_json_with_digests(value, &[])
@@ -224,22 +256,26 @@ pub(crate) fn scrub_json_with_digests(
                     .map(|v| walk(v, depth + 1, digest_fields))
                     .collect::<Result<_>>()?,
             ),
-            Value::Object(o) => Value::Object(
-                o.iter()
-                    .map(|(k, v)| {
-                        let clean = if digest_fields.contains(&k.as_str())
-                            && v.as_str().is_some_and(|s| {
-                                s.len() == 64 && s.bytes().all(|byte| byte.is_ascii_hexdigit())
-                            })
-                        {
-                            v.clone()
-                        } else {
-                            walk(v, depth + 1, digest_fields)?
-                        };
-                        Ok((k.clone(), clean))
-                    })
-                    .collect::<Result<_>>()?,
-            ),
+            Value::Object(o) => {
+                let mut out = serde_json::Map::new();
+                for (k, v) in o {
+                    let clean = if digest_fields.contains(&k.as_str())
+                        && v.as_str().is_some_and(|s| {
+                            s.len() == 64 && s.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                    {
+                        v.clone()
+                    } else {
+                        walk(v, depth + 1, digest_fields)?
+                    };
+                    let k = if field_name(k) { k.clone() } else { scrub(k)? };
+                    // Two keys that scrub to one would drop a value.
+                    if out.insert(k, clean).is_some() {
+                        return Err(Error::InvalidRequest);
+                    }
+                }
+                Value::Object(out)
+            }
             _ => value.clone(),
         })
     }
@@ -255,6 +291,21 @@ pub(crate) fn scrub_json_with_digests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keys_of_objects_are_scrubbed_like_their_values() {
+        use serde_json::json;
+        let secret = "curl --token abc123def";
+        let clean = "curl --token [REDACTED:value]";
+        let nested = json!({"a":[{secret:{"b":1}}],"sha256":"a".repeat(64)});
+        assert_eq!(
+            scrub_json_with_digests(&nested, &["sha256"]).unwrap(),
+            json!({"a":[{clean:{"b":1}}],"sha256":"a".repeat(64)})
+        );
+        assert_eq!(scrub_json(&json!({clean:2})).unwrap(), json!({clean:2}));
+        // Keeping one of two values would lose the other.
+        let clash = json!({secret:1,"curl --token xyz987654":2});
+        assert_eq!(scrub_json(&clash), Err(Error::InvalidRequest));
+    }
     #[test]
     fn redacts_credentials_but_preserves_references_and_public_fingerprint() {
         let text="password='long secret phrase' token=${MY_TOKEN} token=op://vault/item/field ghp_abcdefghijklmnopqrstuvwxyz0123456789";

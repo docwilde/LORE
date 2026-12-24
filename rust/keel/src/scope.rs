@@ -14,6 +14,7 @@
 use crate::contract::Scope;
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -224,6 +225,64 @@ pub fn changes_since(root: &Path, base: Option<&str>) -> Changes {
         files,
         digest,
         git_ok: true,
+    }
+}
+
+/// The files that already differed from the base commit when the human approved,
+/// with what they held: `None` for one that was absent. They are the human's,
+/// and count as changes only once they hold something else.
+pub type Uncommitted = BTreeMap<String, Option<String>>;
+
+/// What is at `path`: a hash of a file and its executable bit, the target of a
+/// symlink, or `None` when nothing is there. Empty when it cannot be told.
+fn content(path: &Path) -> Option<String> {
+    let meta = path.symlink_metadata().ok()?;
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(path).unwrap_or_default();
+        return Some(format!("link:{}", target.to_string_lossy()));
+    }
+    if !meta.is_file() {
+        return Some(String::new());
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mut hasher = Sha256::new();
+    hasher.update([u8::from(meta.permissions().mode() & 0o111 != 0)]);
+    let read = std::fs::File::open(path).and_then(|mut f| std::io::copy(&mut f, &mut hasher));
+    if read.is_err() {
+        return Some(String::new());
+    }
+    Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn uncommitted(root: &Path, base: Option<&str>) -> Uncommitted {
+    changes_since(root, base)
+        .files
+        .into_iter()
+        // A name that is not text cannot be looked up again.
+        .filter(|file| !file.contains(char::REPLACEMENT_CHARACTER))
+        .map(|file| {
+            let content = content(&root.join(&file));
+            (file, content)
+        })
+        // What cannot be compared later goes on counting as a change.
+        .filter(|(_, content)| content.as_deref() != Some(""))
+        .collect()
+}
+
+impl Changes {
+    /// Leave out what the human had changed before approving and nobody touched
+    /// since. A file of theirs that git no longer lists, because it was put back
+    /// to the base, has changed too.
+    pub fn since_approval(mut self, root: &Path, approved: &Uncommitted) -> Self {
+        if !self.git_ok {
+            return self;
+        }
+        self.files.extend(approved.keys().cloned());
+        self.files.sort();
+        self.files.dedup();
+        self.files
+            .retain(|file| approved.get(file) != Some(&content(&root.join(file))));
+        self
     }
 }
 

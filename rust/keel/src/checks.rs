@@ -509,6 +509,8 @@ pub struct EvalCtx<'a> {
     pub root: &'a Path,
     pub contract: &'a Contract,
     pub base_commit: Option<&'a str>,
+    /// What the human had changed and not committed when they approved.
+    pub uncommitted: &'a scope::Uncommitted,
     pub runner: &'a dyn CheckRunner,
     /// Wall-clock allowance for all commands of one evaluation. Commands that
     /// would start after it is used up count as unmet.
@@ -602,7 +604,8 @@ pub fn evaluate(ctx: &EvalCtx) -> Evaluation {
     }
 
     // 2. File state, after the commands have had their effect on the tree.
-    let changes: Changes = scope::changes_since(ctx.root, ctx.base_commit);
+    let changes: Changes = scope::changes_since(ctx.root, ctx.base_commit)
+        .since_approval(ctx.root, ctx.uncommitted);
     let scope_report = scope::check(
         ctx.root,
         ctx.contract.scope.as_ref(),
