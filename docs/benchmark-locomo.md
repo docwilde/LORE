@@ -29,9 +29,9 @@ no text from it. See the [limits](#limits).
 - **Multi-turn LORE scores 82.4–97.4%** and is above one-shot for every model,
   by 15.5–17.2 points (a net 36–40 more questions right). Opus 5.6 reaches
   97.4% and Sonnet 5.6 97.0%.
-- **Multi-turn matches the full history:** for five models the difference is
-  0.4–5.2 points and not significant (p = 0.07–1). For Haiku 5.5,
-  multi-turn is ahead (82.4% against 70.0%; 48 questions right only
+- **Multi-turn against the full history:** for five models multi-turn is
+  0.4–5.2 points higher, which is not significant (p = 0.07–1) and not proof
+  that the two are equal. For Haiku 5.5, multi-turn is clearly ahead (82.4% against 70.0%; 48 questions right only
   multi-turn, 19 only with the full history). Multi-turn sends 40–89% of the
   full history's tokens.
 - **One-shot LORE scores 67.0–81.5%** with 1,311 o200k tokens per question,
