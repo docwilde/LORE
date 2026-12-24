@@ -92,6 +92,13 @@ five of six. On 150 of the questions, one-shot LORE 0.62.53 answered more right 
 Mem0 for every model, outside the noise for four of six
 ([LongMemEval](docs/benchmark-longmemeval.md)).
 
+On 2 of LoCoMo's 10 conversations, 233 questions about long conversations
+between two people (not a LoCoMo score; a run on all 10 is under way), LORE
+0.62.53 scored 82.4–97.4% across the same six models when the model ran
+`lore` itself and 67.0–81.5% with one `lore ask`, against 70.0–97.0% for the
+full history and 54.5–70.8% for Mem0 at 30 memories per speaker
+([LoCoMo](docs/benchmark-locomo.md)).
+
 On LEDGER, a synthetic benchmark of 300 questions about facts that changed
 over coding sessions, LORE 0.62.53 scored 86.0–93.7% across six models
 (Sonnet 5.6, Opus 5.6, Haiku 5.5, GPT-6.2-Sol, GPT-6-Luna and DeepSeek V4.1
