@@ -4,6 +4,9 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 : "${LORE_RS:?set LORE_RS to the built native carrier}"
 case "$LORE_RS" in /*) : ;; *) exit 1 ;; esac
+# A developer's own sync settings must never reach the smoke test: the
+# session-start hook would pull from that developer's real hub.
+for name in $(env | sed -n 's/^\(LORE_SYNC_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$name"; done
 scratch=$(mktemp -d "${TMPDIR:?use a real disk scratch directory}/lore-launch-XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 mkdir "$scratch/home" "$scratch/store" "$scratch/project"

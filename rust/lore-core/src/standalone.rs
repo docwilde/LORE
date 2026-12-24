@@ -1143,6 +1143,8 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
             checks["store"] = json!(conn
                 .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
                 .unwrap_or_else(|_| "unavailable".into()));
+            // Null until `lore index` has kept its first list here.
+            checks["index_refused"] = json!(crate::index::refused(&conn).ok());
             let active = conn.query_row(
                 "SELECT count(*) FROM beliefs WHERE status='active'",
                 [],
@@ -1178,7 +1180,12 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
                 continue;
             }
             let mut count = 0;
-            for name in crate::files::directory_names(&path, 10000)? {
+            let names = match crate::files::directory_names(&path, 10000) {
+                // `lore index` names a folder it cannot list; the rest counts.
+                Err(Error::Unavailable | Error::UnsafePath) => continue,
+                names => names?,
+            };
+            for name in names {
                 let Some(id) = Path::new(&name).file_stem().and_then(|n| n.to_str()) else {
                     continue;
                 };

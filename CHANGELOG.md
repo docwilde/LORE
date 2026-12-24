@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+**Damaged transcripts**
+
+- One damaged, unsafe, unreadable or oddly named transcript no longer fails **`lore index`**, **`search`** and **`ask`**:
+  the file is left out, and what was indexed from it before stays searchable.
+- **`lore index`** names the first 20 such files with a reason under `refused_files`, and **`lore doctor`** under
+  `index_refused`. `refused` counts all of them, not only those past the size limits.
+- A line that is not valid UTF-8 costs only itself. A last line cut inside a character is read again once it is complete.
+
+**Search and review**
+
+- When the index cannot be refreshed (locked store, failed write), **`lore search`** and **`lore ask`** answer from the
+  existing one and say so on stderr; `ask` adds `index_stale`, `search` stays a bare array.
+- A message or claim that is one token of 64 KB or more is cut instead of failing the command with `output_too_large`. In
+  `ask` and belief lists a claim over 4,096 characters is cut and marked `claim_truncated`.
+- One bad transcript, stray file, proposal file or `SKILL.md` no longer stops **`lore backfill`**, **`review --latest`**,
+  staging by sync, `lore_remember` or the list of learned skills.
+
+**Not covered**
+
+- A damaged line still refuses the review of a Codex session, and a belief over 64 KB still fails `belief show`, `audit`,
+  `dream`, `review` and the `graph` commands.
+
 ## 0.62.52 — 2026-12-24
 
 **Search**

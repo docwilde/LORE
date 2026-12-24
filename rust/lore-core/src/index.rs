@@ -215,49 +215,86 @@ fn parse_record(
     }
     Ok(())
 }
+#[cfg(test)]
+thread_local! {
+    /// Runs after the first read of a transcript: what another process does
+    /// to the files while an index run is reading them.
+    static AFTER_FIRST_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+/// One line of a transcript, as `lines` hands it out.
+pub(crate) struct Line<'a> {
+    /// Counted from 1. Damaged lines count too.
+    pub number: usize,
+    /// The byte offset of the line in the file.
+    pub offset: u64,
+    /// The line with its newline, or None when it is not valid UTF-8.
+    pub text: Option<&'a str>,
+    /// Whether it ends in a newline. The last line may still be being written.
+    pub complete: bool,
+}
+impl Line<'_> {
+    /// The record on this line, with its text. None when the line is damaged.
+    pub(crate) fn record(&self) -> Option<(&str, Value)> {
+        let text = self.text?;
+        Some((text, serde_json::from_str(text).ok()?))
+    }
+}
 /// Fixed-size pread snapshots: a logical path is never reopened here. Offsets
-/// remain unchanged; shortening, non-UTF8, or oversized records fail honestly.
+/// remain unchanged; shortening or oversized records fail honestly. A line that
+/// is not UTF-8 is handed out without its text, so a damaged line costs only
+/// itself. A file with such a line and no record at all is no transcript any
+/// more: it fails, so that what was indexed from it before stays.
 pub(crate) fn lines(
     file: &File,
     size: u64,
-    mut visit: impl FnMut(usize, &str, bool) -> Result<()>,
+    mut visit: impl FnMut(Line) -> Result<()>,
 ) -> Result<usize> {
     if size > MAX_FILE {
         return Err(Error::TooLarge);
     }
-    let mut offset = 0;
+    let (mut read, mut number, mut offset) = (0u64, 0usize, 0u64);
+    let (mut damaged, mut sound) = (false, false);
     let mut pending = Vec::new();
-    let mut number = 0;
+    let mut hand_out = |bytes: &[u8]| -> Result<()> {
+        let complete = bytes.ends_with(b"\n");
+        let text = std::str::from_utf8(bytes);
+        // A tail that only ends inside a character is still being written.
+        damaged |= text.is_err_and(|error| complete || error.error_len().is_some());
+        let text = text.ok();
+        sound = sound
+            || text.is_some_and(|text| {
+                serde_json::from_str::<Value>(text).is_ok_and(|record| record.is_object())
+            });
+        number += 1;
+        visit(Line { number, offset, text, complete })?;
+        offset += bytes.len() as u64;
+        Ok(())
+    };
     let mut buf = [0u8; 65536];
-    while offset < size {
-        let n = file.read_at(&mut buf[..(size - offset).min(65536) as usize], offset)?;
+    while read < size {
+        let n = file.read_at(&mut buf[..(size - read).min(65536) as usize], read)?;
         if n == 0 {
             return Err(Error::Changed);
         }
-        offset += n as u64;
+        #[cfg(test)]
+        AFTER_FIRST_READ.with(|hook| hook.take().map(|change| change()));
+        read += n as u64;
         for byte in &buf[..n] {
             pending.push(*byte);
             if pending.len() > MAX_LINE {
                 return Err(Error::TooLarge);
             }
             if *byte == b'\n' {
-                number += 1;
-                visit(
-                    number,
-                    std::str::from_utf8(&pending).map_err(|_| Error::InvalidRequest)?,
-                    true,
-                )?;
+                hand_out(&pending)?;
                 pending.clear();
             }
         }
     }
     if !pending.is_empty() {
-        number += 1;
-        visit(
-            number,
-            std::str::from_utf8(&pending).map_err(|_| Error::InvalidRequest)?,
-            false,
-        )?
+        hand_out(&pending)?;
+    }
+    if damaged && !sound {
+        return Err(Error::InvalidRequest);
     }
     Ok(number)
 }
@@ -313,6 +350,11 @@ fn stamp(st: &fs::Metadata) -> String {
         st.len()
     )
 }
+/// Which file this is, beyond its time and size: one recreated with both
+/// preserved is another file.
+fn file_stamp(st: &fs::Metadata) -> String {
+    format!("{}:{}:{}", stamp(st), st.dev(), st.ino())
+}
 pub fn parse_transcript_fd(file: &File, codex: bool) -> Result<(Metadata, Vec<Message>)> {
     let (meta, rows, _) = parse_transcript_inner(file, codex, false)?;
     Ok((meta, rows))
@@ -337,14 +379,11 @@ fn parse_transcript_inner(
     };
     let mut rows = Vec::new();
     let mut actions = crate::tool_actions::Extracted::default();
-    let mut offset = 0u64;
-    lines(file, st.len(), |number, raw, _| {
-        let at = offset;
-        offset += raw.len() as u64;
-        if let Ok(v) = serde_json::from_str(raw) {
+    lines(file, st.len(), |line| {
+        if let Some((raw, v)) = line.record() {
             parse_record(&mut meta, &mut rows, &v, codex)?;
             if want_actions {
-                crate::tool_actions::extract(&mut actions, &v, raw, number, at, codex)
+                crate::tool_actions::extract(&mut actions, &v, raw, line.number, line.offset, codex)
             }
         }
         Ok(())
@@ -400,15 +439,15 @@ pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str
     let mut rows = Vec::new();
     let mut actions = crate::tool_actions::Extracted::default();
     let mut calls = crate::tool_actions::AntigravityCalls::default();
-    let mut offset = 0u64;
-    lines(&file, st.len(), |number, raw, _| {
-        let at = offset;
-        offset += raw.len() as u64;
-        if raw.trim().is_empty() {
-            return Ok(());
-        }
-        let row: Value = serde_json::from_str(raw).map_err(|_| Error::Changed)?;
-        crate::tool_actions::extract_antigravity(&mut actions, &mut calls, &row, raw, number, at);
+    lines(&file, st.len(), |line| {
+        let Some((raw, row)) = line.record() else {
+            // A step still being written: the next Stop reads it whole.
+            let written = line.complete || line.text.is_some_and(|text| text.trim().is_empty());
+            return if written { Ok(()) } else { Err(Error::Changed) };
+        };
+        crate::tool_actions::extract_antigravity(
+            &mut actions, &mut calls, &row, raw, line.number, line.offset,
+        );
         let Some((role, text)) = antigravity_message(&row) else {
             return Ok(());
         };
@@ -564,14 +603,15 @@ fn emit(
     // session whose full message set does not fit one frame has no valid msgs
     // operation. It stays indexed locally; refusing it here would abort the
     // whole index transaction and freeze every other session.
-    let payload = match msgs_payload(conn, sid) {
-        Ok(payload) => payload,
-        Err(Error::TooLarge) => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    log("msgs", &payload)
+    // The signed operation is a little longer than its payload, so logging it
+    // can find that too; nothing is written then.
+    match msgs_payload(conn, sid).and_then(|payload| log("msgs", &payload)) {
+        Err(Error::TooLarge) => Ok(()),
+        done => done,
+    }
 }
-fn identity(path: &Path) -> Result<(String, String)> {
+/// The session a Claude Code or DOXA transcript is named after, and its project.
+pub(crate) fn identity(path: &Path) -> Result<(String, String)> {
     let sid = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -650,33 +690,26 @@ pub fn index_live_fd(
         let original = (meta.cwd.clone(), meta.title.clone(), meta.engine.clone());
         let mut rows = Vec::new();
         let mut actions = crate::tool_actions::Extracted::default();
-        let mut offset = 0u64;
         let mut consumed = start;
         let mut incomplete = false;
         if start == 0 {
             conn.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
             crate::tool_actions::delete_session(conn, &sid)?;
         }
-        let total = lines(file, st.len(), |i, raw, newline| {
-            // Every line advances the offset, including those already indexed.
-            let at = offset;
-            offset += raw.len() as u64;
-            if i <= start {
+        let total = lines(file, st.len(), |line| {
+            if line.number <= start {
                 return Ok(());
             }
-            match serde_json::from_str::<Value>(raw) {
-                Ok(v) => {
-                    consumed = i;
-                    parse_record(&mut meta, &mut rows, &v, false)?;
-                    crate::tool_actions::extract(&mut actions, &v, raw, i, at, false)
-                }
-                Err(_) => {
-                    if newline {
-                        consumed = i
-                    } else {
-                        incomplete = true
-                    }
-                }
+            let record = line.record();
+            if record.is_some() || line.complete {
+                consumed = line.number
+            } else {
+                // Cut in its JSON or inside a character: read again later.
+                incomplete = true
+            }
+            if let Some((raw, v)) = record {
+                parse_record(&mut meta, &mut rows, &v, false)?;
+                crate::tool_actions::extract(&mut actions, &v, raw, line.number, line.offset, false)
             }
             Ok(())
         })?;
@@ -750,16 +783,116 @@ pub fn index_live_fd(
         }
     }
 }
+/// Files and folders of transcripts that an index run left out, by path, each
+/// with the reason. The run goes on without them, and what was indexed from
+/// them before stays. The table keeps the list of the last run for `lore
+/// doctor`, and spares the next run reading an unchanged file again.
+#[derive(Default)]
+pub(crate) struct Refused {
+    files: BTreeMap<String, (String, Option<String>)>,
+    /// What the run before refused for its content: path, reason and stamp.
+    judged: BTreeMap<String, (String, String)>,
+    /// Set when a whole source, such as the Codex folder, cannot be listed.
+    source: Option<Error>,
+}
+const REFUSED_TABLE: &str = "CREATE TABLE IF NOT EXISTS index_refused(
+    path TEXT PRIMARY KEY, reason TEXT NOT NULL, stamp TEXT)";
+/// Entries shown of the list, and characters of each path, from its end.
+const REFUSED_SHOWN: usize = 20;
+const REFUSED_CHARS: usize = 400;
+impl Refused {
+    fn add(&mut self, path: &Path, reason: &str, stamp: Option<&str>) {
+        let entry = (reason.to_owned(), stamp.map(str::to_owned));
+        self.files.insert(path.to_string_lossy().into_owned(), entry);
+    }
+    /// Note why a file could not be used. What is in a file is judged once, as
+    /// long as `st` stays the same; whether it can be read, in every run.
+    fn note(&mut self, path: &Path, error: Error, st: Option<&fs::Metadata>) {
+        let (reason, lasting) = match error {
+            Error::UnsafePath => ("unsafe_path", false),
+            Error::Changed => ("changed", false),
+            Error::TooLarge => ("too_large", true),
+            Error::InvalidRequest => ("bad_content", true),
+            _ => ("unreadable", false),
+        };
+        let stamp = st.filter(|_| lasting).map(Self::stamp);
+        self.add(path, reason, stamp.as_deref());
+    }
+    /// Which file was judged, and by which build: a later one may read it.
+    fn stamp(st: &fs::Metadata) -> String {
+        format!("{}:{}", file_stamp(st), env!("CARGO_PKG_VERSION"))
+    }
+    /// Open a listed file and check that it is safe to read. None when it is
+    /// not, when it is gone since it was listed, or when its content was
+    /// refused before and is still the same.
+    fn open(&mut self, path: &Path) -> Option<(File, fs::Metadata)> {
+        let open = || {
+            let Some(file) = crate::files::open_regular_if_exists(path, MAX_FILE as usize)? else {
+                return Ok(None);
+            };
+            let st = descriptor(&file)?;
+            Ok(Some((file, st)))
+        };
+        let (file, st) = open().unwrap_or_else(|error| {
+            self.note(path, error, None);
+            None
+        })?;
+        if let Some((reason, stamp)) = self.judged.get(path.to_string_lossy().as_ref()).cloned() {
+            if stamp == Self::stamp(&st) {
+                self.add(path, &reason, Some(&stamp));
+                return None;
+            }
+        }
+        Some((file, st))
+    }
+    /// Fails when a whole source is missing from what was listed.
+    pub(crate) fn sources_listed(&self) -> Result<()> {
+        self.source.map_or(Ok(()), Err)
+    }
+    fn save(&self, conn: &Connection) -> Result<()> {
+        conn.execute("DELETE FROM index_refused", [])?;
+        let mut insert = conn.prepare("INSERT INTO index_refused(path,reason,stamp) VALUES(?,?,?)")?;
+        for (path, (reason, stamp)) in &self.files {
+            insert.execute(params![path, reason, stamp])?;
+        }
+        Ok(())
+    }
+}
+/// How many files the last index run left out, and the first of them.
+pub(crate) fn refused(conn: &Connection) -> Result<Value> {
+    let count: i64 = conn.query_row("SELECT count(*) FROM index_refused", [], |r| r.get(0))?;
+    let mut stmt = conn.prepare("SELECT path,reason FROM index_refused ORDER BY path LIMIT ?")?;
+    let mut files = Vec::new();
+    for row in stmt.query_map([REFUSED_SHOWN as i64], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (path, reason) = row?;
+        // A name is data from outside: no secret, no terminal control.
+        let path = path.replace(char::is_control, "\u{fffd}");
+        let path = scrub::scrub(&path).unwrap_or_else(|_| "[REDACTED:path]".into());
+        let extra = path.chars().count().saturating_sub(REFUSED_CHARS);
+        files.push(json!({"path":path.chars().skip(extra).collect::<String>(),"reason":reason}));
+    }
+    Ok(json!({"count":count,"files":files}))
+}
+/// Write what one file holds, or nothing of it. An error of the database ends
+/// the run; any other one is the file's own and is returned inside.
+fn contained<T>(conn: &Connection, write: impl FnOnce() -> Result<T>) -> Result<Result<T>> {
+    conn.execute_batch("SAVEPOINT index_file")?;
+    let written = write();
+    match written {
+        Err(error @ (Error::Unavailable | Error::Timeout)) => return Err(error),
+        Err(_) => conn.execute_batch("ROLLBACK TO index_file")?,
+        Ok(_) => {}
+    }
+    conn.execute_batch("RELEASE index_file")?;
+    Ok(written)
+}
 /// Codex threads that belong to DOXA sessions. DOXA writes those sessions to
 /// its own transcripts, so their rollouts are not indexed a second time.
-fn doxa_threads(cfg: &Config) -> Result<BTreeSet<String>> {
-    let mut sidecars = Vec::new();
-    collect(&cfg.projects, 0, &mut sidecars, ".codex.json")?;
+fn doxa_threads(cfg: &Config, refused: &mut Refused) -> Result<BTreeSet<String>> {
     let mut threads = BTreeSet::new();
-    for path in sidecars
-        .into_iter()
-        .filter(|p| p.parent().and_then(Path::parent) == Some(cfg.projects.as_path()))
-    {
+    for path in in_folders(&cfg.projects, ".codex.json", refused)? {
         if let Ok(bytes) = crate::files::read_regular(&path, 65536) {
             if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                 if let Some(id) = v["thread_id"].as_str().filter(|s| config::valid_id(s)) {
@@ -775,12 +908,16 @@ fn doxa_threads(cfg: &Config) -> Result<BTreeSet<String>> {
 /// threads that belong to DOXA sessions are left out.
 pub(crate) fn codex_rollouts(cfg: &Config) -> Result<Vec<(PathBuf, PathBuf)>> {
     use std::io::{BufRead, Read};
-    let owned = doxa_threads(cfg)?;
-    let mut paths = Vec::new();
-    collect(&cfg.codex_sessions, 0, &mut paths, ".jsonl")?;
+    // `lore index` names what is left out here.
+    let mut refused = Refused::default();
+    let owned = doxa_threads(cfg, &mut refused)?;
     let mut found = Vec::new();
+    let paths = collect(&cfg.codex_sessions, CODEX_LEVELS, ".jsonl", &mut refused)?;
+    refused.sources_listed()?;
     for path in paths {
-        let file = open_regular(&path)?;
+        let Some((file, _)) = refused.open(&path) else {
+            continue;
+        };
         let mut meta = Metadata::default();
         for line in std::io::BufReader::new(file.take(MAX_LINE as u64))
             .lines()
@@ -825,16 +962,15 @@ fn replace_session(
     )?;
     emit(cfg, conn, sid, project, rows)
 }
-/// Index one oh-my-pi session file in place of what was indexed for it.
-/// Returns its session id and working directory when it holds a session.
+/// Index the parse of one oh-my-pi session file in place of what was indexed
+/// for it. Returns its session id and working directory when it holds a session.
 fn index_omp(
     cfg: &Config,
     conn: &Connection,
     path: &Path,
-    file: &File,
     current: &str,
+    (meta, rows, actions): (Metadata, Vec<Message>, crate::tool_actions::Extracted),
 ) -> Result<Option<(String, String, crate::tool_actions::Extracted)>> {
-    let (meta, rows, actions) = crate::omp::parse_fd(file, true)?;
     let (Some(id), Some(cwd)) = (
         meta.session_id.as_deref().filter(|s| config::valid_id(s)),
         meta.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute()),
@@ -869,9 +1005,10 @@ pub(crate) fn ended(cfg: &Config, path: &Path) -> Result<()> {
     let file = open_regular(path)?;
     if crate::omp::transcript(cfg, path) {
         let current = stamp(&descriptor(&file)?);
+        let parsed = crate::omp::parse_fd(&file, true)?;
         let mut conn = store::connect(cfg)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let found = index_omp(cfg, &tx, path, &file, &current)?;
+        let found = index_omp(cfg, &tx, path, &current, parsed)?;
         tx.commit()?;
         if let Some((id, cwd, actions)) = found {
             crate::tool_evidence::record_outcomes(cfg, "omp", Path::new(&cwd), &id, &actions.outcomes())?;
@@ -891,7 +1028,10 @@ pub(crate) fn ended(cfg: &Config, path: &Path) -> Result<()> {
     ) else {
         return Ok(());
     };
-    if meta.internal || doxa_threads(cfg)?.contains(id) {
+    let mut refused = Refused::default();
+    let threads = doxa_threads(cfg, &mut refused)?;
+    refused.sources_listed()?;
+    if meta.internal || threads.contains(id) {
         return Ok(());
     }
     let (sid, project) = (format!("codex:{id}"), config::project_slug(Path::new(cwd)));
@@ -917,39 +1057,88 @@ pub fn live(cfg: &Config, req: &Value) -> Result<Value> {
     let (messages, lines) = index_live_fd(cfg, &conn, &file, &path)?;
     Ok(json!({"messages":messages,"lines_consumed":lines}))
 }
-fn collect(root: &Path, depth: usize, out: &mut Vec<PathBuf>, suffix: &str) -> Result<()> {
+/// Folders of rollouts below the Codex sessions root: Codex makes three.
+const CODEX_LEVELS: usize = 16;
+/// The files named `*suffix` in `root` and up to `levels` folders below it. A
+/// folder that cannot be listed is left out alone, `root` too: other sources
+/// hold sessions of their own.
+fn collect(root: &Path, levels: usize, suffix: &str, refused: &mut Refused) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
     if !root.exists() {
-        return Ok(());
+        return Ok(found);
     }
-    if depth > 16 {
-        return Err(Error::TooLarge);
+    let is_folder = fs::symlink_metadata(root).is_ok_and(|st| st.is_dir());
+    if !is_folder {
+        refused.note(root, Error::UnsafePath, None);
+        refused.source = Some(Error::UnsafePath);
+        return Ok(found);
     }
-    let st = fs::symlink_metadata(root)?;
-    if !st.is_dir() || st.file_type().is_symlink() {
-        return Err(Error::UnsafePath);
-    }
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            collect(&entry.path(), depth + 1, out, suffix)?
-        } else if ty.is_file() && entry.file_name().to_string_lossy().ends_with(suffix) {
-            out.push(entry.path());
-            if out.len() > 100000 {
-                return Err(Error::TooLarge);
+    let mut folders = vec![(root.to_owned(), levels)];
+    while let Some((folder, levels)) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            // Gone since its parent was listed.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                let error = Error::from(error);
+                refused.note(&folder, error, None);
+                if folder == root {
+                    refused.source = Some(error);
+                }
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    refused.note(&folder, error.into(), None);
+                    break;
+                }
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && levels > 0 {
+                folders.push((entry.path(), levels - 1));
+            } else if kind.is_file() && entry.file_name().as_bytes().ends_with(suffix.as_bytes()) {
+                found.push(entry.path());
+                if found.len() > 100000 {
+                    return Err(Error::TooLarge);
+                }
             }
         }
     }
-    Ok(())
+    found.sort();
+    Ok(found)
+}
+/// The files named `*suffix` one folder below `root`: `<root>/<folder>/<file>`.
+pub(crate) fn in_folders(root: &Path, suffix: &str, refused: &mut Refused) -> Result<Vec<PathBuf>> {
+    let mut found = collect(root, 1, suffix, refused)?;
+    found.retain(|path| path.parent().and_then(Path::parent) == Some(root));
+    Ok(found)
 }
 pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
     let force = req
         .get("force")
         .map_or(Some(false), Value::as_bool)
         .ok_or(Error::InvalidRequest)?;
+    Ok(run(cfg, force)?.0)
+}
+/// One index run. Beside its report it returns the error of a source that
+/// could not be listed at all: the others are indexed then.
+pub(crate) fn run(cfg: &Config, force: bool) -> Result<(Value, Option<Error>)> {
     let mut conn = store::connect(cfg)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let threads = doxa_threads(cfg)?;
+    let mut refused = Refused::default();
+    let mut threads = doxa_threads(cfg, &mut refused)?;
+    tx.execute_batch(REFUSED_TABLE)?;
+    if !force {
+        refused.judged = tx
+            .prepare("SELECT path,reason,stamp FROM index_refused WHERE stamp IS NOT NULL")?
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect::<std::result::Result<_, _>>()?;
+    }
     // What a full parse of a native transcript found: its thread and whether it
     // holds a session to index, nothing to index (a subagent, no header), or
     // too much. Codex keeps gigabytes of these files, so an unchanged one must
@@ -960,6 +1149,17 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
              path TEXT PRIMARY KEY, stamp TEXT NOT NULL, thread TEXT,
              holds TEXT NOT NULL CHECK (holds IN ('session','nothing','too_much')))",
     )?;
+    if !refused.files.is_empty() {
+        // A folder that cannot be listed may name more threads: keep those the
+        // last run knew, or their rollouts would be indexed a second time.
+        let last: Option<String> = tx
+            .query_row("SELECT value FROM index_state WHERE key='codex_sidecar_threads'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let last = last.and_then(|last| serde_json::from_str::<BTreeSet<String>>(&last).ok());
+        threads.extend(last.unwrap_or_default());
+    }
     // A later parser may judge a file otherwise: a new format starts over.
     let format: Option<String> = tx
         .query_row("SELECT value FROM index_state WHERE key='codex_files_format'", [], |r| {
@@ -1014,26 +1214,32 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             [thread],
         )?;
     }
-    let mut claude = Vec::new();
-    collect(&cfg.projects, 0, &mut claude, ".jsonl")?;
-    claude.retain(|p| p.parent().and_then(Path::parent) == Some(cfg.projects.as_path()));
-    let mut codex = Vec::new();
-    collect(&cfg.codex_sessions, 0, &mut codex, ".jsonl")?;
+    let claude = in_folders(&cfg.projects, ".jsonl", &mut refused)?;
+    let codex = collect(&cfg.codex_sessions, CODEX_LEVELS, ".jsonl", &mut refused)?;
     let mut indexed = 0;
     let mut skipped = 0;
-    let mut refused = 0;
+    // One bad file must not roll back the whole run and freeze every other
+    // session: it is parsed before anything is written, and refused alone.
     for (path, native) in claude
         .into_iter()
         .map(|p| (p, false))
         .chain(codex.into_iter().map(|p| (p, true)))
     {
-        let file = open_regular(&path)?;
-        let st = descriptor(&file)?;
+        // A copy such as `<id>.bak.jsonl` names no session. A rollout names its
+        // own inside.
+        let named = identity(&path).ok().filter(|_| !native);
+        if named.is_none() && !native {
+            refused.add(&path, "bad_name", None);
+            continue;
+        }
+        let Some((file, st)) = refused.open(&path) else {
+            continue;
+        };
         let pathkey = path.to_string_lossy().into_owned();
         let current = stamp(&st);
-        // Which file this is, beyond its time and size: a rollout recreated
-        // with both preserved may belong to another thread.
-        let identity_stamp = format!("{current}:{}:{}", st.dev(), st.ino());
+        // A rollout recreated with its time and size may belong to another
+        // thread.
+        let identity_stamp = file_stamp(&st);
         // Only a full parse tells whose native transcript this is: session_meta
         // may follow a large preamble. Its answer holds until the file changes,
         // while the set of DOXA threads can change at any time.
@@ -1055,7 +1261,10 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
                             (thread, if session { "session" } else { "nothing" })
                         }
                         Err(Error::TooLarge) => (None, "too_much"),
-                        Err(error) => return Err(error),
+                        Err(error) => {
+                            refused.note(&path, error, Some(&st));
+                            continue;
+                        }
                     };
                     tx.execute(
                         "INSERT OR REPLACE INTO codex_files(path,stamp,thread,holds) VALUES(?,?,?,?)",
@@ -1065,7 +1274,7 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
                 }
             };
             if holds == "too_much" {
-                refused += 1;
+                refused.note(&path, Error::TooLarge, None);
                 continue;
             }
             if thread.is_some_and(|id| threads.contains(&id)) {
@@ -1080,25 +1289,22 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             skipped += 1;
             continue;
         }
-        // A file past the size limits is refused alone; one such transcript
-        // must not roll back the whole run and freeze every other session.
-        let (meta, rows, actions) = match parsed {
-            Some(v) => v,
-            None => match parse_transcript_actions_fd(&file, native) {
-                Ok(parsed) => parsed,
-                Err(Error::TooLarge) => {
-                    refused += 1;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            },
+        let parsed = match parsed {
+            Some(found) => Ok(found),
+            None => parse_transcript_actions_fd(&file, native),
         };
-        if !native && meta.internal {
-            let (sid, project) = identity(&path)?;
-            mark_internal_reviewed(&tx, &sid, &project)?;
-            tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
-            crate::tool_actions::remove_session(&tx, &sid)?;
-            tx.execute("DELETE FROM sessions WHERE session_id=?", [&sid])?;
+        let (meta, rows, actions) = match parsed {
+            Ok(found) => found,
+            Err(error) => {
+                refused.note(&path, error, Some(&st));
+                continue;
+            }
+        };
+        if let Some((sid, project)) = named.as_ref().filter(|_| meta.internal) {
+            mark_internal_reviewed(&tx, sid, project)?;
+            tx.execute("DELETE FROM msg WHERE session_id=?", [sid])?;
+            crate::tool_actions::remove_session(&tx, sid)?;
+            tx.execute("DELETE FROM sessions WHERE session_id=?", [sid])?;
             tx.execute(
                 "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
                 params![pathkey, current],
@@ -1106,43 +1312,46 @@ pub fn index(cfg: &Config, req: &Value) -> Result<Value> {
             skipped += 1;
             continue;
         }
-        let (sid, project) = if native {
-            let (Some(id), Some(cwd)) = (meta.session_id.as_deref(), meta.cwd.as_deref()) else {
-                continue;
-            };
-            if meta.internal {
-                continue;
+        let (sid, project) = match (named, meta.session_id.as_deref(), meta.cwd.as_deref()) {
+            (Some(named), ..) => named,
+            (None, Some(id), Some(cwd)) if !meta.internal => {
+                (format!("codex:{id}"), config::project_slug(Path::new(cwd)))
             }
-            (format!("codex:{id}"), config::project_slug(Path::new(cwd)))
-        } else {
-            identity(&path)?
+            _ => continue,
         };
-        replace_session(cfg, &tx, &path, &current, (&sid, &project), &meta, &rows, &actions)?;
-        indexed += 1;
+        match contained(&tx, || {
+            replace_session(cfg, &tx, &path, &current, (&sid, &project), &meta, &rows, &actions)
+        })? {
+            Ok(()) => indexed += 1,
+            Err(error) => refused.note(&path, error, Some(&st)),
+        }
     }
-    // oh-my-pi sessions are named by their own id. A file this process may
-    // not open safely, such as a hard link, is left out alone.
-    for path in crate::omp::session_files(cfg)? {
-        let file = match open_regular(&path) {
-            Ok(file) => file,
-            Err(Error::UnsafePath) => continue,
-            Err(error) => return Err(error),
+    // oh-my-pi sessions are named by their own id.
+    for path in crate::omp::session_files(cfg, &mut refused)? {
+        let Some((file, st)) = refused.open(&path) else {
+            continue;
         };
         let pathkey = path.to_string_lossy().into_owned();
-        let current = stamp(&descriptor(&file)?);
+        let current = stamp(&st);
         if !force && cached.get(&pathkey).and_then(Option::as_ref) == Some(&current) {
             skipped += 1;
             continue;
         }
-        match index_omp(cfg, &tx, &path, &file, &current) {
+        let written = match crate::omp::parse_fd(&file, true) {
+            Ok(parsed) => contained(&tx, || index_omp(cfg, &tx, &path, &current, parsed))?,
+            Err(error) => Err(error),
+        };
+        match written {
             Ok(Some(_)) => indexed += 1,
             Ok(None) => skipped += 1,
-            Err(Error::TooLarge) => refused += 1,
-            Err(error) => return Err(error),
+            Err(error) => refused.note(&path, error, Some(&st)),
         }
     }
+    refused.save(&tx)?;
+    let left_out = self::refused(&tx)?;
     tx.commit()?;
-    Ok(json!({"indexed":indexed,"skipped":skipped,"refused":refused}))
+    let report = json!({"indexed":indexed,"skipped":skipped,"refused":left_out["count"],"refused_files":left_out["files"]});
+    Ok((report, refused.source))
 }
 /// The words a query searches for, each with its byte offset in the query.
 fn words(query: &str) -> Vec<(usize, &str)> {
@@ -1728,5 +1937,214 @@ mod tests {
         }
         assert_eq!(question_expr("漢字?"), "");
         assert_eq!(fts_expr("what is a/b, 3?", " "), "\"what\" \"is\" \"a/b\" \"3\"");
+    }
+    /// `text`, cut after the first byte of its last character `ü`.
+    fn cut(text: &str) -> &[u8] {
+        &text.as_bytes()[..=text.rfind('ü').unwrap()]
+    }
+    #[test]
+    fn live_cursor_waits_for_a_cut_tail_and_passes_a_damaged_line() {
+        let (_temp, cfg) = fixture();
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("owned.jsonl");
+        let second = user("second entry für");
+        let mut body = user("first entry").into_bytes();
+        body.extend(cut(&second));
+        fs::write(&path, &body).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        let live = || index_live_fd(&cfg, &conn, &open_regular(&path).unwrap(), &path).unwrap();
+        let stamped = || -> bool {
+            conn.query_row("SELECT stamp IS NOT NULL FROM files", [], |r| r.get(0)).unwrap()
+        };
+        // The tail ends inside a character: it is still being written.
+        assert_eq!((live(), live(), stamped()), ((1, 1), (0, 1), false));
+        // Complete now: read once, and only it.
+        body = format!("{}{second}", user("first entry")).into_bytes();
+        fs::write(&path, &body).unwrap();
+        assert_eq!((live(), live(), stamped()), ((1, 2), (0, 2), true));
+        // A damaged line that is complete stays damaged: the cursor passes it.
+        body.extend(cut(&second));
+        body.push(b'\n');
+        fs::write(&path, &body).unwrap();
+        assert_eq!((live(), stamped()), ((0, 3), true));
+        body.extend(user("third entry").bytes());
+        fs::write(&path, &body).unwrap();
+        assert_eq!((live(), live()), ((1, 4), (0, 4)));
+        assert_eq!(count(&conn), 3);
+        // The full pass finds the same messages.
+        assert_eq!(index(&cfg, &json!({"force":true})).unwrap()["indexed"], 1);
+        assert_eq!(count(&conn), 3);
+    }
+    #[test]
+    fn files_removed_or_truncated_during_a_run_do_not_stop_it() {
+        let (_temp, cfg) = fixture();
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        let names = ["a", "b", "c"].map(|name| dir.join(format!("{name}.jsonl")));
+        for path in &names {
+            fs::write(path, user("zeppelin")).unwrap();
+        }
+        // All are listed; the first one is open when all are deleted.
+        let gone = names.clone();
+        AFTER_FIRST_READ.set(Some(Box::new(move || gone.iter().for_each(|p| fs::remove_file(p).unwrap()))));
+        let done = index(&cfg, &json!({})).unwrap();
+        assert_eq!((&done["indexed"], &done["refused"]), (&json!(1), &json!(0)));
+        // A transcript cut while it is read: what was indexed before stays.
+        let path = &names[0];
+        let long = user(&"word ".repeat(900)).repeat(40);
+        fs::write(path, user("zeppelin before") + &long).unwrap();
+        assert_eq!(index(&cfg, &json!({})).unwrap()["indexed"], 1);
+        fs::write(path, user("replaced") + &long + &long).unwrap();
+        let cut = path.clone();
+        AFTER_FIRST_READ.set(Some(Box::new(move || fs::write(cut, user("short")).unwrap())));
+        let done = index(&cfg, &json!({})).unwrap();
+        assert_eq!((&done["indexed"], &done["refused"]), (&json!(0), &json!(1)));
+        assert_eq!(done["refused_files"][0]["reason"], "changed");
+        let found = |query: &str| {
+            search(&cfg, &json!({"cwd":"/fixture","query":query})).unwrap().as_array().unwrap().len()
+        };
+        assert_eq!((found("zeppelin"), found("replaced"), found("short")), (1, 0, 0));
+        assert_eq!(index(&cfg, &json!({})).unwrap()["indexed"], 1);
+        assert_eq!((found("zeppelin"), found("short")), (0, 1));
+    }
+    #[test]
+    fn an_error_of_the_database_ends_the_run_and_keeps_the_old_index() {
+        let (_temp, cfg) = fixture();
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.jsonl"), user("zeppelin")).unwrap();
+        index(&cfg, &json!({})).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON sessions WHEN new.session_id='b'
+             BEGIN SELECT RAISE(FAIL,'database or disk is full'); END",
+        )
+        .unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(dir.join(format!("{name}.jsonl")), user("dirigible now")).unwrap();
+        }
+        assert_eq!(index(&cfg, &json!({})), Err(Error::Unavailable));
+        let content: String = conn.query_row("SELECT content FROM msg", [], |r| r.get(0)).unwrap();
+        assert_eq!(content, "zeppelin");
+        conn.execute_batch("DROP TRIGGER full").unwrap();
+        assert_eq!(index(&cfg, &json!({})).unwrap()["indexed"], 3);
+    }
+    #[test]
+    fn a_file_is_written_whole_or_not_at_all() {
+        let (_temp, cfg) = fixture();
+        let conn = store::connect(&cfg).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let write = |sid: &str, end: Result<()>| {
+            contained(&conn, || {
+                mark_internal_reviewed(&conn, sid, "fixture")?;
+                end
+            })
+        };
+        assert_eq!(write("sound", Ok(())), Ok(Ok(())));
+        assert_eq!(write("too large", Err(Error::TooLarge)), Ok(Err(Error::TooLarge)));
+        assert_eq!(write("full disk", Err(Error::Unavailable)), Err(Error::Unavailable));
+        assert_eq!(write("locked", Err(Error::Timeout)), Err(Error::Timeout));
+        conn.execute_batch("ROLLBACK TO index_file; COMMIT").unwrap();
+        let kept: String = conn
+            .query_row("SELECT group_concat(session_id) FROM reviewed", [], |r| r.get(0))
+            .unwrap();
+        assert!(kept.contains("sound") && !kept.contains("too large"), "{kept}");
+    }
+    #[test]
+    fn refused_content_is_judged_again_only_when_the_file_changes() {
+        let (_temp, cfg) = fixture();
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.jsonl");
+        fs::write(&path, b"\xff\n").unwrap();
+        let reasons = |force: bool| {
+            let done = index(&cfg, &json!({"force":force})).unwrap();
+            done["refused_files"][0]["reason"].as_str().map(str::to_owned)
+        };
+        assert_eq!(reasons(false).as_deref(), Some("bad_content"));
+        // Only a pass that reads the file again would notice this.
+        let conn = store::connect(&cfg).unwrap();
+        conn.execute("UPDATE index_refused SET reason='as judged'", []).unwrap();
+        assert_eq!(reasons(false).as_deref(), Some("as judged"));
+        assert_eq!(reasons(true).as_deref(), Some("bad_content"));
+        fs::write(&path, user("sound again")).unwrap();
+        assert_eq!(reasons(false), None);
+        assert_eq!(count(&conn), 1);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn threads_of_a_folder_that_cannot_be_listed_stay_with_doxa() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (_temp, cfg) = fixture();
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&cfg.codex_sessions).unwrap();
+        fs::write(dir.join("doxa.codex.json"), json!({"thread_id":"owned"}).to_string()).unwrap();
+        let meta = json!({"type":"session_meta","payload":{"id":"owned","cwd":"/w"}});
+        let row = json!({"type":"response_item","timestamp":"now","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"said in DOXA"}]}});
+        fs::write(cfg.codex_sessions.join("r.jsonl"), format!("{meta}\n{row}\n")).unwrap();
+        assert_eq!(index(&cfg, &json!({})).unwrap()["indexed"], 0);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let done = index(&cfg, &json!({})).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((&done["indexed"], &done["refused"]), (&json!(0), &json!(1)));
+        fs::remove_file(dir.join("doxa.codex.json")).unwrap();
+        assert_eq!(index(&cfg, &json!({})).unwrap()["indexed"], 1);
+    }
+    #[test]
+    fn a_damaged_antigravity_step_costs_only_itself_and_a_cut_one_waits() {
+        let (temp, cfg) = fixture();
+        let path = temp.path().join("transcript.jsonl");
+        let step = |text: &str| {
+            format!("{}\n", json!({"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"now","content":text}))
+        };
+        let read = |body: &[u8]| {
+            fs::write(&path, body).unwrap();
+            let done = index_antigravity(&cfg, &path, temp.path(), "sid");
+            (done, count(&store::connect(&cfg).unwrap()))
+        };
+        let mut body = step("first").into_bytes();
+        body.extend(b"\xc3\n\n");
+        body.extend(step("second").bytes());
+        assert_eq!(read(&body), (Ok(()), 2));
+        body.extend(cut(&step("third für")));
+        assert_eq!(read(&body), (Err(Error::Changed), 2));
+        let reviewed = crate::review::Source::Antigravity.parse(&open_regular(&path).unwrap(), body.len() as u64);
+        assert_eq!(reviewed.unwrap().len(), 2);
+    }
+    /// The signed operation is a little longer than its payload, so a session
+    /// can fit the frame alone and not once it is signed.
+    #[test]
+    fn a_session_that_fits_a_sync_frame_only_unsigned_stays_indexed() {
+        let (_temp, mut cfg) = fixture();
+        cfg.sync.key = Some("owned-fixture-key".into());
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        // Messages of exactly this many characters that nothing trims.
+        let text = |n: usize| "word ".repeat(n / 5 + 1)[..n - 1].to_owned() + "s";
+        let size = |lengths: &[usize]| {
+            let rows: Vec<_> = lengths
+                .iter()
+                .map(|n| json!({"ts":"2026-09-27T00:00:00Z","role":"user","content":text(*n)}))
+                .collect();
+            serde_json::to_vec(&json!({"session_id":"edge","rows":rows})).unwrap().len()
+        };
+        let mut lengths = vec![3000];
+        while crate::MAX_FRAME_BYTES - size(&lengths) > 3500 {
+            lengths.push(3000);
+        }
+        for i in 0..4 {
+            lengths[i] += (crate::MAX_FRAME_BYTES - size(&lengths)).min(900);
+        }
+        assert_eq!(size(&lengths), crate::MAX_FRAME_BYTES);
+        let body: String = lengths.iter().map(|n| user(&text(*n))).collect();
+        fs::write(dir.join("edge.jsonl"), body).unwrap();
+        fs::write(dir.join("small.jsonl"), user("plain work message")).unwrap();
+        let done = index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!((&done["indexed"], &done["refused"]), (&json!(2), &json!(0)));
     }
 }

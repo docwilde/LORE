@@ -288,11 +288,10 @@ fn parse_antigravity_fd(file: &File, size: u64) -> Result<Vec<Message>> {
     let mut state = crate::tool_actions::AntigravityCalls::default();
     let mut failed = BTreeSet::new();
     let mut known = 0;
-    index::lines(file, size, |number, raw, _| {
-        if raw.trim().is_empty() {
+    index::lines(file, size, |line| {
+        let Some((raw, row)) = line.record() else {
             return Ok(());
-        }
-        let row: Value = serde_json::from_str(raw).map_err(|_| Error::InvalidRequest)?;
+        };
         let ts = crate::scrub::scrub(row["created_at"].as_str().unwrap_or(""))?;
         if let Some((role, text)) = index::antigravity_message(&row) {
             rows.push(Message {
@@ -301,7 +300,7 @@ fn parse_antigravity_fd(file: &File, size: u64) -> Result<Vec<Message>> {
                 content: crop(&crate::scrub::scrub(text)?, 4000),
             });
         }
-        crate::tool_actions::extract_antigravity(&mut found, &mut state, &row, raw, number, 0);
+        crate::tool_actions::extract_antigravity(&mut found, &mut state, &row, raw, line.number, 0);
         let count = found.call_count();
         if count > known {
             known = count;
@@ -337,8 +336,8 @@ fn parse_omp_fd(file: &File, size: u64) -> Result<Vec<Message>> {
     let mut found = crate::tool_actions::Extracted::default();
     let mut failed = BTreeSet::new();
     let mut known = 0;
-    index::lines(file, size, |number, raw, _| {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+    index::lines(file, size, |line| {
+        let Some((raw, value)) = line.record() else {
             return Ok(());
         };
         if head.read(&value) || head.internal {
@@ -352,7 +351,7 @@ fn parse_omp_fd(file: &File, size: u64) -> Result<Vec<Message>> {
                 content: crop(&crate::scrub::scrub(&text)?, 4000),
             });
         }
-        crate::tool_actions::extract_omp(&mut found, &value, raw, number, 0);
+        crate::tool_actions::extract_omp(&mut found, &value, raw, line.number, 0);
         // One assistant message can hold several calls.
         let count = found.call_count();
         if count > known {
@@ -409,9 +408,10 @@ pub fn parse_review_fd(file: &File, size: u64, codex: bool) -> Result<Vec<Messag
         let mut line = Vec::new();
         let mut buffer = [0u8; 65536];
         let mut record = |bytes: &[u8]| -> Result<()> {
-            let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRequest)?;
-            let Ok(value) = serde_json::from_str::<Value>(text) else {
-                return if codex && !text.trim().is_empty() {
+            // Not UTF-8 is one more way not to be JSON: a damaged line costs a
+            // Claude transcript only itself, and refuses a Codex one.
+            let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+                return if codex && !bytes.trim_ascii().is_empty() {
                     Err(Error::InvalidRequest)
                 } else {
                     Ok(())
@@ -1964,6 +1964,20 @@ mod tests {
                 Err(Error::InvalidRequest)
             ));
         }
+    }
+    #[test]
+    fn a_damaged_line_costs_a_claude_review_only_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session.jsonl");
+        let said = |text: &str| format!("{}\n", json!({"type":"user","message":{"content":text}}));
+        let mut body = said("before").into_bytes();
+        body.extend(b"{\"type\":\"user\",\"message\":{\"content\":\"f\xc3\n");
+        body.extend(said("after").bytes());
+        files::atomic_write(&path, &body).unwrap();
+        let (file, proof) = open_source(&path).unwrap();
+        let rows = parse_review_fd(&file, proof.size, false).unwrap();
+        assert_eq!(rows.iter().map(|r| r.content.as_str()).collect::<Vec<_>>(), ["before", "after"]);
+        assert!(matches!(parse_review_fd(&file, proof.size, true), Err(Error::InvalidRequest)));
     }
     #[test]
     fn codex_compact_requires_exact_original_proof_and_provider_identity_before_job() {

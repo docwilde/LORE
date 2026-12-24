@@ -33,6 +33,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+# A developer's own sync settings must never reach these tests: with them a
+# test pulls from that developer's real hub.
+for _name in [name for name in os.environ if name.startswith("LORE_SYNC_")]:
+    del os.environ[_name]
+
 TMP = tempfile.mkdtemp(prefix="lore-test-project-key-")
 os.environ["LORE_ROOT"] = os.path.join(TMP, "root")
 os.environ["LORE_SKILLS_DIR"] = os.path.join(TMP, "skills")

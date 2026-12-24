@@ -118,32 +118,12 @@ pub(crate) fn transcript(cfg: &Config, path: &Path) -> bool {
 
 /// Every main session file. A symlinked root or bucket is left out rather than
 /// followed somewhere else.
-pub(crate) fn session_files(cfg: &Config) -> Result<Vec<PathBuf>> {
+pub(crate) fn session_files(cfg: &Config, refused: &mut index::Refused) -> Result<Vec<PathBuf>> {
     let root = &cfg.omp_sessions;
-    let mut found = Vec::new();
     match fs::symlink_metadata(root) {
-        Ok(st) if st.is_dir() => {}
-        _ => return Ok(found),
+        Ok(st) if st.is_dir() => index::in_folders(root, ".jsonl", refused),
+        _ => Ok(Vec::new()),
     }
-    for bucket in fs::read_dir(root)? {
-        let bucket = bucket?;
-        if !bucket.file_type()?.is_dir() {
-            continue;
-        }
-        for entry in fs::read_dir(bucket.path())? {
-            let entry = entry?;
-            if entry.file_type()?.is_file()
-                && entry.file_name().to_string_lossy().ends_with(".jsonl")
-            {
-                found.push(entry.path());
-                if found.len() > 100000 {
-                    return Err(Error::TooLarge);
-                }
-            }
-        }
-    }
-    found.sort();
-    Ok(found)
 }
 
 /// The header of one session file, from its first lines only.
@@ -169,7 +149,7 @@ pub(crate) fn header(path: &Path) -> Result<Header> {
 /// sessions with a header, not internal ones.
 pub(crate) fn sessions(cfg: &Config) -> Result<Vec<(PathBuf, PathBuf)>> {
     let mut found = Vec::new();
-    for path in session_files(cfg)? {
+    for path in session_files(cfg, &mut index::Refused::default())? {
         let Ok(header) = header(&path) else { continue };
         if let (Some(id), Some(cwd), false) = (&header.id, &header.cwd, header.internal) {
             if config::valid_id(id) && Path::new(cwd).is_absolute() {
@@ -192,12 +172,9 @@ pub(crate) fn parse_fd(
     let mut head = Header::default();
     let mut rows: Vec<Message> = Vec::new();
     let mut actions = Extracted::default();
-    let mut offset = 0u64;
     let mut users = 0usize;
-    index::lines(file, size, |number, raw, _| {
-        let at = offset;
-        offset += raw.len() as u64;
-        let Ok(v) = serde_json::from_str::<Value>(raw) else {
+    index::lines(file, size, |line| {
+        let Some((raw, v)) = line.record() else {
             return Ok(());
         };
         if head.read(&v) || head.internal {
@@ -223,7 +200,7 @@ pub(crate) fn parse_fd(
             }
         }
         if want_actions {
-            tool_actions::extract_omp(&mut actions, &v, raw, number, at);
+            tool_actions::extract_omp(&mut actions, &v, raw, line.number, line.offset);
         }
         if head.ends_inheritance(&v) {
             rows.clear();
