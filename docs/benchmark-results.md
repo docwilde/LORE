@@ -63,12 +63,12 @@ and "don't know" is then right.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/ledger-0.62.53-dark.svg">
-  <img src="../assets/benchmark/ledger-0.62.53.svg" width="960" alt="Bar charts of accuracy per model from 50%, models sorted by LORE 0.62.53, with Mem0 (coding prompt), the same model's LORE 0.62.45 and its full history. On the 300 questions LORE 0.62.53 scores 86.0 to 93.7%, the full history 85.7 to 99.0% and Mem0 65.0 to 65.3% for the three models that ran it. On the 96 questions at 200,000 tokens LORE 0.62.53 scores 84.4 to 93.8%, the same as LORE 0.62.45 for Haiku 5.5, GPT-6.2-Sol and GPT-6-Luna, the full history 68.8 to 97.9% and Mem0 58.3 to 59.4%.">
+  <img src="../assets/benchmark/ledger-0.62.53.svg" width="960" alt="Bar charts of accuracy per model, models sorted by LORE 0.62.53, with Mem0 (coding prompt), the same model's LORE 0.62.45 and its full history. On the 300 questions LORE 0.62.53 scores 86.0 to 93.7%, the full history 85.7 to 99.0% and Mem0 65.0 to 65.3% for the three models that ran it. On the 96 questions at 200,000 tokens LORE 0.62.53 scores 84.4 to 93.8%, the same as LORE 0.62.45 for Haiku 5.5, GPT-6.2-Sol and GPT-6-Luna, the full history 68.8 to 97.9% and Mem0 58.3 to 59.4%.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/ledger-0.62.53-tokens-dark.svg">
-  <img src="../assets/benchmark/ledger-0.62.53-tokens.svg" width="960" alt="Bar charts of memory tokens per question by system, in o200k tokens on a log scale. Short histories: LORE 0.62.53 304, Mem0 and Mem0g 139 to 194, LORE 0.62.45 376, LORE 0.62.44 316, full history 1,066. Long histories: 505, 177 to 260, 572, 365 and 10,481. At 200,000 tokens: 1,199, Mem0 185, 1,247, 641 and 199,372.">
+  <img src="../assets/benchmark/ledger-0.62.53-tokens.svg" width="960" alt="Bar charts of memory tokens per question by system, in o200k tokens. Short histories: LORE 0.62.53 304, Mem0 and Mem0g 139 to 194, LORE 0.62.45 376, LORE 0.62.44 316, full history 1,066. Long histories: 505, 177 to 260, 572, 365 and 10,481. At 200,000 tokens: 1,199, Mem0 185, 1,247, 641 and 199,372.">
 </picture>
 
 <details>
