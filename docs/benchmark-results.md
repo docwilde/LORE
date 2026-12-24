@@ -293,23 +293,30 @@ sizes have no full history.
 
 ### LongMemEval
 
-Seven models answered the 500 questions of LongMemEval_S, a public benchmark of
-recall from chats with an assistant: with one `lore ask` from LORE 0.62.50, with
-the full history, and with no memory.
+Six models answered the 500 questions of LongMemEval_S, a public benchmark of
+recall from chats with an assistant, with LORE 0.62.53 in two ways: from one
+`lore ask` (one-shot), and by running `lore search`, `lore session` and
+`lore ask` themselves (multi-turn).
 [Method, all results and limits](benchmark-longmemeval.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-dark.svg">
-  <img src="../assets/benchmark/longmemeval.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for seven models. With LORE 0.62.50 the models score 45.8 to 56.2%; with the full history 74.6 to 96.2%. DeepSeek V4 Pro was not run on the full history.">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-dark.svg">
+  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%; Opus 5.6 98.8%, Sonnet 5.6 98.0%. The earlier run's full history, for the four models it ran with: Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
 </picture>
 
-- **LORE 0.62.50 scores 45.8–56.2%, the full history 74.6–96.2%,** and no
-  memory 5.8–6.4%. LORE's evidence is under 1% of the history: 960 o200k
-  tokens per question against 103,484.
-- **Mem0 scores higher than LORE 0.62.50** on the questions where both ran: by
-  23–29 of 150 questions for three models (Holm-corrected p ≤ 0.011), and by
-  2–7 of 49, within the noise, for four.
-- **A wider `lore ask` (LORE 0.62.52)** scored 83 of 100 unseen questions with
-  Sonnet 5.5, against 52 for 0.62.50 and 86 for the full history. Letting the
-  model run LORE 0.62.50 itself scored 90. These are subsets, not LongMemEval
-  scores.
+- **One-shot LORE 0.62.53 scores 71.6–88.0%,** against 45.8–56.2% for LORE
+  0.62.50 in the earlier run. Its prompt is 2,995 o200k tokens per question,
+  97.1% fewer than the full history's 103,683.
+- **Multi-turn scores 67.4–98.8%** and beats one-shot for five of six models;
+  Opus 5.6 reaches 98.8% and Sonnet 5.6 98.0%. DeepSeek V4.1 Flash 1214 and
+  Haiku 5.5 are level with their full history from the earlier run (p = 0.31
+  and 0.83) at 23% and 13% of its input tokens. GPT-6-Luna ran about one
+  command per question and scored lower than one-shot (p = 0.029). Multi-turn
+  sends 2.0–7.9 times the one-shot input, because each command resends the
+  conversation.
+- **One-shot LORE 0.62.53 answers more questions right than Mem0** on 150
+  questions for every model, by 9–30 (outside the noise for four of six),
+  with 2,731 o200k tokens of evidence against Mem0's 223.
+- **Earlier run (LORE 0.62.50, seven models):** 45.8–56.2% against
+  74.6–96.2% for the full history and 5.8–6.4% with no memory; Mem0 scored
+  higher than LORE 0.62.50 where both ran.
