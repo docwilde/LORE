@@ -104,18 +104,18 @@ padded to 200,000 tokens. Six models answered: Sonnet 5.6, Opus 5.6, Haiku
 5.5, GPT-6.2-Sol, GPT-6-Luna and DeepSeek V4.1 Flash 1214, each also with its
 full history. Only the binary that builds LORE's evidence changed; the
 questions, prompts and scoring are the earlier runs'. Questions come from the
-[LEDGER](https://arxiv.org/abs/2611.20927) generator; some have no answer,
-and "don't know" is then right.
+[LEDGER](https://arxiv.org/abs/2611.20927) generator (Islam et al., 2026);
+some have no answer, and "don't know" is then right.
 [Method, tests and data](benchmark.md#lore-06253)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/ledger-0.62.53-dark.svg">
-  <img src="../assets/benchmark/ledger-0.62.53.svg" width="960" alt="Bar charts of accuracy per model, models sorted by LORE 0.62.53, with Mem0 (coding prompt), the same model's LORE 0.62.45 and its full history. On the 300 questions LORE 0.62.53 scores 86.0 to 93.7%, the full history 85.7 to 99.0% and Mem0 65.0 to 66.0%. On the 96 questions at 200,000 tokens LORE 0.62.53 scores 84.4 to 93.8%, the same as LORE 0.62.45 for five models, the full history 68.8 to 97.9% and Mem0 58.3 to 59.4%.">
+  <img src="../assets/benchmark/ledger-0.62.53.svg" width="960" alt="Bar charts of accuracy per model, models sorted by LORE 0.62.53, with Mem0 (coding prompt, 30 memories), the same model's LORE 0.62.45 and its full history. On the 300 questions LORE 0.62.53 scores 86.0 to 93.7%, the full history 85.7 to 99.0% and Mem0 65.3 to 66.7%. On the 96 questions at 200,000 tokens LORE 0.62.53 scores 84.4 to 93.8%, the same as LORE 0.62.45 for five models, the full history 68.8 to 97.9% and Mem0 58.3 to 61.5%.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/ledger-0.62.53-tokens-dark.svg">
-  <img src="../assets/benchmark/ledger-0.62.53-tokens.svg" width="960" alt="Bar charts of memory tokens per question by system, in o200k tokens. Short histories: LORE 0.62.53 304, Mem0 and Mem0g 139 to 194, LORE 0.62.45 376, LORE 0.62.44 316, full history 1,066. Long histories: 505, 177 to 260, 572, 365 and 10,481. At 200,000 tokens: 1,199, Mem0 185, 1,247, 641 and 199,372.">
+  <img src="../assets/benchmark/ledger-0.62.53-tokens.svg" width="960" alt="Bar charts of memory tokens per question by system, in o200k tokens. Short histories: LORE 0.62.53 304, Mem0 and Mem0g 139 to 194, LORE 0.62.45 376, LORE 0.62.44 316, full history 1,066. Long histories: 505, 177 to 439, 572, 365 and 10,481. At 200,000 tokens: 1,199, Mem0 185 and 522, 1,247, 641 and 199,372.">
 </picture>
 
 <details>
@@ -145,9 +145,11 @@ and "don't know" is then right.
   proof that they are equal. LORE leads by 18.8 points for Haiku 5.5 (7.9 to
   29.7) and by 12.9 for GPT-6-Luna (0.6 to 25.1, borderline and uncorrected). These questions shaped
   0.62.45.
-- **Against Mem0.** At 200,000 tokens Mem0 with the coding prompt scores
-  58.3–59.4% for all six models, 25–34 points below LORE 0.62.53. On the 300
-  it scores 65.0–66.0%, 21–28 points below.
+- **Against Mem0** with the coding prompt every model is far ahead with LORE:
+  21–28 points on the 300 questions and 25–34 at 200,000 tokens, with 10 or
+  30 memories per question. Giving Mem0 30 memories instead of 10 adds at most
+  2 right answers per model: it says "don't know" to 71–76 of the 220
+  questions that have an answer, LORE to 13–23.
 - **Tokens.** LORE 0.62.53 adds 304 o200k tokens per question on short
   histories and 505 on long ones, 71% and 95% fewer than the full history and
   12–19% fewer than LORE 0.62.45; at 200,000 tokens 1,199 against 199,372.
@@ -182,6 +184,7 @@ questions played no part in designing 0.62.45 or 0.62.53.
 | Mem0 | 139 | 185 | — |
 | Mem0g | 181 | 260 | — |
 | Mem0, coding prompt | 152 | 177 | 185 |
+| Mem0, coding prompt, 30 memories | 182 | 439 | 522 |
 | Mem0g, coding prompt | 194 | 257 | — |
 | Full history | 1,066 | 10,481 | 199,372 |
 
@@ -206,6 +209,19 @@ questions played no part in designing 0.62.45 or 0.62.53.
 | Opus 5.6, Mem0 | 59.4 | 48.0 | 80.0 |
 | DeepSeek V4.1 Flash 1214, Mem0 | 59.4 | 48.0 | 80.0 |
 
+| Model | 300 questions: Mem0, 10 | Mem0, 30 | LORE 0.62.53 | LORE vs Mem0, 30 | 200,000 tokens: Mem0, 10 | Mem0, 30 | LORE 0.62.53 | LORE vs Mem0, 30 |
+|---|---:|---:|---:|---|---:|---:|---:|---|
+| Opus 5.6 | 66.0 | 66.7 | 93.7 | 90 / 9 | 59.4 | 60.4 | 93.8 | 33 / 1 |
+| GPT-6.2-Sol | 65.0 | 65.3 | 92.7 | 92 / 10 | 58.3 | 59.4 | 91.7 | 32 / 1 |
+| Haiku 5.5 | 65.3 | 65.3 | 92.3 | 91 / 10 | 58.3 | 58.3 | 87.5 | 31 / 3 |
+| Sonnet 5.6 | 66.0 | 66.3 | 92.0 | 88 / 11 | 59.4 | 60.4 | 91.7 | 31 / 1 |
+| DeepSeek V4.1 Flash 1214 | 66.0 | 66.0 | 91.0 | 86 / 11 | 59.4 | 61.5 | 90.6 | 30 / 2 |
+| GPT-6-Luna | 65.0 | 65.3 | 86.0 | 80 / 18 | 59.4 | 59.4 | 84.4 | 27 / 3 |
+
+Accuracy in percent with Mem0 (coding prompt) at 10 and at 30 memories per
+question; the last column of each set: questions only LORE got right / only
+Mem0 at 30 (p < 0.0001 for every model).
+
 | LORE 0.62.53 against, all 300 | LORE 0.62.45 | LORE 0.62.44 | Full history |
 |---|---|---|---|
 | Opus 5.6 | 5 / 1, p = 0.22 | — | 1 / 17, p = 0.0001 |
@@ -215,7 +231,7 @@ questions played no part in designing 0.62.45 or 0.62.53.
 | DeepSeek V4.1 Flash 1214 | 5 / 3, p = 0.73 | — | 24 / 16, p = 0.27 |
 | GPT-6-Luna | 12 / 9, p = 0.66 | 17 / 8, p = 0.11 | 27 / 26, p = 1 |
 
-| LORE 0.62.53 against, 200,000 tokens | LORE 0.62.45 | Full history | Mem0, coding prompt |
+| LORE 0.62.53 against, 200,000 tokens | LORE 0.62.45 | Full history | Mem0, coding prompt, 10 memories |
 |---|---|---|---|
 | Opus 5.6 | 0 / 0, p = 1 | 1 / 5, p = 0.22 | 34 / 1, p < 0.0001 |
 | Sonnet 5.6 | 0 / 0, p = 1 | 3 / 6, p = 0.51 | 32 / 1, p < 0.0001 |
