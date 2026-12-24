@@ -9,13 +9,13 @@ tokens (o200k). This page reports two runs on all 500 questions.
   question twice: once from one `lore ask` (one-shot), and once by running
   `lore search`, `lore session` and `lore ask` themselves (multi-turn).
   Sonnet 5.6 and Opus 5.6 also answered with the full history; for the other
-  four models it is the earlier run's. Mem0 answered 150 of the questions. The numbers, and every verdict by question
-  id, are in
+  four models it is the earlier run's. Mem0 answered 150 of the questions.
+  The numbers, and every verdict by question id, are in
   [`benchmark/2026-12-longmemeval-0.62.53.json`](benchmark/2026-12-longmemeval-0.62.53.json).
 - **LORE 0.62.50, answered on 21–23 December 2026** (the
   [earlier run](#earlier-run-lore-06250)). Seven models answered from one
-  `lore ask`, with no memory and with the full history; Mem0 and three LORE
-  variants ran on parts of the questions. Its data is in
+  `lore ask` and with no memory, and six of them with the full history; Mem0
+  and three LORE variants ran on parts of the questions. Its data is in
   [`benchmark/2026-12-longmemeval.json`](benchmark/2026-12-longmemeval.json).
 
 LongMemEval tests recall from chats with an assistant, not coding work. LORE
