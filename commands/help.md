@@ -16,6 +16,7 @@ Show this reference card, formatted as below, nothing else:
 | `/lore:motd` | delta view: beliefs added 24h/7d, newest claims, pending |
 | `/lore:pending` | list staged proposals with judgment lines |
 | `/lore:approve` / `/lore:reject` | act on proposals (ids or `all`) |
+| `/lore-panel [beliefs\|pending\|memory\|tools]` | side panel beside the chat (Claude Code) |
 | `/lore:remember <fact>` | store a fact now (auto-picks scope) |
 | `/lore:filemap [path "purpose"]` | project file map (`path — purpose`): no args shows the table, args add an entry |
 | `/lore:ask <question>` | dialectic: synthesized, cited answer from beliefs |

@@ -221,7 +221,7 @@ applies with `/lore:approve`, archives unapplied with `/lore:reject`.
 `/lore:pending` marks these rows with the context that wrote them.
 
 One more caller may answer a review: a Claude Code plugin's child that was
-handed the terminal, as the [`lore-panel`](../lore-panel/README.md) plugin does.
+handed the terminal, as LORE's [side panel](panel.md) does.
 `lore approve <id>`, `lore reject <id>` and `lore belief decide <id>` accept it
 at their own `a`/`r`/`c` prompt when `AI_AGENT=claude-code_<v>_harness`, stdin
 and stderr are its controlling terminal, and no agent-shell, hook, Codex or omp

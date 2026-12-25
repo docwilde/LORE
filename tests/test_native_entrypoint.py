@@ -67,6 +67,24 @@ class NativeEntrypoint(unittest.TestCase):
         self.assertNotEqual(self.run_hook().returncode, 0)
         self.assertFalse((self.root / 'cache').exists())
 
+    def test_carrier_path_names_the_hooks_binary_and_never_builds(self):
+        def ask():
+            return subprocess.run([str(self.root / 'bin/lore'), 'carrier-path'],
+                                  env=self.env, capture_output=True, text=True)
+        for version in ('0.62.1', '0.63.2', ''):
+            with self.subTest(version=version):
+                self.carrier_version(version)
+                result = ask()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+                self.assertFalse((self.root / 'build-attempted').exists())
+        self.carrier_version('0.62.3')
+        self.assertEqual(ask().stdout, f'{self.carrier}\n')
+        override = self.root / 'override'
+        shutil.copy(self.carrier, override)
+        self.env['LORE_RS'] = str(override)
+        self.assertEqual(ask().stdout, f'{override}\n')
+
     def test_override_fails_closed_even_with_compatible_path_carrier(self):
         self.carrier_version('0.62.3')
         for override in (self.root / 'missing', self.root / 'bad'):

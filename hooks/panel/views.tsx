@@ -8,7 +8,7 @@ import type {
   Proposal,
   Tab,
   ToolRun,
-} from '../types'
+} from '../../types'
 import {
   PAGE,
   SCOPES,
@@ -355,7 +355,9 @@ function pendingList(ui: Elements, state: PanelState, act: Actions, width: numbe
         <Button key={`proposal:${row.pid}`} plain onPress={() => act.openProposal(row)}>
           <Box flexDirection="column" marginTop={1}>
             <Text dimColor wrap="truncate-end">
-              {row.kind} · {row.scope} · {row.action} · {row.created} · {row.writer}
+              {[row.kind, row.scope, row.action, row.created, row.writer]
+                .filter(part => part !== '')
+                .join(' · ')}
             </Text>
             <Text>{line(row.summary, clip(width))}</Text>
           </Box>

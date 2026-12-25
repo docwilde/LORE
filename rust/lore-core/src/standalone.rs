@@ -787,15 +787,19 @@ pub fn run(args: &[String]) -> Result<()> {
             if req.get("confidence").is_none() {
                 req["confidence"] = json!(0.8)
             }
+            // The store and a proposal call it the note of the evidence record.
+            if let Some(why) = req.as_object_mut().and_then(|fields| fields.remove("evidence")) {
+                req["note"] = why;
+            }
             if auth.may_write() {
                 crate::beliefs::insert(&cfg, &req, &auth)?
             } else {
                 let subject = req["subject"].as_str().ok_or(Error::InvalidRequest)?;
-                let pid = crate::gate::stage(
-                    &cfg,
-                    &scoped_belief_proposal(json!({"kind":"belief","claim":req["claim"],"confidence":req["confidence"],"cwd":req["cwd"]}), subject),
-                    &auth,
-                )?;
+                let mut item = json!({"kind":"belief","claim":req["claim"],"confidence":req["confidence"],"cwd":req["cwd"]});
+                if let Some(why) = req.get("note") {
+                    item["note"] = why.clone();
+                }
+                let pid = crate::gate::stage(&cfg, &scoped_belief_proposal(item, subject), &auth)?;
                 json!({"status":"staged","pid":pid})
             }
         }

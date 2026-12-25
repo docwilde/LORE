@@ -14,7 +14,7 @@ import type {
   Proposal,
   Review,
   ToolRun,
-} from '../types'
+} from '../../types'
 
 export const PAGE = 20
 
@@ -134,15 +134,26 @@ export function parseReply(stdout: string, op: ReadOp): unknown {
   throw new LoreError('lore-rs gave no reply.')
 }
 
-// The plugin's `carrier` option, over LORE_RS and PATH.
-let configured = ''
+// The path the plugin's launcher gave. A miss is not kept: it may be installed.
+let carrierPath = ''
 
-export function useCarrier(path: unknown) {
-  configured = typeof path === 'string' ? path : ''
-}
-
+/**
+ * The binary LORE's own hooks run, asked of the plugin's launcher: LORE_RS, then
+ * PATH, then the one the setup built. It builds nothing here.
+ */
 async function carrierBin($: EngineInterface): Promise<string> {
-  return configured || (await $.env.get('LORE_RS')) || 'lore-rs'
+  if (carrierPath !== '') return carrierPath
+  const launcher = `${$.plugin.root}/bin/lore`
+  const found = await $.process
+    .run([launcher, 'carrier-path'], { timeoutMs: 10000 })
+    .catch(() => null)
+  const path = found?.exitCode === 0 ? found.stdout.replace(/\n$/, '') : ''
+  if (!path.startsWith('/')) {
+    throw new LoreError('LORE has no matching lore-rs yet. Run /lore:setup once.')
+  }
+  carrierPath = path
+
+  return path
 }
 
 // What a pasted command needs to reach the same binary, store and skills.
@@ -150,16 +161,7 @@ export async function readCarrier(
   $: EngineInterface,
   cwd: string,
 ): Promise<Carrier> {
-  const named = await carrierBin($)
-  let bin = named
-  if (!named.includes('/')) {
-    // Another shell has another PATH, so name the binary this one resolves.
-    const found = await $.process
-      .run(['sh', '-c', 'command -v "$0"', named])
-      .catch(() => null)
-    const path = found?.exitCode === 0 ? found.stdout.trim() : ''
-    if (path.startsWith('/')) bin = path
-  }
+  const bin = await carrierBin($)
   const stdout = await bridge($, cwd, 'store_status_v1')
   const store = parseReply(stdout, 'store_status_v1')
 
@@ -179,9 +181,8 @@ async function run($: EngineInterface, args: string[], stdin?: string) {
       ...(stdin === undefined ? {} : { stdin }),
     })
   } catch {
-    throw new LoreError(
-      'Cannot run lore-rs. Install LORE, or set LORE_RS to the binary.',
-    )
+    carrierPath = '' // Moved or replaced since: look again next time.
+    throw new LoreError('Cannot run lore-rs. Press r to look for it again.')
   }
 }
 
@@ -452,9 +453,8 @@ function call(cwd: string, { bin, root, skills }: Carrier): string {
   if (root === '' || paths.some(one => reveal(one) !== one)) return ''
   const store = `LORE_ROOT=${quote(root)}`
   const extra = skills === '' ? '' : ` LORE_SKILLS_DIR=${quote(skills)}`
-  const binary = bin === 'lore-rs' ? bin : quote(bin)
 
-  return `cd ${quote(cwd)} && ${store}${extra} ${binary}`
+  return `cd ${quote(cwd)} && ${store}${extra} ${quote(bin)}`
 }
 
 /** `lore-rs approve` shows the whole proposal and asks a, r or c. */

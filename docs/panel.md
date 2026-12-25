@@ -1,17 +1,28 @@
-# lore-panel
+# Side panel in Claude Code
 
-A side panel for [LORE](../README.md) in Claude Code.
+The LORE plugin for Claude Code brings a side panel. It shows your beliefs,
+pending proposals, curated memory and tool evidence beside the chat, and lets
+you decide on a proposal or a belief without leaving the session.
 
 ```text
-/plugin install lore-panel@lore
 /lore-panel            # or: /lore-panel pending, memory, tools
 ```
 
-It needs a Claude Code build that loads plugin hooks modules, and `lore-rs` on
-`PATH` (`./task install`). Set `LORE_RS`, or the plugin's `carrier` option, to
-use another binary. In a fullscreen
-terminal of 110 columns or more the pane docks beside the chat; otherwise it
-sits above the prompt.
+![The panel beside the chat, open on the list of beliefs](../assets/panel/beliefs.png)
+
+In a fullscreen terminal of 110 columns or more the pane docks beside the chat;
+otherwise it sits above the prompt.
+
+There is nothing extra to install. The panel runs the `lore-rs` that LORE's
+hooks run: the one `LORE_RS` names, then the one on `PATH`, then the one
+`/lore:setup` built. It needs a Claude Code build that loads plugin hooks
+modules; it was tried with 2.1.300 and 2.1.358. An older Claude Code, 2.1.228
+for example, has no panel, and LORE's memory works there as before.
+
+Up to LORE 0.63.1 the panel was a plugin of its own, `lore-panel`. Claude Code
+removes that one after the marketplace has been updated.
+
+The pictures show a made-up project.
 
 ## What it shows
 
@@ -21,6 +32,18 @@ sits above the prompt.
 | Pending | Global and current-project proposals. A row opens every field of the proposal, with its JSON type, and its digest. |
 | Memory | Curated facts for the user, this project and this machine, with the cap in use. |
 | Tool evidence | This project's recorded tool calls and their outcomes, newest first. A belief also lists the calls linked to it. |
+
+A belief, with what it rests on:
+
+![One belief with its two evidence records](../assets/panel/belief.png)
+
+Curated memory of the project, with the share of the cap in use:
+
+![The memory tab with three facts of the project](../assets/panel/memory.png)
+
+Recorded tool calls and how they ended:
+
+![The tool evidence tab with successful and failed commands](../assets/panel/tools.png)
 
 ## Keys
 
@@ -40,10 +63,16 @@ Press `ctrl+x tab` or click the pane to give it the keyboard.
 
 ## Deciding
 
+A proposal opens with every field as it is stored:
+
+![A pending proposal, opened for review](../assets/panel/review.png)
+
 `d` hands the terminal to `lore-rs`, which shows the proposal or the belief
 again and asks `a`, `r` or `c`. You type the answer and press Enter. The panel
 never answers: it names what to ask about, then reads what became of it. A
 failure stays on screen until you press Enter.
+
+![lore-rs shows the proposal again and asks for a, r or c](../assets/panel/decide.png)
 
 `lore-rs` accepts this from a Claude Code plugin only on a real terminal and only
 at its own prompt. A marked agent shell stays refused. Like the rest of LORE's
@@ -53,8 +82,8 @@ and a claim that changed meanwhile is refused.
 
 The `lore-rs` prompt prints the whole proposal and, for memory, the current
 entries above it. Where your terminal cannot scroll back (mosh), read a long
-proposal in the pane before pressing `d`. Most tool evidence rows show the tool
-and its outcome only.
+proposal in the pane before pressing `d`. A tool call shows its command once its
+session is indexed; before that, only the tool and its outcome.
 
 Where the terminal cannot be handed over (a remote client, a headless session,
 Windows) or `lore-rs` is older than this panel, the panel shows the command and
@@ -73,10 +102,12 @@ copies.
 ## Development
 
 ```sh
-claude plugin validate lore-panel
-claude plugin test lore-panel
-claude --plugin-dir lore-panel
+claude plugin validate .
+claude plugin test .
+claude --plugin-dir .
 ```
 
-To try it against a throwaway store, start Claude Code with `LORE_ROOT` set to
-an empty directory and `LORE_DISABLE_SYNC=1`.
+The module is `hooks/panel/register.tsx`, named by `hooks/hooks.json` beside the
+command hooks. If it fails to load, the command hooks still run. To try it
+against a throwaway store, start Claude Code with `LORE_ROOT` set to an empty
+directory and `LORE_DISABLE_SYNC=1`.
