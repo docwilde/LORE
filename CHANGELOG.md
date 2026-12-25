@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.63.1 — 2026-12-25
+
+**Moving a project in parts**
+
+- Fix **`lore project move`** answering `match_not_found` when run again for a project of which only file-map entries
+  were left, because the target's file map was full the first time.
+- **`lore doctor`** keeps such a project under `synced_without_checkout`. Its `project_key` is `null`, since the name
+  already belongs to the target.
+
+**Not covered**
+
+- `--dry-run` counts every entry and does not check whether the target has room for them.
+
 ## 0.63.0 — 2026-12-25
 
 **Upgrade**

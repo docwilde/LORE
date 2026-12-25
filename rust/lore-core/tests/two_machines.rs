@@ -2,7 +2,8 @@
 //! must read, review and end up with.
 #![cfg(unix)]
 use lore_core::{
-    beliefs, config, config::Config, filemap, gate, gate::Authority, memory, pending, store, sync_apply, Core,
+    beliefs, config, config::Config, filemap, gate, gate::Authority, memory, pending, standalone_ops, store,
+    sync_apply, Core,
 };
 use serde_json::{json, Value};
 use std::{
@@ -86,6 +87,11 @@ impl Machine {
     }
     fn map(&self) -> Vec<String> {
         memory::read_entries(&filemap::path(&self.cfg, &self.slug()).unwrap()).unwrap()
+    }
+    /// What `lore doctor` lists as filed under no checkout.
+    fn waiting(&self) -> Vec<Value> {
+        let doctor: Value = serde_json::from_str(&self.lore(&["doctor"], "")).unwrap();
+        doctor["synced_without_checkout"].as_array().unwrap().clone()
     }
     fn believe(&self, claim: &str) -> i64 {
         let auth = Authority::Interactive { agent: "fixture".into(), engine: "claude".into() };
@@ -226,6 +232,40 @@ fn data_that_came_before_the_checkout_is_named_and_can_be_moved_into_it() {
     there.remember("Answer from the other side");
     let own = there.sent();
     assert_eq!(own.last().unwrap()["project_key"], REMOTE);
+}
+
+#[test]
+fn what_a_full_file_map_leaves_behind_stays_listed_and_can_be_moved_later() {
+    let (here, mut there) = (Machine::new("work/fixture"), Machine::new("src/fixture"));
+    here.session("claude");
+    // No memory: its folder would name the project after the move as well.
+    here.lore(&["filemap", "add", "src/lib.rs", "Entry point"], "");
+    there.receive(&here.sent());
+    let waiting = there.waiting();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    let slug = waiting[0]["slug"].as_str().unwrap().to_owned();
+    let request = json!({"cwd":there.checkout,"old":slug,"new":there.checkout});
+    let person = Authority::Interactive { agent: "fixture".into(), engine: "claude".into() };
+    let room = there.cfg.filemap_cap;
+    there.cfg.filemap_cap = 4;
+    let partial = standalone_ops::relocate(&there.cfg, &request, &[], &person).unwrap();
+    assert_eq!((&partial["filemap"], &partial["partial"]), (&json!(0), &json!(true)), "{partial}");
+    assert_eq!(partial["left"][0]["error"], "over_cap");
+    // Only the file map still names the project here, and sync no longer does.
+    let waiting = there.waiting();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(
+        waiting[0],
+        json!({"slug":slug,"project_key":null,"memory":0,"filemap":1,"beliefs":0})
+    );
+    there.cfg.filemap_cap = room;
+    let moved = standalone_ops::relocate(&there.cfg, &request, &[], &person).unwrap();
+    assert_eq!((&moved["filemap"], &moved["partial"]), (&json!(1), &json!(false)), "{moved}");
+    assert_eq!(there.map(), ["src/lib.rs — Entry point"]);
+    assert!(there.waiting().is_empty());
+    // The checkout still goes by its remote.
+    there.remember("Answer from the other side");
+    assert_eq!(there.sent().last().unwrap()["project_key"], REMOTE);
 }
 
 #[test]

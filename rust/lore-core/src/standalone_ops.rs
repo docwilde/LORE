@@ -900,13 +900,24 @@ pub fn derive_graph(cfg: &Config, req: &Value) -> Result<Value> {
         json!({"claims":count,"proposed":edges.len().min(limit),"written":written,"reasserted":reasserted,"dropped":bad}),
     )
 }
+/// Projects with curated memory or a file map. One can have only the latter,
+/// after a move whose file map did not fit for example.
+fn curated(cfg: &Config) -> Result<BTreeSet<String>> {
+    let memory = names(&cfg.root.join("projects"))?;
+    let maps = names(&cfg.root.join("filemap"))?;
+    Ok(memory
+        .iter()
+        .filter_map(|name| name.to_str())
+        .chain(maps.iter().filter_map(|name| name.to_str()?.strip_suffix(".md")))
+        .filter(|slug| config::valid_slug(slug))
+        .map(str::to_owned)
+        .collect())
+}
 fn known(cfg: &Config, conn: &Connection) -> Result<BTreeSet<String>> {
-    let mut out = BTreeSet::new();
-    for dir in [cfg.root.join("projects"), cfg.projects.clone()] {
-        for name in names(&dir)? {
-            if let Some(s) = name.to_str().filter(|s| config::valid_slug(s)) {
-                out.insert(s.into());
-            }
+    let mut out = curated(cfg)?;
+    for name in names(&cfg.projects)? {
+        if let Some(s) = name.to_str().filter(|s| config::valid_slug(s)) {
+            out.insert(s.into());
         }
     }
     let mut stmt=conn.prepare("SELECT substr(subject,9) FROM beliefs WHERE subject LIKE 'project:%' UNION SELECT project FROM sessions WHERE project IS NOT NULL UNION SELECT slug FROM sync_projects LIMIT 10001")?;
@@ -953,23 +964,34 @@ fn resolve(raw: &str, known: &BTreeSet<String>) -> Result<String> {
     }
 }
 /// Folders that sync made for projects it knew no checkout of. No session reads
-/// them until `lore project move` files them under the checkout.
+/// them until `lore project move` files them under the checkout. That takes the
+/// key along, so what a move could not file has none.
 pub(crate) fn synced_without_checkout(cfg: &Config, conn: &Connection) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(
         "SELECT project_key,slug,(SELECT count(*) FROM beliefs WHERE subject='project:'||slug)
          FROM sync_projects WHERE slug LIKE 'sync-%' ORDER BY slug LIMIT 1000",
     )?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut rest = curated(cfg)?;
+    rest.retain(|slug| slug.starts_with("sync-") && !rows.iter().any(|row| row.1 == *slug));
+    for slug in rest {
+        let beliefs = conn.query_row(
+            "SELECT count(*) FROM beliefs WHERE subject='project:'||?",
+            [&slug],
+            |r| r.get(0),
+        )?;
+        rows.push((None, slug, beliefs));
+    }
     let mut waiting = Vec::new();
     for (key, slug, beliefs) in rows {
         let memory = memory::read_entries(&Scope::Project.path(cfg, &slug)?)?.len();
         let filemap = memory::read_entries(&crate::filemap::path(cfg, &slug)?)?.len();
         if memory + filemap > 0 || beliefs > 0 {
-            waiting.push(json!({"slug":slug,"project_key":crate::scrub::scrub(&key)?,"memory":memory,"filemap":filemap,"beliefs":beliefs}));
+            waiting.push(json!({"slug":slug,"project_key":key.map(|key|crate::scrub::scrub(&key)).transpose()?,"memory":memory,"filemap":filemap,"beliefs":beliefs}));
         }
     }
     Ok(waiting)
