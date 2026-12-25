@@ -2,3 +2,6 @@ __pycache__/
 dist/
 *.egg-info/
 /target/
+# Written by Claude Code when it loads the plugin from this folder.
+/.claude-plugin/types/
+/tsconfig.json

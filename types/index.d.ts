@@ -118,6 +118,6 @@ export type PanelState = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'lore-panel': { panel: Shaped<PanelState> }
+    lore: { panel: Shaped<PanelState> }
   }
 }

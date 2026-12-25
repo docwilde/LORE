@@ -676,6 +676,31 @@ fn reset_dry_run_reports_the_plan_and_changes_nothing() {
     assert_eq!(rows(), [0, 1, 1, 1]);
 }
 #[test]
+fn the_evidence_given_with_a_belief_is_kept_on_each_record() {
+    let (temp, cfg) = config();
+    let run = |args: &[&str]| -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
+            .args(args)
+            .current_dir(temp.path())
+            .env_clear()
+            .env("HOME", temp.path())
+            .env("LORE_ROOT", &cfg.root)
+            .env("LORE_WRITE_GATE", "off")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let claim = "The fixture build needs two jobs";
+    for why in ["It ran out of memory with four", "CI failed the same way"] {
+        run(&["belief", "add", claim, "--evidence", why]);
+    }
+    run(&["belief", "add", claim]);
+    let shown = run(&["belief", "show", "1"]);
+    let notes: Vec<_> = shown["evidence"].as_array().unwrap().iter().map(|row| &row["note"]).collect();
+    assert_eq!(notes, ["It ran out of memory with four", "CI failed the same way", ""]);
+}
+#[test]
 fn detached_project_belief_is_staged_only_for_its_project() {
     let (temp, cfg) = config();
     let own = temp.path().join("own");
@@ -684,6 +709,7 @@ fn detached_project_belief_is_staged_only_for_its_project() {
     std::fs::create_dir(&foreign).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
         .args(["belief", "add", "--cwd", own.to_str().unwrap(), "scoped fixture claim"])
+        .args(["--evidence", "Seen in the fixture run"])
         .env_clear()
         .env("HOME", temp.path())
         .env("LORE_ROOT", &cfg.root)
@@ -696,6 +722,7 @@ fn detached_project_belief_is_staged_only_for_its_project() {
     let reviewed = lore_core::pending::review(&cfg, &json!({"cwd":own,"pid":pid})).unwrap();
     let item: Value = serde_json::from_str(reviewed["raw"].as_str().unwrap()).unwrap();
     assert_eq!(item["project"], lore_core::config::project_slug(&own));
+    assert_eq!(item["note"], "Seen in the fixture run");
     assert!(lore_core::pending::list(&cfg, &json!({"cwd":foreign.clone()})).unwrap().as_array().unwrap().is_empty());
     assert_eq!(lore_core::pending::review(&cfg, &json!({"cwd":foreign,"pid":pid})), Err(lore_core::Error::Untrusted));
 }

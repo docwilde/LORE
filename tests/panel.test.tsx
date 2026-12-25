@@ -3,7 +3,7 @@ import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const PANE = {
-  plugin: 'lore-panel',
+  plugin: 'lore',
   surface: 'terminal',
   component: 'Pane',
   requestId: 'lore-panel',
@@ -120,7 +120,7 @@ function engine(on: On, replies = REPLIES, first?: (e: Run) => unknown) {
   on('process.run', (_, e) => {
     const special = first?.(e)
     if (special !== undefined) return special as ReturnType<typeof ran>
-    if (e.argv[0] === 'sh') return ran('/opt/lore/bin/lore-rs\n')
+    if (e.argv[1] === 'carrier-path') return ran('/opt/lore/bin/lore-rs\n')
     if (e.argv[1] === 'status') {
       calls.push({ argv: e.argv, op: 'status' })
 
@@ -210,13 +210,37 @@ test('a carrier that refuses is reported in words', async ($, on) => {
   on('ui.scroll', () => ({}))
   on('session.cwd', () => ({ value: CWD }))
   on('env.get', () => ({ value: undefined }))
-  on('process.run', () =>
-    ran('{"type":"hello","proto":1}\n{"type":"reply","id":1,"ok":false,"error":"unavailable_operation"}\n'),
+  on('process.run', (_, e) =>
+    e.argv[1] === 'carrier-path'
+      ? ran('/opt/lore/bin/lore-rs\n')
+      : ran('{"type":"hello","proto":1}\n{"type":"reply","id":1,"ok":false,"error":"unavailable_operation"}\n'),
   )
   await $.command.run(typed(''))
   const ui = await $.ui.mount(PANE)
 
   expect(await ui.find({ type: 'Text', text: /too old/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the panel runs the binary the plugin launcher names, and asks for it once it is there', async ($, on) => {
+  let isInstalled = false
+  const launchers: string[] = []
+  const { calls } = engine(on, REPLIES, e => {
+    if (e.argv[1] !== 'carrier-path') return undefined
+    launchers.push(e.argv[0]!)
+
+    return isInstalled ? undefined : { value: { ...ran('').value, exitCode: 1 } }
+  })
+  await $.command.run(typed(''))
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /Run \/lore:setup once/ })).toBeDefined()
+  expect(calls).toEqual([])
+
+  isInstalled = true
+  await $.command.run(typed(''))
+  expect(await ui.find({ key: 'belief:7' })).toBeDefined()
+  for (const one of launchers) expect(one).toMatch(/^\/.*\/bin\/lore$/)
+  expect(new Set(calls.map(({ argv }) => argv[0]))).toEqual(new Set(['/opt/lore/bin/lore-rs']))
   await ui.unmount()
 })
 

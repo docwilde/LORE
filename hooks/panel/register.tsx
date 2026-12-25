@@ -8,7 +8,7 @@ import type {
   Proposal,
   Tab,
   ToolRun,
-} from '../types'
+} from '../../types'
 import {
   LoreError,
   PAGE,
@@ -26,7 +26,6 @@ import {
   toFacts,
   toProposals,
   toReview,
-  useCarrier,
 } from './lore'
 import { panel } from './views'
 import type { Actions } from './views'
@@ -63,7 +62,7 @@ const START: PanelState = {
 
 // Change the tag when PanelState changes: it declines what an earlier version
 // stored, which outlives a reload.
-const view = atom({ plugin: 'lore-panel', key: 'panel' } as const, START, {
+const view = atom({ plugin: 'lore', key: 'panel' } as const, START, {
   shape: 'panel-5',
 })
 
@@ -427,9 +426,7 @@ async function open($: EngineInterface, tab: Tab | null) {
 
 const TABS: readonly string[] = ['beliefs', 'pending', 'memory', 'tools']
 
-export const register: Register = (on, options) => {
-  useCarrier(options.carrier)
-
+export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'lore-panel',

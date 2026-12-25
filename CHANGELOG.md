@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.63.2 — 2026-12-25
+
+**Upgrade**
+
+- The separate `lore-panel` plugin is gone. Claude Code removes it at the first start after
+  `/plugin marketplace update lore`; its `carrier` option is replaced by `LORE_RS`.
+
+**Side panel in the LORE plugin**
+
+- **`/lore-panel`** comes with the Claude Code plugin: beliefs, pending proposals, memory and tool evidence beside the
+  chat, with [a guide and screenshots](docs/panel.md).
+- The panel runs the same `lore-rs` as the hooks, also when it is not on `PATH`. `bin/lore carrier-path` names it and
+  builds nothing.
+- An older Claude Code without plugin panels ignores the module, and one that fails to load leaves the hooks running.
+
+**Beliefs**
+
+- Fix **`lore belief add --evidence`**, which dropped the text. It is now the note of the evidence record, also for a
+  belief that waits for approval.
+
+**Not covered**
+
+- Evidence given before this version cannot be restored.
+
 ## 0.63.1 — 2026-12-25
 
 **Moving a project in parts**

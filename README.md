@@ -152,20 +152,14 @@ directory. Store paths and identity remain process configuration. Saved credenti
 
 ### Side panel in Claude Code
 
-`lore-panel` is an optional second plugin from the same marketplace. It puts
-your beliefs, pending proposals, curated memory and tool evidence in a pane
-beside the chat.
+`/lore-panel` opens your beliefs, pending proposals, curated memory and tool
+evidence beside the chat. It is part of the plugin.
 
-```text
-/plugin install lore-panel@lore
-/lore-panel
-```
+<p align="center"><img src="assets/panel/beliefs.png" width="820" alt="LORE's side panel in Claude Code: a list of beliefs with confidence and evidence count beside the chat"></p>
 
-The panel needs a Claude Code build that loads plugin hooks modules, and
-`lore-rs` on `PATH` (`./task install` from a checkout) or named by `LORE_RS`.
-
-Press `d` on a proposal or a belief and `lore-rs` asks you in place. See
-[the panel guide](lore-panel/README.md).
+Press `d` on a proposal or a belief and `lore-rs` asks you in place. The panel
+needs a Claude Code build that loads plugin hooks modules; older ones run LORE
+without it. See [the panel guide](docs/panel.md) for every view and key.
 
 ### Codex
 

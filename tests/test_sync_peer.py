@@ -1188,7 +1188,7 @@ class ServingIsOptIn(unittest.TestCase):
         the hooks or the slash commands reaches it, this fails."""
         callers = []
         for path in sorted(REPO_ROOT.glob("lore_core/*.py")) + \
-                sorted(REPO_ROOT.glob("hooks/*")) + \
+                sorted(p for p in REPO_ROOT.glob("hooks/**/*") if p.is_file()) + \
                 sorted(REPO_ROOT.glob("commands/*")):
             text = path.read_text(encoding="utf-8", errors="replace")
             for needle in ("peer_server(", "serve_forever(", "cmd_sync_serve"):

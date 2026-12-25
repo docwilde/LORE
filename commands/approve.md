@@ -12,8 +12,8 @@ proposals require another review.
 
 Ask the user for the exact decision. DOXA's pending submenu applies the reviewed
 snapshot with A or Enter. A human using the native CLI can approve the reviewed
-ID from a terminal. In Claude Code the `lore-panel` plugin opens the same prompt
-in place (`d`). Detached/model callers cannot grant themselves human-review
+ID from a terminal. In Claude Code the side panel (`/lore-panel`) opens the same
+prompt in place (`d`). Detached/model callers cannot grant themselves human-review
 authority. For an already reviewed terminal request, the explicit form is
 `lore approve <id> --expected '{"sha256":"...","inode":...}'`.
 

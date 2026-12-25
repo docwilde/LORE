@@ -47,12 +47,18 @@ matches() {
        (length(a[3]) == length(r[3]) && ("x" a[3]) >= ("x" r[3]))))
   }'
 }
+# `carrier-path` names the binary instead of running it: the panel starts it.
+run() {
+  if [ "${2:-}" != carrier-path ]; then exec "$@"; fi
+  case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$(pwd -P)" "$1" ;; esac
+  exit 0
+}
 if [ -n "${LORE_RS:-}" ]; then
   matches "$LORE_RS" || { printf 'LORE_RS must name a compatible native LORE carrier (required %s).\n' "$version" >&2; exit 1; }
-  exec "$LORE_RS" "$@"
+  run "$LORE_RS" "$@"
 fi
 candidate=$(command -v lore-rs || :)
-if [ -n "$candidate" ] && matches "$candidate"; then exec "$candidate" "$@"; fi
+if [ -n "$candidate" ] && matches "$candidate"; then run "$candidate" "$@"; fi
 cache=${LORE_NATIVE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lore/native}
 case "$cache" in /*) : ;; *) printf 'LORE native cache must be absolute.\n' >&2; exit 1 ;; esac
 [ ! -L "$cache" ] || { printf 'LORE native cache must not be a symlink.\n' >&2; exit 1; }
@@ -60,8 +66,8 @@ case "$cache" in /*) : ;; *) printf 'LORE native cache must be absolute.\n' >&2;
 fingerprint=$({ find "$root/rust/lore-core/src" -type f -exec sha256sum {} +; sha256sum "$root/Cargo.toml" "$root/rust/lore-core/Cargo.toml" "$root/Cargo.lock"; } | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
 target=$cache/$fingerprint
 binary=$target/release/lore-rs
-if matches "$binary"; then exec "$binary" "$@"; fi
-if [ "${1:-}" = hook ] || { [ "${1:-}" = tool-evidence ] && [ "${2:-}" = hook ]; }; then
+if matches "$binary"; then run "$binary" "$@"; fi
+if [ "${1:-}" = hook ] || [ "${1:-}" = carrier-path ] || { [ "${1:-}" = tool-evidence ] && [ "${2:-}" = hook ]; }; then
   printf 'LORE native carrier is not installed; run the LORE setup command once.\n' >&2
   exit 1
 fi
