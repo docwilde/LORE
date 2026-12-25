@@ -86,11 +86,11 @@ On LongMemEval_S, a public benchmark of recall from chats with an assistant,
 LORE 0.62.53 scored 71.6–88.0% across six models with one `lore ask` per
 question and 67.4–98.8% when the model ran `lore` itself (LORE 0.62.50:
 45.8–56.2%). For four of the six models, the model running `lore` showed no
-significant difference from the same model with the full history, at
-9–21% of its tokens (o200k); one-shot LORE stayed below the full history for
-five of six. On 150 of the questions, one-shot LORE 0.62.53 answered more right than
-Mem0 for every model, outside the noise for four of six
-([LongMemEval](docs/benchmark-longmemeval.md)).
+significant difference from the same model with the full history, at 9–21%
+of its tokens (o200k); plain keyword search of the same size scored
+70.8–82.6%, below one-shot LORE for four models, and Mem0 64.0–77.2% at 30
+memories. LORE's learned beliefs made no measurable difference on this chat
+benchmark ([LongMemEval](docs/benchmark-longmemeval.md)).
 
 On 2 of LoCoMo's 10 conversations, 233 questions about long conversations
 between two people (not a LoCoMo score; a run on all 10 is under way), LORE
