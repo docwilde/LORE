@@ -2,8 +2,8 @@
 
 Three benchmarks: [LongMemEval](#longmemeval), recall from chats with an
 assistant; [LoCoMo](#locomo), recall from long conversations between two
-people (2 of its 10 conversations so far); and [LEDGER](#ledger), facts that
-changed over earlier coding sessions.
+people; and [LEDGER](#ledger), facts that changed over earlier coding
+sessions.
 
 ## LongMemEval
 
@@ -52,47 +52,49 @@ all 500 too.
 
 ## LoCoMo
 
-Six models answered **233 questions from 2 of LoCoMo's 10 conversations**, a
+Six models answered **1,540 questions on all 10 conversations of LoCoMo**, a
 public benchmark of recall from long conversations between two people
 (categories 1–4, without the adversarial category), in five ways: with LORE
 0.62.53 from one `lore ask` (one-shot) and by running `lore` themselves
 (multi-turn), with the full conversation, and with Mem0 at 10 and at 30
-memories per speaker. This is not a LoCoMo score; a run on all 10
-conversations is under way.
+memories per speaker.
 [Method, all results and limits](benchmark-locomo.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/locomo-0.62.53-dark.svg">
-  <img src="../assets/benchmark/locomo-0.62.53.svg" width="900" alt="Bar chart of accuracy on 233 questions from 2 of LoCoMo's 10 conversations for six models: Mem0 at 30 memories per speaker 54.5 to 70.8%, LORE 0.62.53 one-shot 67.0 to 81.5%, multi-turn 82.4 to 97.4%, full history 70.0 to 97.0%.">
+  <img src="../assets/benchmark/locomo-0.62.53.svg" width="900" alt="Bar chart of accuracy on LoCoMo's 10 conversations, 1,540 questions, for six models: Mem0 at 30 memories per speaker 54.9 to 72.1%, LORE 0.62.53 one-shot 64.4 to 76.6%, multi-turn 81.2 to 96.0%, full history 70.4 to 95.3%.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/locomo-0.62.53-tokens-dark.svg">
-  <img src="../assets/benchmark/locomo-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question on 2 of LoCoMo's 10 conversations: full history 14,890; Mem0 at 30 memories per speaker 1,880 and at 10 per speaker 812; LORE one-shot 1,311; LORE multi-turn 5,910 to 13,307 by model.">
+  <img src="../assets/benchmark/locomo-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question on LoCoMo's 10 conversations: full history 20,533; Mem0 at 30 memories per speaker 1,898 and at 10 per speaker 812; LORE one-shot 1,309; LORE multi-turn 7,299 to 16,231 by model.">
 </picture>
 
 <details>
 <summary>What the numbers show</summary>
 
-- **Multi-turn LORE scores 82.4–97.4%,** 15.5–17.2 points above one-shot for
-  every model, at 40–89% of the full history's o200k tokens. Its lead over
-  the full history (70.0–97.0%) is significant only for Haiku 5.5 (82.4%
-  against 70.0%); for the other five the two are within 0.4–5.2 points.
-- **One-shot LORE scores 67.0–81.5%** with 1,311 o200k tokens per question,
-  9% of the full history's 14,890, and stays below the full history for five
-  of six models.
+- **Multi-turn LORE scores 81.2–96.0%,** 15.6–19.9 points above one-shot for
+  every model, at 36–79% of the full history's o200k tokens. Its lead over
+  the full history (70.4–95.3%) is significant only for Haiku 5.5 (81.2%
+  against 70.4%, in all 10 conversations); for the other five the two are
+  within 1.2 points, and for GPT-6.2-Sol the full history is ahead.
+- **One-shot LORE scores 64.4–76.6%** with 1,309 o200k tokens per question,
+  6% of the full history's 20,533, and stays below the full history for every
+  model, by 6.0–18.8 points.
 - **Mem0 at 30 memories per speaker,** its own published depth, scores
-  3.4–9.0 points better than at 10 (not significantly for Haiku 5.5 and
-  GPT-6-Luna); **LORE one-shot is still 10.7–18.5 points ahead** for every
-  model, with fewer tokens (1,311 against 1,880). Mem0 ran with gpt-4.1-mini,
-  without its graph and without its own answer prompt.
+  4.9–10.1 points better than at 10; **LORE one-shot is 4.5–11.4 points
+  ahead** for every model, with fewer tokens (1,309 against 1,898). The lead
+  is smallest for Opus 5.6 and Sonnet 5.6, where Mem0 is ahead in 2 and 3 of
+  the 10 conversations, and on multi-hop questions Mem0 at 30 is slightly
+  ahead (60.6% against 57.7% on average). Mem0 ran with gpt-4.1-mini, without its graph and without its own
+  answer prompt.
 - **This measures LORE's session search:** its review kept one belief for one
-  conversation and none for the other.
-- **Only two conversations,** and questions within a conversation are not
-  independent: the sign tests behind these statements are descriptive. The
-  histories are short (about 14,900 o200k tokens), and LoCoMo has been public
-  since 2024. The judge is gpt-4o-2024-08-06 with Mem0's LoCoMo prompt.
-  LoCoMo: Maharana et al., ACL 2024, CC BY-NC 4.0.
+  conversation and none for the other nine.
+- **Limits.** Questions within a conversation are not independent, so the
+  method page also tests with the 10 conversations as units. The histories are
+  short (about 20,500 o200k tokens), and LoCoMo has been public since 2024.
+  The judge is gpt-4o-2024-08-06 with Mem0's LoCoMo prompt. LoCoMo: Maharana
+  et al., ACL 2024, CC BY-NC 4.0.
 
 </details>
 

@@ -92,12 +92,13 @@ of its tokens (o200k); plain keyword search of the same size scored
 memories. LORE's learned beliefs made no measurable difference on this chat
 benchmark ([LongMemEval](docs/benchmark-longmemeval.md)).
 
-On 2 of LoCoMo's 10 conversations, 233 questions about long conversations
-between two people (not a LoCoMo score; a run on all 10 is under way), LORE
-0.62.53 scored 82.4–97.4% across the same six models when the model ran
-`lore` itself and 67.0–81.5% with one `lore ask`, against 70.0–97.0% for the
-full history and 54.5–70.8% for Mem0 at 30 memories per speaker
-([LoCoMo](docs/benchmark-locomo.md)).
+On LoCoMo, 1,540 questions about 10 long conversations between two people
+(without the adversarial category), LORE 0.62.53 scored 81.2–96.0% across the
+same six models when the model ran `lore` itself, at 36–79% of the full
+history's tokens, and 64.4–76.6% with one `lore ask`, at 6%. The full history
+scored 70.4–95.3%, significantly different from the model running `lore` only
+for Haiku 5.5, where LORE is ahead; Mem0 scored 54.9–72.1% at 30 memories per
+speaker ([LoCoMo](docs/benchmark-locomo.md)).
 
 On LEDGER, a synthetic benchmark of 300 questions about facts that changed
 over coding sessions, LORE 0.62.53 scored 86.0–93.7% across six models
