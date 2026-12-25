@@ -9,7 +9,9 @@ tokens (o200k). This page reports two runs on all 500 questions.
   question twice: once from one `lore ask` (one-shot), and once by running
   `lore search`, `lore session` and `lore ask` themselves (multi-turn).
   Sonnet 5.6 and Opus 5.6 also answered with the full history; for the other
-  four models it is the earlier run's. Mem0 answered 150 of the questions.
+  four models it is the earlier run's. Mem0 answered every question too, from
+  10 and from 30 memories, and two more arms take LORE apart: plain keyword
+  search (BM25) and LORE one-shot without its beliefs.
   The numbers, and every verdict by question id, are in
   [`benchmark/2026-12-longmemeval-0.62.53.json`](benchmark/2026-12-longmemeval-0.62.53.json).
 - **LORE 0.62.50, answered on 21–23 December 2026** (the
@@ -25,7 +27,7 @@ was built for coding sessions. See the [limits](#limits).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53, one-shot and multi-turn, and the same model's full history. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%. Full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
+  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models, sorted by multi-turn: Mem0 at 30 memories 64.0 to 77.2%, keyword search (BM25) 70.8 to 82.6%, LORE 0.62.53 one-shot 71.6 to 88.0%, multi-turn 67.4 to 98.8%, and the same model's full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
 </picture>
 
 - **One `lore ask` of LORE 0.62.53 scores 71.6–88.0%,** against 45.8–56.2%
@@ -51,32 +53,52 @@ was built for coding sessions. See the [limits](#limits).
   their full history (8 against 39 and 37 against 73).
 - **One-shot is clearly below the full history** for every model but
   GPT-6-Luna (p ≤ 0.00013; GPT-6-Luna 42 against 57, p = 0.16).
+- **Plain keyword search of the same size scores 70.8–82.6%,** and one-shot
+  LORE beats it for four of the six models. Mem0 scores 65.6–74.0% from 10
+  memories and 64.0–77.2% from 30, below both for every model. See
+  [what LORE's parts add](#what-lores-parts-add) and
+  [against Mem0](#against-mem0).
 - **One-shot sends 97.1% fewer tokens than the full history:** 3,017 o200k
   tokens per question against 103,705, the same for every model. Multi-turn
   sends 3.2–7.0 times as many as one-shot, because every model call resends
   the conversation, and 79.5–90.6% fewer than the full history. See
   [tokens](#tokens-per-question).
 - **The 448 questions not seen before the runs** give the same picture: every
-  arm of this run within 0.8 points of its score on all 500.
+  arm of this run within 1.0 points of its score on all 500, Mem0 at 10
+  memories within 1.5.
 
-| Model | One-shot | Multi-turn | Full history | One-shot, 448 unseen | Multi-turn, 448 unseen | Full history, 448 unseen | LORE 0.62.50, earlier run |
+| Model | Mem0, 10 memories | Mem0, 30 memories | Keyword search (BM25) | LORE one-shot | LORE multi-turn | Full history | LORE 0.62.50, earlier run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Sonnet 5.6 | 86.4% (432) | 98.0% (490) | 97.2% (486) | 86.2% (386) | 97.8% (438) | 97.1% (435) | 55.4% (277) ² |
-| Opus 5.6 | 88.0% (440) | 98.8% (494) | 98.8% (494) | 87.5% (392) | 98.7% (442) | 98.7% (442) | 56.2% (281) ² |
-| Haiku 5.5 | 75.6% (378) | 82.8% (414) | 83.4% (417) ¹ | 75.2% (337) | 82.4% (369) | 83.0% (372) ¹ | 45.8% (229) |
-| GPT-6.2-Sol | 83.6% (418) | 87.6% (438) | 93.8% (469) | 83.3% (373) | 86.8% (389) | 93.3% (418) | 53.6% (268) |
-| GPT-6-Luna | 71.6% (358) | 67.4% (337) | 74.6% (373) | 71.0% (318) | 67.9% (304) | 73.7% (330) | 45.8% (229) |
-| DeepSeek V4.1 Flash 1214 | 79.6% (398) | 90.8% (454) | 89.2% (446) | 79.7% (357) | 90.4% (405) | 89.5% (401) | 49.4% (247) |
+| Sonnet 5.6 | 72.4% (362) | 74.0% (370) | 80.4% (402) | 86.4% (432) | 98.0% (490) | 97.2% (486) | 55.4% (277) ² |
+| Opus 5.6 | 74.0% (370) | 77.2% (386) | 82.6% (413) | 88.0% (440) | 98.8% (494) | 98.8% (494) | 56.2% (281) ² |
+| Haiku 5.5 | 66.4% (332) | 64.0% (320) | 72.8% (364) | 75.6% (378) | 82.8% (414) | 83.4% (417) ¹ | 45.8% (229) |
+| GPT-6.2-Sol | 68.6% (343) | 69.8% (349) | 77.0% (385) | 83.6% (418) | 87.6% (438) | 93.8% (469) | 53.6% (268) |
+| GPT-6-Luna | 65.6% (328) | 64.2% (321) | 70.8% (354) | 71.6% (358) | 67.4% (337) | 74.6% (373) | 45.8% (229) |
+| DeepSeek V4.1 Flash 1214 | 66.4% (332) | 67.0% (335) | 75.2% (376) | 79.6% (398) | 90.8% (454) | 89.2% (446) | 49.4% (247) |
 
-Percent of 500 questions (448 in the unseen columns), right answers in
-brackets. Every question of this run has an answer. The full history is the
-same model's: Sonnet 5.6 and Opus 5.6 answered with it in this run, through
-Claude Code; the other four models' full history is the earlier run's.
-¹ The earlier run has no stored full-history answer for 6 Haiku 5.5
-questions; they count as wrong. ² Sonnet 5.6 and Opus 5.6 were not in the
-earlier run: this cell is **Sonnet 5.5 and Opus 5.5**, a different model.
-With the full history, through the Anthropic API, those scored 91.0% and
-96.2%, with 6 and 7 answers missing.
+Percent of all 500 questions, right answers in brackets. Every question of
+this run has an answer in every arm. The full history is the same model's:
+Sonnet 5.6 and Opus 5.6 answered with it in this run, through Claude Code; the
+other four models' full history is the earlier run's. ¹ The earlier run has
+no stored full-history answer for 6 Haiku 5.5 questions; they count as wrong.
+² Sonnet 5.6 and Opus 5.6 were not in the earlier run: this cell is
+**Sonnet 5.5 and Opus 5.5**, a different model. With the full history,
+through the Anthropic API, those scored 91.0% and 96.2%, with 6 and 7 answers
+missing.
+
+<details>
+<summary>The same table for the 448 unseen questions</summary>
+
+| Model | Mem0, 10 memories | Mem0, 30 memories | Keyword search (BM25) | LORE one-shot | LORE multi-turn | Full history | LORE 0.62.50, earlier run |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Sonnet 5.6 | 73.9% (331) | 74.8% (335) | 79.5% (356) | 86.2% (386) | 97.8% (438) | 97.1% (435) | 55.4% (248) ² |
+| Opus 5.6 | 75.2% (337) | 77.9% (349) | 81.9% (367) | 87.5% (392) | 98.7% (442) | 98.7% (442) | 55.8% (250) ² |
+| Haiku 5.5 | 67.0% (300) | 64.5% (289) | 73.0% (327) | 75.2% (337) | 82.4% (369) | 83.0% (372) ¹ | 45.5% (204) |
+| GPT-6.2-Sol | 69.4% (311) | 70.1% (314) | 76.8% (344) | 83.3% (373) | 86.8% (389) | 93.3% (418) | 53.3% (239) |
+| GPT-6-Luna | 66.5% (298) | 64.7% (290) | 70.3% (315) | 71.0% (318) | 67.9% (304) | 73.7% (330) | 45.8% (205) |
+| DeepSeek V4.1 Flash 1214 | 66.7% (299) | 67.4% (302) | 75.2% (337) | 79.7% (357) | 90.4% (405) | 89.5% (401) | 49.6% (222) |
+
+</details>
 
 <details>
 <summary>Paired counts, all 500 questions</summary>
@@ -84,11 +106,11 @@ With the full history, through the Anthropic API, those scored 91.0% and
 | Model | Multi-turn against one-shot | Multi-turn against the full history | One-shot against the full history | One-shot against LORE 0.62.50 | Multi-turn against LORE 0.62.50 |
 |---|---|---|---|---|---|
 | Sonnet 5.6 ² | 61 / 3, p = 4.7 × 10⁻¹⁵ | 9 / 5, p = 0.42 | 5 / 59, p = 9.0 × 10⁻¹³ | 163 / 8, p = 1.1 × 10⁻³⁸ | 216 / 3, p = 4.2 × 10⁻⁶⁰ |
-| Opus 5.6 ² | 57 / 3, p = 6.2 × 10⁻¹⁴ | 3 / 3, p = 1 | 4 / 58, p = 2.6 × 10⁻¹³ | 167 / 8, p = 8.1 × 10⁻⁴⁰ | 214 / 1, p = 8.2 × 10⁻⁶³ |
+| Opus 5.6 ² | 57 / 3, p = 6.3 × 10⁻¹⁴ | 3 / 3, p = 1 | 4 / 58, p = 2.6 × 10⁻¹³ | 167 / 8, p = 8.1 × 10⁻⁴⁰ | 214 / 1, p = 8.2 × 10⁻⁶³ |
 | Haiku 5.5 | 59 / 23, p = 8.7 × 10⁻⁵ | 44 / 47, p = 0.83 | 31 / 70, p = 0.00013 | 170 / 21, p = 3.6 × 10⁻³⁰ | 198 / 13, p = 1.2 × 10⁻⁴³ |
 | GPT-6.2-Sol | 44 / 24, p = 0.021 | 8 / 39, p = 5.5 × 10⁻⁶ | 6 / 57, p = 1.6 × 10⁻¹¹ | 159 / 9, p = 1.3 × 10⁻³⁶ | 189 / 19, p = 2.1 × 10⁻³⁶ |
 | GPT-6-Luna | 32 / 53, p = 0.029 | 37 / 73, p = 0.00077 | 42 / 57, p = 0.16 | 153 / 24, p = 3.5 × 10⁻²⁴ | 141 / 33, p = 4.2 × 10⁻¹⁷ |
-| DeepSeek V4.1 Flash 1214 | 63 / 7, p = 2.3 × 10⁻¹² | 28 / 20, p = 0.31 | 12 / 60, p = 8.1 × 10⁻⁹ | 159 / 8, p = 1.4 × 10⁻³⁷ | 214 / 7, p = 2.9 × 10⁻⁵⁴ |
+| DeepSeek V4.1 Flash 1214 | 63 / 7, p = 2.3 × 10⁻¹² | 28 / 20, p = 0.31 | 12 / 60, p = 8.1 × 10⁻⁹ | 159 / 8, p = 1.4 × 10⁻³⁷ | 214 / 7, p = 2.8 × 10⁻⁵⁴ |
 
 Each cell: questions only the first arm got right / questions only the second
 got right, and the exact two-sided sign test on those counts. The full
@@ -114,7 +136,7 @@ left out, 34 / 5 and 7 / 1 (p = 0.07).
 | Model | Multi-turn against one-shot | Multi-turn against the full history | One-shot against the full history | One-shot against LORE 0.62.50 | Multi-turn against LORE 0.62.50 |
 |---|---|---|---|---|---|
 | Sonnet 5.6 ² | 55 / 3, p = 2.3 × 10⁻¹³ | 8 / 5, p = 0.58 | 5 / 54, p = 1.9 × 10⁻¹¹ | 146 / 8, p = 6.0 × 10⁻³⁴ | 193 / 3, p = 2.5 × 10⁻⁵³ |
-| Opus 5.6 ² | 53 / 3, p = 8.1 × 10⁻¹³ | 3 / 3, p = 1 | 4 / 54, p = 3.2 × 10⁻¹² | 150 / 8, p = 4.6 × 10⁻³⁵ | 193 / 1, p = 1.5 × 10⁻⁵⁶ |
+| Opus 5.6 ² | 53 / 3, p = 8.1 × 10⁻¹³ | 3 / 3, p = 1 | 4 / 54, p = 3.2 × 10⁻¹² | 150 / 8, p = 4.6 × 10⁻³⁵ | 193 / 1, p = 1.6 × 10⁻⁵⁶ |
 | Haiku 5.5 | 53 / 21, p = 0.00026 | 41 / 44, p = 0.83 | 29 / 64, p = 0.00037 | 154 / 21, p = 3.4 × 10⁻²⁶ | 178 / 13, p = 3.3 × 10⁻³⁸ |
 | GPT-6.2-Sol | 39 / 23, p = 0.056 | 8 / 37, p = 1.5 × 10⁻⁵ | 6 / 51, p = 5.7 × 10⁻¹⁰ | 143 / 9, p = 3.5 × 10⁻³² | 168 / 18, p = 1.1 × 10⁻³¹ |
 | GPT-6-Luna | 31 / 45, p = 0.14 | 34 / 60, p = 0.0095 | 39 / 51, p = 0.25 | 136 / 23, p = 1.0 × 10⁻²⁰ | 129 / 30, p = 7.9 × 10⁻¹⁶ |
@@ -195,8 +217,24 @@ the data file.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tokens-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question. Mem0, on its 150 questions: 461. The full history, 103,705, and one-shot, 3,017, are the same for every model. Multi-turn: Sonnet 5.6 10,182, Opus 5.6 11,975, Haiku 5.5 9,724, GPT-6.2-Sol 17,713, GPT-6-Luna 10,145, DeepSeek V4.1 Flash 1214 21,231. Against the full history, one-shot sends 97% fewer tokens and multi-turn 80 to 91% fewer.">
+  <img src="../assets/benchmark/longmemeval-0.62.53-tokens.svg" width="900" alt="Bar chart of o200k tokens sent per question. The same for every model: the full history 103,705, keyword search 3,017, Mem0 956 at 30 memories and 468 at 10, LORE one-shot 3,017. Multi-turn: Haiku 5.5 9,724, GPT-6-Luna 10,145, Sonnet 5.6 10,182, Opus 5.6 11,975, GPT-6.2-Sol 17,713, DeepSeek V4.1 Flash 1214 21,231. Against the full history, one-shot sends 97% fewer tokens and multi-turn 80 to 91% fewer.">
 </picture>
+
+o200k tokens sent per question, counted the same way for every model (see
+[token count](#token-count)): the instructions, the memory or history and the
+question; multi-turn adds up every model call. Every arm but multi-turn sends
+the same text to every model:
+
+| Text sent | o200k tokens per question | Against the full history |
+|---|---:|---:|
+| Full history | 103,705 | — |
+| Keyword search (BM25) | 3,017 | −97.1% |
+| LORE one-shot | 3,017 | −97.1% |
+| LORE one-shot without beliefs | 2,812 | −97.3% |
+| Mem0, 30 memories | 956 | −99.1% |
+| Mem0, 10 memories | 468 | −99.5% |
+
+Multi-turn, per model:
 
 | Model | One-shot | Multi-turn | Full history | Multi-turn ÷ one-shot | Multi-turn ÷ full history | Model calls per question |
 |---|---:|---:|---:|---:|---:|---:|
@@ -207,13 +245,10 @@ the data file.
 | GPT-6-Luna | 3,017 | 10,145 | 103,705 | 3.4 × | 9.8% | 2.1 |
 | DeepSeek V4.1 Flash 1214 | 3,017 | 21,231 | 103,705 | 7.0 × | 20.5% | 3.1 |
 
-o200k tokens sent per question, counted the same way for every model (see
-[token count](#token-count)): the instructions, the memory or history and the
-question; multi-turn adds up every model call. One-shot and the full history
-send the same text to every model.
-
 - **One-shot sends 97.1% fewer tokens than the full history:** 3,017 against
   103,705 per question. 2,769 of them are LORE's evidence (LORE 0.62.50: 933).
+  Keyword search sends the same amount by design; Mem0 sends 956 at 30
+  memories and 468 at 10.
 - **Multi-turn sends 3.2–7.0 times as many tokens as one-shot,** 9.4–20.5% of
   the full history. Each model call sends the whole conversation again: the
   system text, the snapshot, the question, and every earlier command with its
@@ -225,73 +260,152 @@ send the same text to every model.
   which also include the CLIs' own prompts and tool definitions, are in the data
   file (`as_reported`).
 
-## Against Mem0
+## What LORE's parts add
 
-[Mem0](https://github.com/mem0ai/mem0) answered the same 150 questions as in
-the earlier run: the first 150 of the run order, 52 seen and 98 unseen. Its
-memories are the earlier run's, unchanged: Mem0 1.0.11 without its graph
-store, with gpt-4.1-mini and Mem0's default extraction prompt (setup in the
-[earlier run](#against-mem0-lore-06250)). The memories retrieved for a
-question do not depend on the answering model. Sonnet 5.6, Opus 5.6, Haiku 5.5
-and GPT-6-Luna answered from them on 24 December 2026; the GPT-6.2-Sol and
-DeepSeek answers are the earlier run's, by the same model with the same
-prompt and memories. As in the earlier run, the memories were fitted to 2,000
-o200k tokens; the fit never cut one. Counted like LORE's arms, the Mem0 prompt
-is 461 o200k tokens per question on these questions, against 2,980 for
-one-shot LORE.
+Two more arms on all 500 questions take LORE's one-shot evidence apart. Both
+send the same answer prompt; their definitions are in the
+[method](#keyword-search-without-beliefs-and-mem0-on-all-500).
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-mem0-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53-mem0.svg" width="900" alt="Bar chart of accuracy on the 150 LongMemEval_S questions Mem0 answered. Mem0: 62.7 to 70.7%. LORE 0.62.53 one-shot: 72.0 to 90.7%. Multi-turn: 64.7 to 99.3%. Full history: 78.7 to 98.7%.">
-</picture>
+- **Keyword search (BM25)** uses no LORE code: the history's messages cut into
+  passages of at most 150 words, ranked by plain BM25 against the question,
+  and given to the model in rank order up to the same o200k size as LORE
+  one-shot's memory for that question.
+- **Without beliefs** is LORE one-shot's evidence with its belief lines
+  removed; the message hits stay as they are.
 
-| Model | Mem0 | LORE one-shot | Mem0 right, one-shot wrong / the reverse | p | p, Holm | LORE multi-turn | Mem0 right, multi-turn wrong / the reverse | p | p, Holm |
-|---|---:|---:|---|---:|---:|---:|---|---:|---:|
-| Sonnet 5.6 | 104 | 129 | 10 / 35 | 0.00025 | 0.00099 | 147 | 0 / 43 | 2.3 × 10⁻¹³ | 1.4 × 10⁻¹² |
-| Opus 5.6 | 106 | 136 | 6 / 36 | 2.8 × 10⁻⁶ | 1.7 × 10⁻⁵ | 149 | 0 / 43 | 2.3 × 10⁻¹³ | 1.4 × 10⁻¹² |
-| Haiku 5.5 | 99 | 108 | 22 / 31 | 0.27 | 0.29 | 124 | 10 / 35 | 0.00025 | 0.00049 |
-| GPT-6.2-Sol ³ | 98 | 127 | 9 / 38 | 2.5 × 10⁻⁵ | 0.00012 | 131 | 6 / 39 | 5.4 × 10⁻⁷ | 1.6 × 10⁻⁶ |
-| GPT-6-Luna | 98 | 109 | 18 / 29 | 0.14 | 0.29 | 97 | 31 / 30 | 1 | 1 |
-| DeepSeek V4.1 Flash 1214 ³ | 94 | 115 | 15 / 36 | 0.0046 | 0.014 | 132 | 7 / 45 | 7.0 × 10⁻⁸ | 2.8 × 10⁻⁷ |
+| Model | LORE one-shot | Without beliefs | Keyword search (BM25) | One-shot against without beliefs | One-shot against BM25 | BM25 against LORE 0.62.50 | Multi-turn against BM25 |
+|---|---:|---:|---:|---|---|---|---|
+| Sonnet 5.6 ² | 432 | 431 | 402 | 8 / 7, p = 1 | 45 / 15, p = 0.00013 | 148 / 23, p = 1.5 × 10⁻²³ | 91 / 3, p = 1.4 × 10⁻²³ |
+| Opus 5.6 ² | 440 | 440 | 413 | 5 / 5, p = 1 | 38 / 11, p = 0.00014 | 149 / 17, p = 1.6 × 10⁻²⁷ | 83 / 2, p = 1.9 × 10⁻²² |
+| Haiku 5.5 | 378 | 381 | 364 | 21 / 24, p = 0.77 | 49 / 35, p = 0.16 | 161 / 26, p = 5.7 × 10⁻²⁵ | 70 / 20, p = 1.1 × 10⁻⁷ |
+| GPT-6.2-Sol | 418 | 416 | 385 | 8 / 6, p = 0.79 | 46 / 13, p = 1.9 × 10⁻⁵ | 142 / 25, p = 4.7 × 10⁻²¹ | 77 / 24, p = 1.2 × 10⁻⁷ |
+| GPT-6-Luna | 358 | 370 | 354 | 25 / 37, p = 0.16 | 37 / 33, p = 0.72 | 146 / 21, p = 3.1 × 10⁻²⁴ | 41 / 58, p = 0.11 |
+| DeepSeek V4.1 Flash 1214 | 398 | 402 | 376 | 9 / 13, p = 0.52 | 40 / 18, p = 0.0054 | 151 / 22, p = 7.4 × 10⁻²⁵ | 87 / 9, p = 3.6 × 10⁻¹⁷ |
 
-Right answers of 150. p: exact two-sided sign test; Holm's method corrects
-over the six models of each comparison. ³ Mem0 answers from the earlier run.
+Right answers of 500. Each paired cell: questions only the first arm got
+right / questions only the second got right, and the exact two-sided sign
+test. ² For Sonnet 5.6 and Opus 5.6, LORE 0.62.50 is Sonnet 5.5's and Opus
+5.5's, a different model.
 
-- **One-shot LORE 0.62.53 answers more questions right than Mem0 for every
-  model,** by 9–30 of 150. The lead is outside the noise for Sonnet 5.6,
-  Opus 5.6, GPT-6.2-Sol and DeepSeek (Holm-corrected p ≤ 0.014) and within it
-  for Haiku 5.5 and GPT-6-Luna.
-- **On the 98 unseen questions,** which played no part in designing the wider
-  `lore ask`, the one-shot lead is 0–16 and outside the noise (p < 0.05,
-  uncorrected) for Opus 5.6, GPT-6.2-Sol and DeepSeek only.
-- **Multi-turn is 25–43 questions ahead of Mem0 for five models**
-  (Holm-corrected p ≤ 0.0005). GPT-6-Luna multi-turn is level with Mem0: 97
-  against 98.
-- **One-shot is a cheap step up from Mem0:** each additional right answer costs
-  12,600–42,000 o200k tokens (Opus 5.6 lowest, Haiku 5.5 highest; for Haiku 5.5
-  and GPT-6-Luna the gain itself is within the noise).
-- **Mem0's memory is a twelfth of LORE's evidence:** 223 o200k tokens of
-  memory per question against 2,731 for one-shot LORE on the same questions.
+- **LORE one-shot beats keyword search of the same size for four models:**
+  Sonnet 5.6, Opus 5.6, GPT-6.2-Sol and DeepSeek answer 22–33 more questions
+  right (p ≤ 0.0054). For Haiku 5.5 (14 more, p = 0.16) and GPT-6-Luna (4
+  more, p = 0.72) the difference is within the noise.
+- **Most of the gain from LORE 0.62.50 to 0.62.53 is what keyword search with
+  that much text gives already.** For the four models in both runs, keyword
+  search answers 117–135 more questions right than LORE 0.62.50's one-shot;
+  LORE 0.62.53's one-shot adds 4–33 to that.
+- **The beliefs make no measurable difference here.** Without them the models
+  answer between 2 fewer and 12 more questions right (p ≥ 0.16), with about
+  205 o200k tokens less evidence per question; 441 of the 500 questions had
+  belief lines. LORE's review is built for coding sessions; its value there is
+  not measured by this benchmark.
+- **Multi-turn is where LORE stands out.** Running `lore` itself, five models
+  answer 50–88 more questions right than keyword search (p ≤ 1.2 × 10⁻⁷);
+  GPT-6-Luna answers 17 fewer (p = 0.11).
 
 <details>
-<summary>Mem0 against LORE 0.62.53, 98 unseen questions</summary>
+<summary>The same comparisons on the 448 unseen questions</summary>
 
-| Model | Mem0 | LORE one-shot | Mem0 right, one-shot wrong / the reverse | p | LORE multi-turn | Mem0 right, multi-turn wrong / the reverse | p |
-|---|---:|---:|---|---:|---:|---|---:|
-| Sonnet 5.6 | 73 | 83 | 7 / 17 | 0.064 | 95 | 0 / 22 | 4.8 × 10⁻⁷ |
-| Opus 5.6 | 73 | 88 | 4 / 19 | 0.0026 | 97 | 0 / 24 | 1.2 × 10⁻⁷ |
-| Haiku 5.5 | 67 | 67 | 16 / 16 | 1 | 79 | 7 / 19 | 0.029 |
-| GPT-6.2-Sol ³ | 66 | 82 | 6 / 22 | 0.0037 | 82 | 5 / 21 | 0.0025 |
-| GPT-6-Luna | 68 | 69 | 14 / 15 | 1 | 64 | 22 / 18 | 0.64 |
-| DeepSeek V4.1 Flash 1214 ³ | 61 | 74 | 9 / 22 | 0.029 | 83 | 6 / 28 | 0.00019 |
+| Model | LORE one-shot | Without beliefs | Keyword search (BM25) | One-shot against without beliefs | One-shot against BM25 | BM25 against LORE 0.62.50 | Multi-turn against BM25 |
+|---|---:|---:|---:|---|---|---|---|
+| Sonnet 5.6 ² | 386 | 386 | 356 | 6 / 6, p = 1 | 43 / 13, p = 7.3 × 10⁻⁵ | 131 / 23, p = 1.5 × 10⁻¹⁹ | 85 / 3, p = 7.3 × 10⁻²² |
+| Opus 5.6 ² | 392 | 393 | 367 | 4 / 5, p = 1 | 36 / 11, p = 0.00035 | 134 / 17, p = 9.7 × 10⁻²⁴ | 77 / 2, p = 1.0 × 10⁻²⁰ |
+| Haiku 5.5 | 337 | 342 | 327 | 18 / 23, p = 0.53 | 42 / 32, p = 0.30 | 146 / 23, p = 4.4 × 10⁻²³ | 61 / 19, p = 2.7 × 10⁻⁶ |
+| GPT-6.2-Sol | 373 | 370 | 344 | 8 / 5, p = 0.58 | 42 / 13, p = 0.00011 | 130 / 25, p = 2.6 × 10⁻¹⁸ | 68 / 23, p = 2.5 × 10⁻⁶ |
+| GPT-6-Luna | 318 | 327 | 315 | 24 / 33, p = 0.29 | 34 / 31, p = 0.80 | 129 / 19, p = 2.8 × 10⁻²¹ | 40 / 51, p = 0.29 |
+| DeepSeek V4.1 Flash 1214 | 357 | 358 | 337 | 9 / 10, p = 1 | 36 / 16, p = 0.0078 | 136 / 21, p = 8.1 × 10⁻²² | 77 / 9, p = 1.3 × 10⁻¹⁴ |
 
 </details>
 
+### Session recall
+
+How often the evidence holds the sessions with the answer, on the 470
+questions that have answer sessions (abstention questions left out); no model
+is involved. Without beliefs, LORE's message hits are the same as one-shot's.
+
+| Evidence | Any answer session | All answer sessions |
+|---|---:|---:|
+| LORE 0.62.53 one-shot (and without beliefs) | 462 | 435 |
+| Keyword search (BM25) | 459 | 415 |
+| LORE 0.62.50 one-shot | 460 | 432 |
+| Mem0, 30 memories | 457 | 439 |
+| Mem0, 10 memories | 457 | 405 |
+
+LORE one-shot and keyword search reach about the same sessions; LORE more
+often reaches all of them. Mem0 at 30 memories reaches all of them most
+often, yet answers fewer questions right than either: its memories are short
+facts extracted from those sessions, not the messages themselves.
+
+## Against Mem0
+
+[Mem0](https://github.com/mem0ai/mem0) 1.0.11 answered all 500 questions,
+from the 10 and from the 30 memories closest to the question. It stored each
+history as in the earlier run: without its graph store, with gpt-4.1-mini and
+Mem0's default extraction prompt, one session at a time in date order with its
+date (setup in the [earlier run](#against-mem0-lore-06250)). The memories do
+not depend on the answering model. The charts show Mem0 at 30 memories, the
+depth Mem0's own LoCoMo runs use, as on the [LoCoMo](benchmark-locomo.md) and
+[LEDGER](benchmark-results.md#ledger) pages; the tables show both depths.
+
+| Model | Mem0, 10 | Mem0, 30 | 30 against 10 | One-shot against Mem0 10 | One-shot against Mem0 30 | BM25 against Mem0 10 | BM25 against Mem0 30 |
+|---|---:|---:|---|---|---|---|---|
+| Sonnet 5.6 | 362 | 370 | 20 / 12, p = 0.22 | 111 / 41, p = 1.2 × 10⁻⁸ | 106 / 44, p = 4.4 × 10⁻⁷ | 107 / 67, p = 0.003 | 106 / 74, p = 0.021 |
+| Opus 5.6 | 370 | 386 | 19 / 3, p = 0.00086 | 109 / 39, p = 7.5 × 10⁻⁹ | 98 / 44, p = 6.8 × 10⁻⁶ | 104 / 61, p = 0.001 | 97 / 70, p = 0.044 |
+| Haiku 5.5 | 332 | 320 | 18 / 30, p = 0.11 | 106 / 60, p = 0.00044 | 117 / 59, p = 1.5 × 10⁻⁵ | 103 / 71, p = 0.019 | 116 / 72, p = 0.0016 |
+| GPT-6.2-Sol | 343 | 349 | 14 / 8, p = 0.29 | 113 / 38, p = 7.7 × 10⁻¹⁰ | 114 / 45, p = 4.3 × 10⁻⁸ | 109 / 67, p = 0.0019 | 109 / 73, p = 0.0093 |
+| GPT-6-Luna | 328 | 321 | 19 / 26, p = 0.37 | 93 / 63, p = 0.02 | 96 / 59, p = 0.0037 | 93 / 67, p = 0.048 | 100 / 67, p = 0.013 |
+| DeepSeek V4.1 Flash 1214 | 332 | 335 | 23 / 20, p = 0.76 | 115 / 49, p = 2.7 × 10⁻⁷ | 115 / 52, p = 1.2 × 10⁻⁶ | 109 / 65, p = 0.0011 | 111 / 70, p = 0.0028 |
+
+Right answers of 500; paired cells as above.
+
+- **LORE one-shot is ahead of Mem0 at both depths for every model:** 30–75
+  more right than with 10 memories (p ≤ 0.02) and 37–69 more than with 30
+  (p ≤ 0.0037). On the 448 unseen questions GPT-6-Luna's lead over 10
+  memories is within the noise (p = 0.11).
+- **Keyword search beats Mem0 at both depths for every model** (p ≤ 0.048 on
+  all 500). On the 448 unseen questions the lead is outside the noise in 7 of
+  the 12 comparisons.
+- **30 memories are clearly better than 10 only for Opus 5.6** (19 gained, 3
+  lost, p = 0.00086). Sonnet 5.6, GPT-6.2-Sol and DeepSeek gain a little,
+  within the noise; Haiku 5.5 and GPT-6-Luna answer 12 and 7 fewer right, not
+  significantly (p = 0.11 and 0.37).
+- **Multi-turn is 89–120 questions ahead of Mem0 at 30 memories for five
+  models** (p < 10⁻¹²); for GPT-6-Luna, 16 more is within the noise
+  (p = 0.26).
+- **One-shot is a cheap step up from Mem0:** each additional right answer
+  over Mem0 at 30 memories costs 14,900–27,900 o200k tokens (GPT-6.2-Sol
+  lowest, GPT-6-Luna highest), over 10 memories 17,000–42,500.
+- **Mem0's memory is small:** 231 o200k tokens of memories per question at
+  10, 679 at 30, against 2,769 for LORE one-shot's evidence. With the
+  instructions and the question, 468, 956 and 3,017 tokens are sent.
+
+<details>
+<summary>The same comparisons on the 448 unseen questions</summary>
+
+| Model | Mem0, 10 | Mem0, 30 | 30 against 10 | One-shot against Mem0 10 | One-shot against Mem0 30 | BM25 against Mem0 10 | BM25 against Mem0 30 |
+|---|---:|---:|---|---|---|---|---|
+| Sonnet 5.6 | 331 | 335 | 15 / 11, p = 0.56 | 93 / 38, p = 1.7 × 10⁻⁶ | 92 / 41, p = 1.2 × 10⁻⁵ | 90 / 65, p = 0.054 | 91 / 70, p = 0.11 |
+| Opus 5.6 | 337 | 349 | 15 / 3, p = 0.0075 | 92 / 37, p = 1.4 × 10⁻⁶ | 84 / 41, p = 0.00015 | 88 / 58, p = 0.016 | 84 / 66, p = 0.16 |
+| Haiku 5.5 | 300 | 289 | 16 / 27, p = 0.13 | 91 / 54, p = 0.0027 | 102 / 54, p = 0.00015 | 91 / 64, p = 0.036 | 104 / 66, p = 0.0044 |
+| GPT-6.2-Sol | 311 | 314 | 11 / 8, p = 0.65 | 97 / 35, p = 6.4 × 10⁻⁸ | 100 / 41, p = 7.2 × 10⁻⁷ | 95 / 62, p = 0.01 | 97 / 67, p = 0.023 |
+| GPT-6-Luna | 298 | 290 | 17 / 25, p = 0.28 | 79 / 59, p = 0.11 | 84 / 56, p = 0.022 | 79 / 62, p = 0.18 | 88 / 63, p = 0.05 |
+| DeepSeek V4.1 Flash 1214 | 299 | 302 | 20 / 17, p = 0.74 | 101 / 43, p = 1.5 × 10⁻⁶ | 102 / 47, p = 7.7 × 10⁻⁶ | 96 / 58, p = 0.0027 | 99 / 64, p = 0.0076 |
+
+</details>
+
+The first publication of this run compared Mem0 on 150 of the questions only,
+with 10 memories; LORE one-shot was ahead there for every model too. Those
+numbers stay in the data file.
+
 ### What one more right answer costs
 
-One-shot sends the fewest tokens, so tokens per right answer always favour
-it. This chart asks what a better score costs: the o200k tokens an arm adds
-over one-shot on all 500 questions, divided by the right answers it gains.
+Of LORE's arms and the full history, one-shot sends the fewest tokens, so
+tokens per right answer always favour it. This chart asks what a better score
+costs: the o200k tokens an arm adds over one-shot on all 500 questions,
+divided by the right answers it gains. (Over Mem0, the step up to one-shot
+costs 14,900–42,500 tokens per additional right answer; see
+[against Mem0](#against-mem0).)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-tradeoff-dark.svg">
@@ -324,7 +438,9 @@ from cache, which multi-turn uses most.
 
 Mem0 does its work when a session is stored: gpt-4.1-mini reads the session,
 extracts short facts and updates its list. For a question, Mem0 returns the 10
-facts closest to it, each with its date: 22 o200k tokens per fact on average. LORE's
+or 30 facts closest to it, each with its date: 23 o200k tokens per fact on
+average. Mem0 finds the right sessions about as often as LORE does (see
+[session recall](#session-recall)); what it keeps of them is short. LORE's
 index keeps the messages themselves. One `lore ask` returns the matching
 beliefs and 24 dated message hits, with up to 1,200 characters around the best
 8. That is about 30 lines and 2,769 o200k tokens per question, and it carries the
@@ -332,8 +448,8 @@ detail of the conversation.
 
 The earlier run's [Mem0 section](#against-mem0-lore-06250) counts memory as
 the prompt minus the prompt with no memory, which adds the lines around the
-evidence. In that unit Mem0's memory on these 150 questions is 240 o200k
-tokens and LORE 0.62.53's one-shot evidence 2,759.
+evidence. In that unit, on the first 150 questions, Mem0's memory at 10 is
+240 o200k tokens and LORE 0.62.53's one-shot evidence 2,759.
 
 ## Method
 
@@ -346,8 +462,9 @@ reply could be read.
 
 ### Answers
 
-- **One-shot and Mem0** use the earlier run's answer prompt (version 2,
-  sha256 `02c5790c2f3f7e5cc2018d5b7c776df64e9c3c68cdd121c957f68c92b2fc5708`).
+- **One-shot, Mem0, keyword search and without beliefs** use the earlier
+  run's answer prompt (version 2, sha256
+  `02c5790c2f3f7e5cc2018d5b7c776df64e9c3c68cdd121c957f68c92b2fc5708`).
 - **Multi-turn** uses the system text of the earlier run's self-search
   variant, unchanged (sha256
   `9d49bb71a20ead1977bfc9a2de59848f42cd8e381125c08a01a58917991014ac`). It names
@@ -363,16 +480,19 @@ reply could be read.
   Code's context; GPT's through Codex, DeepSeek's through its API.
 - **Models and transport, effort low for all.**
 
-| Model | Model id | One-shot and Mem0 | Multi-turn | Full history |
+| Model | Model id | One-shot, Mem0, keyword search, without beliefs | Multi-turn | Full history |
 |---|---|---|---|---|
 | Sonnet 5.6, Opus 5.6, Haiku 5.5 | `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-5-5` | Claude Code CLI, no tools | Claude Code CLI, one Bash tool held to the three commands | Sonnet 5.6, Opus 5.6: Claude Code CLI, no tools; Haiku 5.5: earlier run, Anthropic API |
-| GPT-6.2-Sol, GPT-6-Luna | `gpt-6.2-sol`, `gpt-6-luna` | Codex CLI 0.179.0 | Codex CLI 0.179.0, the three commands as MCP tools, nothing else | Earlier run, Codex CLI |
+| GPT-6.2-Sol, GPT-6-Luna | `gpt-6.2-sol`, `gpt-6-luna` | Codex CLI | Codex CLI, the three commands as MCP tools, nothing else | Earlier run, Codex CLI |
 | DeepSeek V4.1 Flash 1214 | `deepseek-flash` | DeepSeek API | DeepSeek API, a tool loop with the three commands | Earlier run, DeepSeek API |
 
-- **Claude Code version.** Claude Code updated itself from 2.1.357 to
-  2.1.358 at 05:05 on 24 December. The one-shot and Mem0 answers ran on
-  2.1.357; of each Claude model's 500 multi-turn answers, 115–117 ran on
-  2.1.357 and the rest on 2.1.358, as did all full-history answers.
+- **CLI versions.** Claude Code updated itself from 2.1.357 to 2.1.358 at
+  05:05 on 24 December, and Codex from 0.179.0 to 0.180.0 at 16:01. One-shot
+  and the first 150 Mem0 answers ran on 2.1.357 and 0.179.0; of each Claude
+  model's 500 multi-turn answers, 115–117 ran on 2.1.357 and the rest on
+  2.1.358, and all GPT multi-turn answers on 0.179.0. The full history and the
+  arms added later (Mem0 on the other 350 questions, Mem0 at 30 memories,
+  keyword search, without beliefs) ran on 2.1.358 and 0.180.0.
 - **Claude.** An allow-list, a check of each command before it runs and a
   wrapper hold the Bash tool to `lore search`, `lore session` and `lore ask`
   with the options the system text names; the wrapper refuses an 11th command.
@@ -414,11 +534,44 @@ reply could be read.
   id, because `lore` prints the path in its output. Every multi-turn answer
   starts from an unchanged copy of its store.
 
+### Keyword search, without beliefs and Mem0 on all 500
+
+- **Keyword search (BM25).** No LORE code. Every non-empty user and assistant
+  message of the history is split at line and sentence ends and packed in
+  order into passages of at most 150 words, never across messages (850
+  passages per history on average). Okapi BM25 from `rank_bm25` 0.2.2
+  (`BM25Okapi`, k1 1.5, b 0.75) ranks them against the question, with
+  lower-cased word tokens, no stop words and no stemming. Passages go to the
+  model in rank order, as `Session <date>, <role>: <text>`, until they reach
+  the o200k size of LORE one-shot's memory block for the same question; the
+  last one is cut at a word. Nothing was tuned on results.
+- **Without beliefs.** LORE 0.62.53's one-shot evidence with every belief line
+  removed; the same message hits in the same order. For the 59 questions whose
+  evidence has no belief line the prompt is the one-shot prompt, and the
+  one-shot answer is reused.
+- **Mem0 on all 500.** The 350 questions without Mem0 were built on 24–25
+  December exactly as the first 150 (same Mem0 release and adapter, same
+  model, prompt and order) and answered by all six models from the same 10
+  memories per question; the first 150 keep their answers. **Mem0 at 30
+  memories** uses the 30 closest memories from the same stores, nothing cut;
+  the 2,000-token rule of the 10-memory arm would have cut one question
+  (3,336 o200k tokens), and the others stay under about 900. For the first 150 questions the 30-memory lists come
+  from their stores rebuilt from the recorded requests, which reproduced the
+  earlier memories exactly.
+- **Decided after results.** The extension of Mem0 to all 500 questions, the
+  30-memory arm and both new arms were decided after the earlier results of
+  this run were known, including Mem0's on the first 150 questions. Each was
+  defined before its first answer and published whichever way it came out.
+- **Tests.** The planned comparisons are one-shot against keyword search and
+  against without beliefs; the others in the tables are descriptive. All use
+  the exact two-sided sign test per model, on all 500 and on the 448 unseen.
+
 ### Token count
 
 - **Unit.** Every token number of this run is o200k (OpenAI's `o200k_base`
   tokenizer), counted the same way for every model: the text sent to the model
-  per question. One-shot, Mem0, the full history and no memory: the system text
+  per question. One-shot, Mem0, keyword search, without beliefs, the full
+  history and no memory: the system text
   and the user text (the memory or history, the date line, the question and
   the one-line reply format), each counted on its own. Multi-turn: the sum over
   every model call of what that call was sent: the system text, the user text
@@ -462,7 +615,7 @@ reply could be read.
 
 ### Changes during the run
 
-Five changes were made after the protocol was written.
+Eight changes were made after the protocol was written.
 
 1. **Codex tools.** Codex offers GPT-6.x models their tools through a
    code-running tool by default. A model catalog derived from Codex's own
@@ -485,6 +638,13 @@ Five changes were made after the protocol was written.
    publication, with the earlier full-history arm's prompt, through Claude
    Code like their other arms. Every one of the 1,000 answers was stored and
    judged.
+6. **Mem0 on all 500 questions,** at 10 memories, so that every arm covers
+   the same questions.
+7. **Mem0 at 30 memories,** on the same stores.
+8. **Keyword search and LORE one-shot without beliefs.** Every answer of
+   arms 6–8 was stored and judged: 2,100 new answers with Mem0 at 10
+   memories, 3,000 each with Mem0 at 30, keyword search and without beliefs
+   (354 of them reused from one-shot, as defined above).
 
 ### Hand checks
 
@@ -492,7 +652,8 @@ Five changes were made after the protocol was written.
 on abstention questions. All 20 one-shot verdicts agree with the reader's
 reading; one of them is lenient. 19 of the 20 multi-turn verdicts agree; the
 20th is strict and stands under the rubric. The full-history verdicts of
-Sonnet 5.6 and Opus 5.6 were not read by hand.
+Sonnet 5.6 and Opus 5.6 and the verdicts of the arms added later (Mem0,
+keyword search, without beliefs) were not read by hand.
 
 ## Earlier run: LORE 0.62.50
 
@@ -835,8 +996,13 @@ the 448 others.
   (about 2,800 tokens per model call for Claude Code and Codex, about 600 for
   DeepSeek's tools) and hidden reasoning.
 - **Seen questions.** The wider `lore ask` was designed on the 52 seen
-  questions, and the 150 Mem0 questions include them; the 448 and 98 unseen
-  questions are the cleaner test.
+  questions; the 448 unseen questions are the cleaner test.
+- **Arms added after results.** Mem0 on all 500 at 10 and 30 memories,
+  keyword search and LORE without beliefs were decided after this run's
+  earlier results were known. They were defined before their first answers
+  and are published whichever way they came out.
+- **Mem0 as configured here.** Mem0 1.0.11 with gpt-4.1-mini, without its
+  graph store and with the shared answer prompt, not Mem0's own.
 - **Lenient judge.** The judge is a model. Its preference and temporal prompts
   are lenient by design, and the pilot found a few verdicts a reader would
   reverse.

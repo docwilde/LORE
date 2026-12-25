@@ -11,17 +11,14 @@ Six models answered the 500 questions of LongMemEval_S, a public benchmark of
 recall from chats with an assistant, with LORE 0.62.53 in two ways: from one
 `lore ask` (one-shot), and by running `lore search`, `lore session` and
 `lore ask` themselves (multi-turn), and with the full history (Sonnet 5.6 and
-Opus 5.6 in this run, the other four in the earlier run).
+Opus 5.6 in this run, the other four in the earlier run). Mem0 at 10 and 30
+memories, plain keyword search (BM25) and LORE without its beliefs answered
+all 500 too.
 [Method, all results and limits](benchmark-longmemeval.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models with LORE 0.62.53, one-shot and multi-turn, and the same model's full history. One-shot: 71.6 to 88.0%. Multi-turn: 67.4 to 98.8%. Full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/benchmark/longmemeval-0.62.53-mem0-dark.svg">
-  <img src="../assets/benchmark/longmemeval-0.62.53-mem0.svg" width="900" alt="Bar chart of accuracy on the 150 LongMemEval_S questions Mem0 answered. Mem0: 62.7 to 70.7%. LORE 0.62.53 one-shot: 72.0 to 90.7%. Multi-turn: 64.7 to 99.3%. Full history: 78.7 to 98.7%.">
+  <img src="../assets/benchmark/longmemeval-0.62.53.svg" width="900" alt="Bar chart of accuracy on the 500 LongMemEval_S questions for six models, sorted by multi-turn: Mem0 at 30 memories 64.0 to 77.2%, keyword search (BM25) 70.8 to 82.6%, LORE 0.62.53 one-shot 71.6 to 88.0%, multi-turn 67.4 to 98.8%, and the same model's full history: Sonnet 5.6 97.2%, Opus 5.6 98.8%, Haiku 5.5 83.4%, GPT-6.2-Sol 93.8%, GPT-6-Luna 74.6%, DeepSeek V4.1 Flash 1214 89.2%.">
 </picture>
 
 <details>
@@ -40,9 +37,13 @@ Opus 5.6 in this run, the other four in the earlier run).
   than one-shot (p = 0.029). Multi-turn sends 3.2–7.0
   times as many o200k tokens as one-shot, because each model call resends the
   conversation.
-- **One-shot LORE 0.62.53 answers more questions right than Mem0** on 150
-  questions for every model, by 9–30 (outside the noise for four of six),
-  with 2,731 o200k tokens of evidence against Mem0's 223.
+- **Keyword search and Mem0 on all 500.** Plain keyword search (BM25) with as
+  many tokens as one-shot scores 70.8–82.6%; one-shot LORE beats it for four
+  of the six models (22–33 more right), and most of LORE's gain over 0.62.50
+  is what keyword search with that much text gives already. Mem0 scores
+  65.6–74.0% at 10 memories and 64.0–77.2% at 30, below keyword search and
+  one-shot LORE for every model. Without its beliefs, one-shot LORE scores the
+  same within the noise.
 - **Earlier run (LORE 0.62.50, seven models):** 45.8–56.2% against
   74.6–96.2% for the full history and 5.8–6.4% with no memory; Mem0 scored
   higher than LORE 0.62.50 where both ran.
