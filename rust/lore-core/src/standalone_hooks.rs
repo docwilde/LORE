@@ -389,6 +389,38 @@ pub(crate) fn review_in_background(cfg: &Config, req: &Value) -> Result<()> {
     )
 }
 
+/// What `lore doctor` shows of the reviews in the background. Nobody sees their
+/// output, so the last failure is kept, and when the last review finished.
+fn review_notes(cfg: &Config) -> (PathBuf, PathBuf) {
+    let jobs = cfg.root.join(".native-jobs");
+    (jobs.join("review-finished"), jobs.join("review-error"))
+}
+pub(crate) fn note_review(cfg: &Config, session: Option<&str>, outcome: &Result<Value>) {
+    if std::env::var_os("LORE_NATIVE_BACKGROUND_REVIEW").is_none() {
+        return;
+    }
+    let (finished, failed) = review_notes(cfg);
+    let (stage, error) = match outcome {
+        Err(error) => ("review", Some(error.code())),
+        Ok(done) if done["skipped"] == true => return,
+        Ok(done) => ("dream", done["dream"]["error"].as_str()),
+    };
+    if outcome.is_ok() {
+        let _ = files::atomic_write(&finished, crate::utcnow().as_bytes());
+    }
+    if let Some(error) = error {
+        let row = json!({"at":crate::utcnow(),"session_id":session,"stage":stage,"error":error});
+        let _ = files::atomic_write(&failed, row.to_string().as_bytes());
+    }
+}
+pub(crate) fn background_review(cfg: &Config) -> Value {
+    let (finished, failed) = review_notes(cfg);
+    let read = |path: &Path| files::read_regular(path, 4096).ok();
+    let finished = read(&finished).and_then(|raw| String::from_utf8(raw).ok());
+    let error = read(&failed).and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
+    json!({"last_finished":finished,"last_error":error})
+}
+
 #[cfg(test)]
 mod persisted_startup_tests {
     use super::*;

@@ -399,3 +399,48 @@ fn a_refused_push_shows_in_the_status_until_one_succeeds() {
     let after = status();
     assert_eq!((&after["push_error"], &after["unpushed"]), (&Value::Null, &json!(0)));
 }
+
+/// Dotfiles are often kept in a folder of their own and linked from `~/.claude`.
+/// The other link leads to a folder that is not the user's.
+#[test]
+fn a_linked_skills_folder_does_not_end_the_reviews() {
+    for target in ["dotfiles", "/usr"] {
+        let fixture = Fixture::new();
+        fs::write(fixture.home.join("release"), "").unwrap();
+        fs::create_dir_all(fixture.home.join("dotfiles/mine")).unwrap();
+        let skill = "---\nname: mine\ndescription: \"Reset the fixture (lore-learned)\"\n---\n";
+        fs::write(fixture.home.join("dotfiles/mine/SKILL.md"), skill).unwrap();
+        std::os::unix::fs::symlink(fixture.home.join(target), fixture.home.join("skills")).unwrap();
+        assert!(fixture.hook("session-end").status.success());
+        wait_for(&fixture.stamp());
+        assert_eq!(fixture.pending(), 1, "{target}");
+        let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+        assert_eq!(prompt.contains("- mine (used 0x): Reset the fixture"), target == "dotfiles");
+    }
+}
+
+#[test]
+fn the_last_failure_of_a_background_review_shows_in_doctor() {
+    let fixture = Fixture::new();
+    fs::write(fixture.home.join("release"), "").unwrap();
+    let doctor = || -> Value {
+        let output = fixture.lore(&["doctor"], &fixture.cwd, &[], "");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["background_review"].clone()
+    };
+    assert_eq!(doctor(), json!({"last_finished":null,"last_error":null}));
+    let missing = [("LORE_CLAUDE_BIN", "/no/such/claude")];
+    let output = fixture.hook_in("session-end", &fixture.cwd, &fixture.transcript, &missing);
+    assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+    until("the failure", || !doctor()["last_error"].is_null());
+    let failed = doctor();
+    assert_eq!(failed["last_error"]["error"], "operation_failed");
+    assert_eq!(failed["last_error"]["session_id"], "owned-session");
+    assert_eq!(failed["last_error"]["stage"], "review");
+    assert!(failed["last_finished"].is_null());
+    // Later reviews may have worked: both times tell.
+    assert!(fixture.hook("session-end").status.success());
+    until("the next review", || !doctor()["last_finished"].is_null());
+    let after = doctor();
+    assert_eq!(after["last_error"], failed["last_error"]);
+    assert!(after["last_finished"].as_str() >= after["last_error"]["at"].as_str());
+}

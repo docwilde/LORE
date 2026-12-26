@@ -228,7 +228,7 @@ impl Config {
             .unwrap_or_else(|| omp_sessions(&home));
         Ok(Self {
             root,
-            skills,
+            skills: own_folder(skills),
             projects,
             codex_sessions,
             omp_sessions,
@@ -268,6 +268,15 @@ impl Config {
             sync: SyncConfig::from_settings(&ResolvedSettings::default()),
         }
     }
+}
+/// Where `path` leads when it is a link to a folder of the user's own, such as a
+/// dotfiles checkout. Any other path is left to the checks of whoever opens it.
+fn own_folder(path: PathBuf) -> PathBuf {
+    if !path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return path;
+    }
+    let own = |dir: &PathBuf| crate::files::open_directory(dir).is_ok();
+    path.canonicalize().ok().filter(own).unwrap_or(path)
 }
 /// Where oh-my-pi keeps its sessions, resolved as omp 19 resolves it: a
 /// profile (`OMP_PROFILE`, else `PI_PROFILE`) has its own agent folder,

@@ -145,7 +145,7 @@ flowchart TD
     P -->|"/lore:reject"| A["pending/archive/"]
 ```
 
-The worker runs detached and interrupts nothing. A Claude Code session is reviewed in the project it was started in, also when it has changed its folder since. A desktop notification follows, and the next session opens with the pending count. `/lore:pending` shows each proposal with a keep/reject/merge opinion the agent may state but never act on. Both verdicts leave a trail in `pending/archive/`.
+The worker runs detached and interrupts nothing. `lore doctor` shows under `background_review` when the last one finished and why the last failed one did. A Claude Code session is reviewed in the project it was started in, also when it has changed its folder since. A desktop notification follows, and the next session opens with the pending count. `/lore:pending` shows each proposal with a keep/reject/merge opinion the agent may state but never act on. Both verdicts leave a trail in `pending/archive/`.
 
 ## Skills earn their keep, then lose it
 
@@ -312,7 +312,7 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_CODEX_BIN` | `which codex` | `codex` binary for the worker |
 | `LORE_ANTIGRAVITY_BIN` | `which agy` | `agy` binary for the worker |
 | `LORE_OMP_BIN` | `which omp` | `omp` binary for the worker |
-| `LORE_SKILLS_DIR` | `~/.claude/skills`, or `$LORE_ROOT/skills` under a non-default `LORE_ROOT` | where approved skills install — Claude Code always reads `~/.claude/skills`, so the default `LORE_ROOT` keeps installing there; a scratch/test root installs under itself instead, never into the real one, unless this is set explicitly |
+| `LORE_SKILLS_DIR` | `~/.claude/skills`, or `$LORE_ROOT/skills` under a non-default `LORE_ROOT` | where approved skills install — a link to a folder of your own, such as a dotfiles checkout, is followed. Claude Code always reads `~/.claude/skills`, so the default `LORE_ROOT` keeps installing there; a scratch/test root installs under itself instead, never into the real one, unless this is set explicitly |
 | `LORE_CODEX_SESSIONS_DIR` | `${CODEX_HOME:-~/.codex}/sessions` | native Codex rollout directory for session search indexing |
 | `LORE_OMP_SESSIONS_DIR` | `~/.omp/agent/sessions`, or the folder of an oh-my-pi profile | oh-my-pi session directory for session search indexing and reviews |
 | `LORE_DIAGNOSTIC_RETENTION` | unset | opt-in automatic cleanup of unreferenced diagnostic traces after capture; see [retention](retention.md) |

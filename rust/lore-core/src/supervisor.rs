@@ -97,6 +97,9 @@ pub fn run(args: &[String]) -> Result<i32> {
                 }
             }
             if !session_end || CANCELLED.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                if session_end {
+                    crate::standalone_hooks::note_review(&cfg, None, &Err(Error::Timeout));
+                }
                 return Err(Error::Timeout);
             }
             std::thread::sleep(Duration::from_millis(100));

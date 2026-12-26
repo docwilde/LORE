@@ -967,7 +967,9 @@ pub fn run(args: &[String]) -> Result<()> {
         ("skills", "artifact") => crate::skill_evaluation::artifact(&cfg, &req)?,
         ("review", _) => {
             own_process_group()?;
-            crate::standalone_ops::review(&cfg, &req)?
+            let outcome = crate::standalone_ops::review(&cfg, &req);
+            crate::standalone_hooks::note_review(&cfg, req["session_id"].as_str(), &outcome);
+            outcome?
         }
         ("backfill", _) => {
             own_process_group()?;
@@ -1225,6 +1227,7 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
         }
     }
     checks["unreviewed_backlog"] = json!(backlog);
+    checks["background_review"] = crate::standalone_hooks::background_review(cfg);
     checks["misnamed_machine_files"] = json!(crate::memory::misnamed_machines(cfg).ok());
     checks["lore_on_path"] = lore_on_path()?;
     let path = settings()?;
