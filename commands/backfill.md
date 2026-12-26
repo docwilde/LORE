@@ -9,7 +9,8 @@ WHOLE transcript through the deriver, window by window.
 
 Arguments: `$ARGUMENTS` — optional. `full` or empty = current session's
 transcript; a path = that transcript; `project` = every top-level transcript of
-the current project.
+the current project. Sessions started in a subfolder or a linked worktree belong
+to it too, and each of these has a folder of its own under `~/.claude/projects/`.
 
 1. Resolve the transcript list from the argument. Current session's transcript
    lives under `~/.claude/projects/<slug>/` (newest `.jsonl`, top-level only —
