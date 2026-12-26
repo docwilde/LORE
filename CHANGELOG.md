@@ -13,8 +13,8 @@
 
 - Fix **`lore search`**, **`ask`** and **`belief search`** cutting words at letters outside ASCII: "Prüfung" looked for
   "Pr" and "fung", and a Cyrillic query was refused. ASCII queries find the same as before.
-- Sessions started in a subfolder or a linked worktree count for their repository, in the index, in **`lore backfill`**
-  and in **`lore review --latest`**. Stored ones are corrected once.
+- Sessions started in a subfolder or a linked worktree count for their repository in the index, **`lore backfill`** and
+  **`lore review --latest`**; stored ones are corrected once. An empty `.git` folder is no repository.
 - Fix sessions that were never reviewed because they changed their folder. The review belongs to the project the
   session was started in.
 

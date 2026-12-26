@@ -429,6 +429,8 @@ fn the_last_failure_of_a_background_review_shows_in_doctor() {
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["background_review"].clone()
     };
+    // Doctor can fail while another process is still creating the store.
+    assert!(fixture.lore(&["search", "fixture"], &fixture.cwd, &[], "").status.success());
     assert_eq!(doctor(), json!({"last_finished":null,"last_error":null}));
     let missing = [("LORE_CLAUDE_BIN", "/no/such/claude")];
     let output = fixture.hook_in("session-end", &fixture.cwd, &fixture.transcript, &missing);
