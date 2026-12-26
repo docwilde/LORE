@@ -250,6 +250,105 @@ pub fn append_op(
     if !config.sync.allows(class) {
         return Ok(());
     }
+    append_scrubbed_op(config, connection, class, op, project_key, &scrubbed(class, payload)?)
+}
+/// Changes to files that are not in the log yet, one file each, named by time.
+fn kept_folder(config: &Config) -> std::path::PathBuf {
+    config.root.join(".sync/unlogged")
+}
+/// Keep an operation on a file until `log_kept` has written it to the log.
+pub(crate) fn keep_for_log(
+    config: &Config,
+    class: &str,
+    op: &str,
+    slug: Option<&str>,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let kept = serde_json::json!({"op_id":id,"class":class,"op":op,"slug":slug,"payload":payload});
+    let bytes = serde_json::to_vec(&kept).map_err(|_| Error::InvalidRequest)?;
+    files::atomic_write(&kept_folder(config).join(format!("{now:020}-{id}.json")), &bytes)
+}
+/// Write what `keep_for_log` holds to the log, oldest first. Whoever adds to the
+/// log for a file, or reads it for another machine, calls this before.
+pub(crate) fn log_kept(config: &Config, connection: &mut Connection) -> Result<()> {
+    let folder = kept_folder(config);
+    if !config.sync.enabled || !folder.try_exists()? || files::directory_names(&folder, usize::MAX)?.is_empty() {
+        return Ok(());
+    }
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Listed under the lock: another process can have logged some meanwhile.
+    let mut names = files::directory_names(&folder, usize::MAX)?;
+    names.retain(|name| name.as_encoded_bytes().ends_with(b".json"));
+    names.sort();
+    let (mut logged, mut refused) = (Vec::new(), None);
+    for name in names {
+        let Ok(raw) = files::read_regular(&folder.join(&name), 8 * crate::MAX_FRAME_BYTES) else {
+            continue;
+        };
+        let Ok(kept) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let text = |field: &str| kept[field].as_str().ok_or(Error::InvalidRequest);
+        let written = (|| {
+            let id = text("op_id")?;
+            let known = tx
+                .query_row("SELECT 1 FROM sync_ops WHERE op_id=?", [id], |_| Ok(()))
+                .optional()?;
+            if known.is_some() || !config.sync.allows(text("class")?) {
+                return Ok(());
+            }
+            let key = kept["slug"].as_str().map(|slug| project_key_for_slug(&tx, slug)).transpose()?;
+            let payload = scrubbed(text("class")?, &kept["payload"])?;
+            append(config, &tx, id, text("class")?, text("op")?, key.as_deref(), &payload)
+        })();
+        match written {
+            Err(error @ (Error::Timeout | Error::Unavailable)) => return Err(error),
+            // Nothing makes this one fit for the log later.
+            Err(error) => refused = Some(error),
+            Ok(()) => {}
+        }
+        logged.push(name);
+    }
+    tx.commit()?;
+    let directory = files::open_directory(&folder)?;
+    for name in logged {
+        files::unlink_at(&directory, &name)?;
+    }
+    refused.map_or(Ok(()), Err)
+}
+fn scrubbed(class: &str, payload: &serde_json::Value) -> Result<serde_json::Value> {
+    // The id of a proposal can be a digest. Without it a resolution names nothing.
+    let digests: &[&str] = if class == "pending" { &["uid"] } else { &[] };
+    crate::scrub::scrub_json_with_digests(payload, digests)
+}
+/// `append_op` for a payload whose text this process has scrubbed.
+pub(crate) fn append_scrubbed_op(
+    config: &Config,
+    connection: &Connection,
+    class: &str,
+    op: &str,
+    project_key: Option<&str>,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    if !config.sync.allows(class) {
+        return Ok(());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    append(config, connection, &id, class, op, project_key, payload)
+}
+fn append(
+    config: &Config,
+    connection: &Connection,
+    id: &str,
+    class: &str,
+    op: &str,
+    project_key: Option<&str>,
+    payload: &serde_json::Value,
+) -> Result<()> {
     if connection.is_autocommit() {
         return Err(Error::InvalidRequest);
     }
@@ -266,10 +365,6 @@ pub fn append_op(
         |r| r.get(0),
     )?;
     let seq = seq.checked_add(1).ok_or(Error::TooLarge)?;
-    // The id of a proposal can be a digest. Without it a resolution names nothing.
-    let digests: &[&str] = if class == "pending" { &["uid"] } else { &[] };
-    let payload = crate::scrub::scrub_json_with_digests(payload, digests)?;
-    let id = uuid::Uuid::new_v4().to_string();
     let tuple = serde_json::json!([id, machine, seq, lamport, class, op, project_key, payload]);
     let mac = config
         .sync
@@ -402,6 +497,30 @@ mod tests {
                 |r| r.get::<_, i64>(0)
             )
             .is_ok());
+    }
+    #[test]
+    fn a_store_from_before_gets_the_index_on_the_session_of_a_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::for_root(temp.path().join("lore"));
+        let db = connect(&config).unwrap();
+        db.execute_batch(
+            "DROP INDEX msg_session;
+             INSERT INTO msg(session_id,project,ts,role,content) VALUES('a','p','','user','zeppelin'),('b','p','','user','zeppelin')",
+        )
+        .unwrap();
+        drop(db);
+        let db = connect(&config).unwrap();
+        crate::index::delete_messages(&db, "a").unwrap();
+        let left: String = db
+            .query_row("SELECT group_concat(session_id) FROM msg WHERE msg MATCH 'zeppelin'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, "b");
+        // The search index and the messages behind it still agree.
+        db.execute("INSERT INTO msg(msg) VALUES('integrity-check')", []).unwrap();
+        let plan: String = db
+            .query_row("EXPLAIN QUERY PLAN SELECT id FROM msg_content WHERE c0='b'", [], |r| r.get(3))
+            .unwrap();
+        assert!(plan.contains("msg_session"), "{plan}");
     }
     #[test]
     fn processes_that_start_together_agree_on_one_machine_id() {

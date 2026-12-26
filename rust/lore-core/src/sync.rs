@@ -71,6 +71,9 @@ fn read_state(cfg: &Config) -> Result<Value> {
     let quarantined = conn.query_row("SELECT count(*) FROM sync_ops WHERE applied=5", [], |r| {
         crate::beliefs::sql_count(r, 0)
     })?;
+    let refused = conn.query_row("SELECT count(*) FROM sync_ops WHERE applied=4", [], |r| {
+        crate::beliefs::sql_count(r, 0)
+    })?;
     let mut latest = None;
     let mut pull = conn.prepare("SELECT last_pull FROM sync_peers WHERE peer=?")?;
     for key in active {
@@ -133,7 +136,7 @@ fn read_state(cfg: &Config) -> Result<Value> {
         }
     }
     Ok(
-        json!({"last_pull_age_s":age,"unpushed":unpushed,"conflicts":conflicts,"unverified":unverified,"quarantined":quarantined}),
+        json!({"last_pull_age_s":age,"unpushed":unpushed,"conflicts":conflicts,"unverified":unverified,"quarantined":quarantined,"refused":refused}),
     )
 }
 fn push_error_path(cfg: &Config) -> std::path::PathBuf {

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.63.3 — 2026-12-26
+
+**Upgrade**
+
+- Run **`./task install`** or **`/lore:setup`** as well as the plugin update; **`lore doctor`** now warns when `lore-rs` is
+  older than the plugin.
+- The first push sends everything that was never sent; **`lore sync status`** shows how much as `unpushed`.
+  `LORE_SYNC_PUSH_AFTER_REVIEW=0` keeps pushes manual.
+
+**Search and projects**
+
+- Fix **`lore search`**, **`ask`** and **`belief search`** cutting words at letters outside ASCII: "Prüfung" looked for
+  "Pr" and "fung", and a Cyrillic query was refused. ASCII queries find the same as before.
+- Sessions started in a subfolder or a linked worktree count for their repository, in the index, in **`lore backfill`**
+  and in **`lore review --latest`**. Stored ones are corrected once.
+- Fix sessions that were never reviewed because they changed their folder. The review belongs to the project the
+  session was started in.
+
+**Sync between machines**
+
+- A push runs when a background review ends, as the manual said. It is detached and goes on where an interrupted one
+  stopped; a failure shows as `push_error` in **`lore sync status`**.
+- One operation that a machine cannot apply no longer holds back the later ones; it is counted as `refused`. What came
+  before `LORE_SYNC_HMAC_KEY` was set is applied at the next pull.
+- A change made while the store is busy is logged later instead of never. **`lore index`** holds the store for about
+  0.2 seconds at a time.
+
+**Memory, file map and reviews**
+
+- Fix ordinary paths with long names being stored as `[REDACTED:base64]`, and **`lore memory move --to-machine`** filing
+  a fact where its host did not read it.
+- Items with `*`, `+` or a number and wrapped lines in memory files are entries now. A file with other text is copied to
+  `<file>.bak-<id>` before LORE rewrites it.
+- A `~/.claude/skills` that is a link no longer ends reviews. **`lore doctor`** shows the last failed one under
+  `background_review`.
+
 ## 0.63.2 — 2026-12-25
 
 **Upgrade**
