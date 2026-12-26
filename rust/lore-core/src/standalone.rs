@@ -1225,6 +1225,7 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
         }
     }
     checks["unreviewed_backlog"] = json!(backlog);
+    checks["misnamed_machine_files"] = json!(crate::memory::misnamed_machines(cfg).ok());
     checks["lore_on_path"] = lore_on_path()?;
     let path = settings()?;
     if path.try_exists()? {

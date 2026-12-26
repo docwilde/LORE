@@ -595,6 +595,46 @@ fn native(t: &tempfile::TempDir, cfg: &Config, args: &[&str]) -> std::process::O
         .output()
         .unwrap()
 }
+/// Hosts are named as people write them, also in a proposal. Reads look for one
+/// spelling, so a fact filed under another one would be lost.
+#[test]
+fn a_fact_moved_to_a_host_is_filed_where_that_host_reads_it() {
+    let (t, cfg) = config();
+    let host = lore_core::memory::this_machine();
+    let path = |name: &str| cfg.root.join("machines").join(format!("{name}.md"));
+    // A name that ends like this one must not catch what is meant for this host.
+    lore_core::files::atomic_write(&path(&format!("not-{host}")), b"- other\n").unwrap();
+    let user = || std::fs::write(cfg.root.join("USER.md"), "- wifi needs power_save=0\n").unwrap();
+    let mv = |to: &str| json!({"cwd":t.path(),"scope":"user","action":"move","match":"wifi","to_scope":"machine","to":to});
+    for (to, name) in [("MyLaptop.local", "mylaptop-local"), (host.to_uppercase().as_str(), host.as_str())] {
+        user();
+        lore_core::memory::direct_action(&cfg, &mv(to), &interactive()).unwrap();
+        assert_eq!(std::fs::read_to_string(path(name)).unwrap(), "- wifi needs power_save=0\n", "{to}");
+        std::fs::remove_file(path(name)).unwrap();
+        // The same from a hook, approved by a person.
+        user();
+        let model = Authority::Model { agent: "hook".into(), engine: "claude".into(), session_id: String::new() };
+        let staged = lore_core::memory::direct_action(&cfg, &mv(to), &model).unwrap();
+        let review = lore_core::pending::review(&cfg, &json!({"cwd":t.path(),"pid":staged["pid"]})).unwrap();
+        let person = Authority::HumanReview { agent: "test".into(), engine: "claude".into() };
+        let done = lore_core::Core::new(cfg.clone(), person).execute(&json!({
+            "op":"resolve_reviewed_v1","cwd":t.path(),"pid":staged["pid"],"decision":"approve",
+            "expected":{"sha256":review["sha256"],"inode":review["inode"]}
+        }));
+        assert_eq!(done.unwrap()["status"], "approved");
+        assert!(path(name).is_file(), "{to}");
+    }
+    user();
+    assert!(lore_core::memory::direct_action(&cfg, &mv("..."), &interactive()).is_err());
+    // What an earlier version filed under the name as typed.
+    std::fs::write(path("MyLaptop.local"), "- stranded\n").unwrap();
+    let doctor = native(&t, &cfg, &["doctor"]);
+    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(
+        doctor["misnamed_machine_files"],
+        json!([{"file":path("MyLaptop.local"),"read_as":path("mylaptop-local"),"entries":1}])
+    );
+}
 #[test]
 fn doctor_says_when_a_bare_lore_is_not_this_one() {
     let (t, cfg) = config();

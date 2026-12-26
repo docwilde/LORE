@@ -246,6 +246,19 @@ pub fn known_machines(cfg: &Config) -> Vec<String> {
     names.sort();
     names
 }
+/// Files under a host name as somebody typed it, which no read looks for.
+pub fn misnamed_machines(cfg: &Config) -> Result<Vec<Value>> {
+    let mut found = Vec::new();
+    for name in known_machines(cfg) {
+        let slug = machine_slug(&name);
+        if slug != name {
+            let file = Scope::Machine.path(cfg, &name)?;
+            let read_as = Scope::Machine.path(cfg, &slug)?;
+            found.push(json!({"entries":read_entries(&file)?.len(),"file":file,"read_as":read_as}));
+        }
+    }
+    Ok(found)
+}
 pub fn resolve_machine(cfg: &Config, raw: Option<&str>) -> String {
     let raw = raw.unwrap_or("").trim();
     if raw.is_empty() {
@@ -253,7 +266,7 @@ pub fn resolve_machine(cfg: &Config, raw: Option<&str>) -> String {
     }
     let slug = machine_slug(raw);
     let names = known_machines(cfg);
-    if names.contains(&slug) {
+    if slug == this_machine() || names.contains(&slug) {
         return slug;
     }
     for matches in [
@@ -611,13 +624,19 @@ pub fn move_entry(
     to: &str,
     authority: &Authority,
 ) -> Result<MoveOutcome> {
+    // A host is named as people write it, its file as reads look for it.
+    let host = match to_scope {
+        Scope::Machine if machine_slug(to).is_empty() => return Err(Error::InvalidRequest),
+        Scope::Machine => Some(resolve_machine(cfg, Some(to))),
+        _ => None,
+    };
     move_with_writer(
         cfg,
         scope,
         from,
         needle,
         to_scope,
-        to,
+        host.as_deref().unwrap_or(to),
         authority,
         write_entries,
     )
