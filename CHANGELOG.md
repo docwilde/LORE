@@ -4,8 +4,8 @@
 
 **Upgrade**
 
-- Run **`./task install`** or **`/lore:setup`** as well as the plugin update; **`lore doctor`** now warns when `lore-rs` is
-  older than the plugin.
+- Run **`./task install`** or **`/lore:setup`** as well as the plugin update; **`lore doctor`** now warns when `lore-rs`
+  is older than the plugin.
 - The first push sends everything that was never sent; **`lore sync status`** shows how much as `unpushed`.
   `LORE_SYNC_PUSH_AFTER_REVIEW=0` keeps pushes manual.
 
