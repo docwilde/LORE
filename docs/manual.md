@@ -368,7 +368,7 @@ Off until `LORE_SYNC_URL` is set. With it set, every write to a synced class app
 | Command | What it does |
 |---|---|
 | `lore sync` | pull, then push |
-| `lore sync status` | machine id and label, unpushed count, classes on/off, waiting, unverified and quarantined operations, conflicts, peer cursors. No network call. |
+| `lore sync status` | machine id and label, unpushed count, classes on/off, waiting, unverified, quarantined and refused operations, conflicts, peer cursors. No network call. |
 | `lore sync push` | send this machine's own ops from the peer cursor, page by page. `--from <seq>` re-sends from there instead (`--from 0` re-seeds a hub that lost its data). |
 | `lore sync pull` | drain everything past the cursor — from the hub and from every configured peer — sort into canonical order, apply, then advance each cursor. A large history is received, applied and saved in parts of at most 128 MiB, so an interrupted pull continues after the last part. `--peer <name>` pulls from that one peer alone. |
 | `lore sync bootstrap` | fill a fresh `LORE_ROOT` from the hub, or from `--peer <name>`. Refuses a populated one and says what is in it; `--merge` proceeds as an ordinary pull. |
@@ -416,6 +416,13 @@ author's historical operation is irreparable, write a new reviewed operation
 with the correct UID rather than changing the old one. An old immutable hub
 copy cannot be replaced in place; a fresh direct-peer pull can replay the
 author's retained signed log through the same verification gate.
+
+A verified operation that this machine can never apply, for example because a
+field is malformed, is counted under `refused` by the pull and by
+`lore sync status`. It stays in the log and does not hold back the ones after
+it. If the reason was here and is gone, write the fact again on the machine it
+came from. An operation that failed for a passing reason, such as a busy store,
+is only under `failed` in the report; the next pull fetches it again.
 
 ### Transport B — two machines, no hub
 

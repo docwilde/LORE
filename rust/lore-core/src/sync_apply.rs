@@ -69,14 +69,28 @@ struct Report {
     conflicting: usize,
     unknown: usize,
     failed: usize,
+    /// Of the failed ones, those that another attempt cannot help.
+    refused: usize,
     skipped: usize,
     partial: usize,
     staged: usize,
 }
 impl Report {
     fn value(&self) -> Value {
-        json!({"applied":self.applied,"deferred":self.deferred,"quarantined":self.quarantined,"unverified":self.unverified,"duplicate":self.duplicate,"conflicting":self.conflicting,"unknown":self.unknown,"failed":self.failed,"skipped":self.skipped,"may_have_applied":self.partial,"staged":self.staged})
+        json!({"applied":self.applied,"deferred":self.deferred,"quarantined":self.quarantined,"unverified":self.unverified,"duplicate":self.duplicate,"conflicting":self.conflicting,"unknown":self.unknown,"failed":self.failed,"refused":self.refused,"skipped":self.skipped,"may_have_applied":self.partial,"staged":self.staged})
     }
+}
+/// Whether the next attempt would end the same way: the reason lies in the
+/// operation or in how this store is set up, not in what else ran just now.
+fn lasting(error: Error) -> bool {
+    matches!(
+        error,
+        Error::InvalidRequest
+            | Error::TooLarge
+            | Error::UnsafePath
+            | Error::Untrusted
+            | Error::Unsupported
+    )
 }
 fn text<'a>(v: &'a Value, key: &str, cap: usize) -> Result<&'a str> {
     v[key]
@@ -514,7 +528,9 @@ fn belief(cfg: &Config, conn: &Connection, op: &Value) -> Result<Applied> {
                 .unwrap_or_else(|| json!({}));
             let project = local_slug(conn, optional(&e, "project_key", 2048)?.as_deref())?;
             let said = optional(&e, "created", 128)?.or(optional(p, "created", 128)?);
-            let req = json!({"observed":said,"uid":uid,"subject":subject,"claim":text(p,"claim",65536)?,"confidence":confidence(p.get("confidence").unwrap_or(&json!(0.)))?,"session_id":optional(&e,"session_id",128)?,"project":project,"note":optional(&e,"note",4096)?});
+            // The author can have known fewer scrub rules than this machine.
+            let claim = scrub::scrub(&beliefs::one_line(text(p, "claim", 65536)?))?;
+            let req = json!({"observed":said,"uid":uid,"subject":subject,"claim":claim,"confidence":confidence(p.get("confidence").unwrap_or(&json!(0.)))?,"session_id":optional(&e,"session_id",128)?,"project":project,"note":optional(&e,"note",4096)?});
             let (id, created) = beliefs::insert_in_transaction(&cfg, conn, &req, &authority)?;
             if !created {
                 conn.execute(
@@ -714,12 +730,41 @@ pub(crate) fn portable_key(key: &str, kind: &str, bucket: &str) -> Result<String
     }
     Ok(format!("{kind}:{bucket}:{digest}"))
 }
-fn keyed_entry(entries: &[String], kind: &str, bucket: &str, key: &str) -> Result<Option<String>> {
+/// `text` as an entry of a file here.
+fn filed(kind: &str, text: &str) -> Result<String> {
+    let clean = |text: &str| Ok::<_, Error>(gate::one_line(&scrub::scrub(text)?));
+    match text.split_once(filemap::SEP).filter(|_| kind == "filemap") {
+        Some((path, purpose)) => Ok(format!("{}{}{}", clean(path)?, filemap::SEP, clean(purpose)?)),
+        None => clean(text),
+    }
+}
+fn keyed_entry(
+    conn: &Connection,
+    entries: &[String],
+    kind: &str,
+    bucket: &str,
+    key: &str,
+) -> Result<Option<String>> {
     let key = portable_key(key, kind, bucket)?;
-    Ok(entries
-        .iter()
-        .find(|entry| gate::entry_key(kind, bucket, entry) == key)
-        .cloned())
+    let named = |entry: &str| gate::entry_key(kind, bucket, entry) == key;
+    if let Some(entry) = entries.iter().find(|entry| named(entry)) {
+        return Ok(Some(entry.clone()));
+    }
+    // An author with fewer scrub rules names the text as it was sent. The entry
+    // here is what this machine made of it, and the log still has the original.
+    let mut stmt = conn.prepare(
+        "SELECT CASE WHEN json_valid(payload) THEN json_extract(payload,'$.text') END
+         FROM sync_ops WHERE class=? AND op IN ('add','replace') AND applied=1",
+    )?;
+    let mut rows = stmt.query([kind])?;
+    while let Some(row) = rows.next()? {
+        let sent = row.get::<_, Option<String>>(0).ok().flatten();
+        if let Some(sent) = sent.filter(|sent| named(sent)) {
+            let here = filed(kind, &sent)?.to_lowercase();
+            return Ok(entries.iter().find(|entry| entry.to_lowercase() == here).cloned());
+        }
+    }
+    Ok(None)
 }
 fn overflow(
     cfg: &Config,
@@ -841,14 +886,14 @@ fn file_entries(cfg: &Config, conn: &Connection, op: &Value, kind: &str) -> Resu
     match verb {
         "add" => {}
         "remove" => {
-            let Some(entry) = keyed_entry(&entries, kind, &bucket, text(p, "key", 4096)?)? else {
+            let Some(entry) = keyed_entry(conn, &entries, kind, &bucket, text(p, "key", 4096)?)? else {
                 return Ok(Applied::Complete);
             };
             old = entry;
         }
         "replace" => {
             let key = text(p, "old_key", 4096)?;
-            if let Some(entry) = keyed_entry(&entries, kind, &bucket, key)? {
+            if let Some(entry) = keyed_entry(conn, &entries, kind, &bucket, key)? {
                 old = entry
             } else {
                 if entries
@@ -1430,6 +1475,9 @@ fn effect(cfg: &Config, conn: &mut Connection, op: &Value) -> Result<Applied> {
 fn note_failure(conn: &Connection, op: &Value, error: Error, report: &mut Report) -> Result<()> {
     mark(conn, op, APPLIED_FAILED)?;
     report.failed += 1;
+    if lasting(error) {
+        report.refused += 1
+    }
     if error == Error::MayHaveApplied {
         report.partial += 1
     }
@@ -1509,7 +1557,9 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
                 Some(APPLIED_FAILED) if same_recorded_proof(&tx, &op)? => {}
                 Some(_) if !same_recorded_proof(&tx, &op)? => {
                     report.failed += 1;
+                    report.refused += 1;
                     tx.commit()?;
+                    eprintln!("sync apply: operation refused (its id is taken by another one)");
                     continue;
                 }
                 // The author's store was restored from a backup or copied. Its
@@ -1528,10 +1578,8 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
             }
         }
         if let Err(error) = observe(&tx, &op) {
-            mark(&tx, &op, APPLIED_FAILED)?;
+            note_failure(&tx, &op, error, &mut report)?;
             tx.commit()?;
-            report.failed += 1;
-            eprintln!("sync apply: clock refused ({})", error.code());
             continue;
         }
         tx.commit()?;
@@ -1574,6 +1622,7 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
             report.deferred -= 1
         } else if result == APPLIED_FAILED {
             report.failed += 1;
+            report.refused += 1;
             report.deferred -= 1
         }
     }
@@ -1617,6 +1666,10 @@ fn retry_with_connection(cfg: &Config, conn: &mut Connection) -> Result<usize> {
                 Ok(Applied::Unknown) => {
                     mark(conn, &op, APPLIED_UNKNOWN)?;
                     progress = true
+                }
+                // It stays deferred, and the next run gets to it again.
+                Err(error) if !lasting(error) => {
+                    eprintln!("sync apply: deferred operation waits ({})", error.code())
                 }
                 Err(error) => {
                     mark(conn, &op, APPLIED_FAILED)?;

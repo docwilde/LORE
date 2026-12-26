@@ -422,9 +422,7 @@ pub fn exchange(cfg: &Config, targets: &[Transport], push_hub: bool) -> Result<V
         let result = pull(cfg, target);
         reports[&target.peer] = match result {
             Ok(report) => {
-                if report["failed"].as_u64().unwrap_or(0) > 0
-                    || report["may_have_applied"].as_u64().unwrap_or(0) > 0
-                {
+                if unfinished(&report) {
                     failed += 1;
                 }
                 report
@@ -454,8 +452,14 @@ pub fn exchange(cfg: &Config, targets: &[Transport], push_hub: bool) -> Result<V
     reports["failed"] = json!(failed);
     Ok(reports)
 }
+/// Whether another run can apply more of what this one received. What is refused
+/// for good stays in the log and must not hold back everything after it.
+fn unfinished(report: &Value) -> bool {
+    let count = |key: &str| report[key].as_u64().unwrap_or(0);
+    count("failed") > count("refused") || count("may_have_applied") > 0
+}
 fn empty_report() -> Value {
-    json!({"applied":0,"deferred":0,"quarantined":0,"unverified":0,"duplicate":0,"conflicting":0,"unknown":0,"failed":0,"skipped":0,"may_have_applied":0,"staged":0})
+    json!({"applied":0,"deferred":0,"quarantined":0,"unverified":0,"duplicate":0,"conflicting":0,"unknown":0,"failed":0,"refused":0,"skipped":0,"may_have_applied":0,"staged":0})
 }
 /// All framing is checked before the first receiver call. Split by bytes and
 /// count only after canonical ordering, retaining cross-page merge ordering.
@@ -535,15 +539,15 @@ fn settle_deferred(cfg: &Config, report: &mut Value, deferred_ids: BTreeSet<Stri
                 [&id],
                 |row| row.get(0),
             ).optional()?;
-            let outcome = match state {
-                Some(sync_apply::APPLIED_YES) => Some("applied"),
-                Some(sync_apply::APPLIED_FAILED) => Some("failed"),
-                Some(sync_apply::APPLIED_QUARANTINED) => Some("quarantined"),
-                _ => None,
+            let outcome: &[&str] = match state {
+                Some(sync_apply::APPLIED_YES) => &["applied"],
+                Some(sync_apply::APPLIED_FAILED) => &["failed", "refused"],
+                Some(sync_apply::APPLIED_QUARANTINED) => &["quarantined"],
+                _ => continue,
             };
-            if let Some(key) = outcome {
-                report["deferred"] = json!(report["deferred"].as_u64().unwrap_or(0).saturating_sub(1));
-                report[key] = json!(report[key].as_u64().unwrap_or(0) + 1);
+            report["deferred"] = json!(report["deferred"].as_u64().unwrap_or(0).saturating_sub(1));
+            for key in outcome {
+                report[*key] = json!(report[*key].as_u64().unwrap_or(0) + 1);
             }
         }
     }
@@ -646,8 +650,7 @@ fn pull_parts(
         }
         // Failed receipt/staging may not have retained the operation. Keep the
         // cursor until every row is durably received; idempotency handles retries.
-        let retry = report["failed"].as_u64().unwrap_or(0) > 0
-            || report["may_have_applied"].as_u64().unwrap_or(0) > 0;
+        let retry = unfinished(&report);
         if retry || part.last {
             break retry;
         }

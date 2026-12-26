@@ -57,6 +57,7 @@ impl Machine {
             .env("LORE_SYNC_CLASSES", self.classes())
             // Nothing here contacts it.
             .env("LORE_SYNC_URL", "http://127.0.0.1:9")
+            .env("LORE_SYNC_TOKEN", "fixture-token")
             .env("LORE_SYNC_PULL_AT_START", "0")
             .env("AI_AGENT", agent)
             .current_dir(&self.checkout)
@@ -577,6 +578,43 @@ fn a_skill_put_back_after_its_removal_is_installed_again() {
     assert_eq!((installed().as_deref(), there.proposals().len()), (Some("second"), 0));
 }
 
+/// Text an earlier release kept as it was and this one scrubs.
+#[test]
+fn text_from_before_a_scrub_rule_arrives_scrubbed_and_stays_removable() {
+    let here = Machine::new("app");
+    here.session("claude");
+    let raw = "Test database: docker run --name mysql -p3306:3306 mysql:8";
+    let clean = "Test database: docker run --name mysql -p[REDACTED:value] mysql:8";
+    let (row, clean_row) = (format!("run.sh — {raw}"), format!("run.sh — {clean}"));
+    let key = |kind: &str, text: &str| json!(gate::entry_key(kind, if kind == "memory" { "project:theirs" } else { "theirs" }, text));
+    let said = |text: &str| json!({"text":text,"via":"direct","writer":"interactive","source_engine":"claude"});
+    here.receive(&[
+        signed(1, "belief", "insert", None, json!({"uid":"b1","subject":"user","claim":raw,"confidence":0.8})),
+        signed(2, "memory", "add", Some(REMOTE), said(raw)),
+        signed(3, "filemap", "add", Some(REMOTE), said(&row)),
+    ]);
+    assert_eq!(here.status(clean), "active");
+    assert_eq!((here.project_memory(), here.map()), (vec![clean.to_owned()], vec![clean_row]));
+    // The author names an entry by the text it has there.
+    let mut changed = said("Test database: compose.yaml");
+    changed["old_key"] = key("memory", raw);
+    here.receive(&[
+        signed(4, "memory", "replace", Some(REMOTE), changed),
+        signed(5, "filemap", "remove", Some(REMOTE), json!({"key":key("filemap", &row)})),
+    ]);
+    assert_eq!(here.project_memory(), ["Test database: compose.yaml"]);
+    assert!(here.map().is_empty());
+}
+/// `sync status` counts what was refused for good.
+#[test]
+fn a_refused_operation_is_counted_in_the_sync_status() {
+    let here = Machine::new("app");
+    here.session("claude");
+    let bad = signed(1, "belief", "insert", None, json!({"uid":"b1","subject":"user","claim":"A claim","confidence":"high"}));
+    assert_eq!(sync_apply::apply_ops(&here.cfg, &[bad]).unwrap()["refused"], 1);
+    let status: Value = serde_json::from_str(&here.lore(&["sync", "status"], "")).unwrap();
+    assert_eq!(status["refused"], 1, "{status}");
+}
 #[test]
 fn an_operation_whose_number_is_taken_is_reported_and_not_called_a_duplicate() {
     let there = Machine::new("src/fixture");
