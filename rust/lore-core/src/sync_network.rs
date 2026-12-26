@@ -466,6 +466,7 @@ fn empty_report() -> Value {
 fn apply_drained(cfg: &Config, ops: &[Value]) -> Result<Value> {
     let mut report = empty_report();
     let mut deferred = BTreeSet::new();
+    drop(open_log(cfg)?);
     apply_verified_since(cfg, &mut report, &mut deferred)?;
     apply_part(cfg, ops, &mut report, &mut deferred)?;
     settle_deferred(cfg, &mut report, deferred)?;
@@ -583,6 +584,13 @@ fn wire(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         json!({"seq":row.get::<_,i64>(0)?,"op_id":row.get::<_,String>(1)?,"machine_id":row.get::<_,String>(2)?,"machine_seq":row.get::<_,i64>(3)?,"lamport":row.get::<_,i64>(4)?,"class":row.get::<_,String>(5)?,"op":row.get::<_,String>(6)?,"project_key":row.get::<_,Option<String>>(7)?,"payload":payload,"mac":row.get::<_,Option<String>>(9)?,"created":row.get::<_,String>(10)?}),
     )
 }
+/// The store with its log complete. What cannot be logged now, because the store
+/// is busy, is there the next time.
+fn open_log(cfg: &Config) -> Result<Connection> {
+    let mut conn = store::connect(cfg)?;
+    let _ = store::log_kept(cfg, &mut conn);
+    Ok(conn)
+}
 const SELECT:&str="SELECT seq,op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac,created FROM sync_ops";
 fn peer_state(conn: &Connection, peer: &str) -> Result<(i64, i64)> {
     conn.execute(
@@ -638,7 +646,7 @@ fn pull_parts(
     if !cfg.sync.enabled {
         return Err(Error::Untrusted);
     }
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let machine = store::machine_id(&conn)?;
     let (_, saved) = peer_state(&conn, transport.cursor_key())?;
     let mut cursor = from.unwrap_or(saved);
@@ -821,7 +829,7 @@ pub fn push(cfg: &Config, transport: &Transport, from: Option<i64>) -> Result<Va
     if !cfg.sync.enabled || transport.peer != "hub" {
         return Err(Error::Untrusted);
     }
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let machine = store::machine_id(&conn)?;
     let (mut cursor, _) = peer_state(&conn, transport.cursor_key())?;
     if let Some(n) = from {
@@ -979,7 +987,7 @@ pub fn ops_page(cfg: &Config, since: i64, limit: usize, exclude: Option<&str>) -
     if since < 0 || limit == 0 {
         return Err(Error::InvalidRequest);
     }
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let mut stmt = conn.prepare(&format!("{SELECT} WHERE seq>? ORDER BY seq LIMIT ?"))?;
     let mut last = since;
     let mut ops = Vec::new();
@@ -1017,7 +1025,7 @@ pub fn ops_page(cfg: &Config, since: i64, limit: usize, exclude: Option<&str>) -
 }
 pub fn export_bundle(cfg: &Config, path: &Path) -> Result<Value> {
     let key = cfg.sync.key.as_deref().ok_or(Error::Untrusted)?;
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let classes = PORTABLE
         .iter()
         .filter(|c| cfg.sync.allows(c))

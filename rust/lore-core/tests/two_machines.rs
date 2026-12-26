@@ -628,6 +628,42 @@ fn text_from_before_a_scrub_rule_arrives_scrubbed_and_stays_removable() {
     assert_eq!(here.project_memory(), ["Test database: compose.yaml"]);
     assert!(here.map().is_empty());
 }
+/// Another process holds the database for longer than this one waits.
+#[test]
+fn a_memory_change_made_while_the_store_is_busy_still_reaches_the_other_machine() {
+    let (mut here, there) = (Machine::new("app"), Machine::new("app"));
+    here.session("claude");
+    there.session("claude");
+    here.remember("The staging key is on the wiki");
+    there.receive(&here.sent());
+    here.cfg.timeout = std::time::Duration::from_millis(50);
+    let change = |action: &str, needle: &str, text: &str| {
+        let auth = Authority::Interactive { agent: "fixture".into(), engine: "claude".into() };
+        let request = json!({"cwd":here.checkout,"scope":"project","action":action,"match":needle,"text":text});
+        memory::direct_action(&here.cfg, &request, &auth).unwrap()["status"].clone()
+    };
+    let busy = store::connect(&here.cfg).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(change("remove", "staging key", ""), "applied");
+    assert_eq!(change("add", "", "The staging key is in the vault"), "applied");
+    busy.execute_batch("ROLLBACK").unwrap();
+    // A later change comes after them in the log, whoever writes them there.
+    assert_eq!(change("replace", "in the vault", "The staging key is gone"), "applied");
+    let sent = here.sent();
+    let verbs: Vec<_> = sent.iter().map(|op| op["op"].as_str().unwrap()).collect();
+    assert_eq!(verbs, ["add", "remove", "add", "replace"]);
+    there.receive(&sent);
+    assert_eq!(there.project_memory(), ["The staging key is gone"]);
+
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(change("add", "", "Builds need two jobs"), "applied");
+    busy.execute_batch("ROLLBACK").unwrap();
+    // Nothing else changes here: whoever reads the log finds it.
+    let sent = here.sent();
+    assert_eq!((sent.len(), here.sent().len()), (5, 5));
+    there.receive(&sent);
+    assert_eq!(there.project_memory(), here.project_memory());
+}
 /// `sync status` counts what was refused for good.
 #[test]
 fn a_refused_operation_is_counted_in_the_sync_status() {

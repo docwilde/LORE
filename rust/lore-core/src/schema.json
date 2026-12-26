@@ -8,6 +8,7 @@
   "CREATE TABLE IF NOT EXISTS sync_projects(project_key TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, origin TEXT, created TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS sync_project_aliases(project_key TEXT PRIMARY KEY, slug TEXT NOT NULL)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS msg USING fts5(session_id UNINDEXED, project UNINDEXED, ts UNINDEXED, role UNINDEXED,content, tokenize='porter unicode61')",
+  "CREATE INDEX IF NOT EXISTS msg_session ON msg_content(c0)",
   "CREATE TABLE IF NOT EXISTS beliefs(id INTEGER PRIMARY KEY, subject TEXT NOT NULL, claim TEXT NOT NULL,confidence REAL NOT NULL, status TEXT NOT NULL DEFAULT 'active',superseded_by INTEGER, resolution TEXT, created TEXT, updated TEXT,last_referenced TEXT)",
   "ALTER TABLE beliefs ADD COLUMN last_referenced TEXT",
   "UPDATE beliefs SET last_referenced = updated WHERE last_referenced IS NULL",

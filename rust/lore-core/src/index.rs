@@ -8,7 +8,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     os::unix::{
         ffi::OsStrExt,
@@ -502,7 +502,7 @@ pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str
     {
         return Err(Error::Changed);
     }
-    tx.execute("DELETE FROM msg WHERE session_id=?", [sid])?;
+    delete_messages(&tx, sid)?;
     write_rows(&tx, sid, &project, &rows)?;
     // Each Stop reads the whole transcript, so its actions replace the last set.
     crate::tool_actions::delete_session(&tx, sid)?;
@@ -517,10 +517,32 @@ pub(crate) fn index_antigravity(cfg: &Config, path: &Path, cwd: &Path, sid: &str
     Ok(())
 }
 
-fn msgs_payload(conn: &Connection, sid: &str) -> Result<Value> {
-    // Read the current persisted snapshot inside the caller's mutation lock.
-    let mut stmt = conn
-        .prepare("SELECT ts,role,content FROM msg WHERE session_id=? ORDER BY rowid LIMIT 20001")?;
+/// Which rows of `msg` a session has. FTS5 has no index on such a column, and a
+/// condition on it reads all messages. The table that holds them for FTS5 has one.
+macro_rules! of_session {
+    () => {
+        "rowid IN (SELECT id FROM msg_content WHERE c0=?)"
+    };
+}
+pub(crate) fn delete_messages(conn: &Connection, sid: &str) -> Result<()> {
+    conn.execute(concat!("DELETE FROM msg WHERE ", of_session!()), [sid])?;
+    Ok(())
+}
+/// All messages of a session: `whole` when the caller has just read them, or
+/// what the store holds of it.
+fn msgs_payload(conn: &Connection, sid: &str, whole: Option<&[Message]>) -> Result<Value> {
+    if let Some(rows) = whole {
+        let rows = rows
+            .iter()
+            .map(|row| json!({"ts":row.ts,"role":row.role,"content":row.content}))
+            .collect::<Vec<_>>();
+        return framed(json!({"session_id":sid,"rows":rows}));
+    }
+    let mut stmt = conn.prepare(concat!(
+        "SELECT ts,role,content FROM msg WHERE ",
+        of_session!(),
+        " ORDER BY rowid LIMIT 20001"
+    ))?;
     let mut cursor = stmt.query([sid])?;
     let mut rows = Vec::new();
     let mut budget = crate::MAX_FRAME_BYTES;
@@ -533,7 +555,9 @@ fn msgs_payload(conn: &Connection, sid: &str) -> Result<Value> {
         let content = crate::graph::db_text(row, 2, 65536, &mut budget)?;
         rows.push(json!({"ts":ts,"role":role,"content":content}));
     }
-    let payload = json!({"session_id":sid,"rows":rows});
+    framed(json!({"session_id":sid,"rows":rows}))
+}
+fn framed(payload: Value) -> Result<Value> {
     if serde_json::to_vec(&payload)
         .map_err(|_| Error::Unavailable)?
         .len()
@@ -548,7 +572,7 @@ fn emit(
     conn: &Connection,
     sid: &str,
     project: &str,
-    _new_rows: &[Message],
+    whole: Option<&[Message]>,
 ) -> Result<()> {
     if !cfg.sync.enabled || !cfg.sync.classes.contains("sessions") {
         return Ok(());
@@ -593,7 +617,13 @@ fn emit(
         if last.as_ref() == Some(&digest) {
             return Ok(());
         }
-        store::append_op(cfg, conn, "session", op, Some(&pk), payload)?;
+        // Messages just read are scrubbed already. Doing it again takes longer
+        // than all the rest, with the database locked.
+        if op == "msgs" && whole.is_some() {
+            store::append_scrubbed_op(cfg, conn, "session", op, Some(&pk), payload)?;
+        } else {
+            store::append_op(cfg, conn, "session", op, Some(&pk), payload)?;
+        }
         conn.execute(
             "INSERT OR REPLACE INTO sync_session_log(session_id,op,digest) VALUES(?,?,?)",
             [sid, op, &digest],
@@ -610,7 +640,7 @@ fn emit(
     // whole index transaction and freeze every other session.
     // The signed operation is a little longer than its payload, so logging it
     // can find that too; nothing is written then.
-    match msgs_payload(conn, sid).and_then(|payload| log("msgs", &payload)) {
+    match msgs_payload(conn, sid, whole).and_then(|payload| log("msgs", &payload)) {
         Err(Error::TooLarge) => Ok(()),
         done => done,
     }
@@ -653,8 +683,160 @@ impl Prefix {
         format!("{:x}", self.0.clone().finalize())
     }
 }
-/// The caller owns the descriptor and transaction. A savepoint isolates read
-/// failure even when cursor zero has already deleted previously indexed rows.
+/// What one pass over a live transcript found.
+struct Live {
+    /// The row of `files` it went on from.
+    seen: Option<Seen>,
+    start: usize,
+    consumed: usize,
+    incomplete: bool,
+    prefix: Prefix,
+    /// Working directory, title and engine as they were recorded before.
+    original: (Option<String>, Option<String>, String),
+    meta: Metadata,
+    rows: Vec<Message>,
+    actions: crate::tool_actions::Extracted,
+}
+/// Read what a transcript has beyond the recorded cursor, without writing.
+fn read_live(conn: &Connection, file: &File, size: u64, pathkey: &str, sid: &str) -> Result<Live> {
+    let seen = recorded(conn, pathkey)?;
+    let mut start = usize::try_from(seen.as_ref().and_then(|seen| seen.1).unwrap_or(0))
+        .map_err(|_| Error::InvalidRequest)?;
+    let old: Option<(Option<String>, Option<String>, String)> = conn
+        .query_row("SELECT cwd,title,engine FROM sessions WHERE session_id=?", [sid], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?;
+    let original = old.unwrap_or_else(|| (None, None, "claude".into()));
+    loop {
+        // What the cursor stands on. A version that does not keep this leaves
+        // none, or one of another length; the transcript is then read anew.
+        let held: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT sha256,first_prompt FROM index_prefix WHERE path=? AND lines=?",
+                params![pathkey, crate::beliefs::sql_integer(start)?],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .filter(|_| start > 0);
+        let first_prompt = held.as_ref().and_then(|held| held.1.as_deref());
+        let mut live = Live {
+            seen: seen.clone(),
+            start,
+            consumed: start,
+            incomplete: false,
+            prefix: Prefix::default(),
+            original: original.clone(),
+            meta: Metadata {
+                cwd: original.0.clone(),
+                title: original.1.clone(),
+                engine: original.2.clone(),
+                internal: first_prompt == Some("internal"),
+                prompted: first_prompt == Some("work"),
+                ..Metadata::default()
+            },
+            rows: Vec::new(),
+            actions: crate::tool_actions::Extracted::default(),
+        };
+        let mut grown = start == 0;
+        let total = lines(file, size, |line| {
+            if line.number <= start {
+                live.prefix.add(line.bytes);
+                if line.number == start {
+                    grown = held.as_ref().is_some_and(|held| held.0 == live.prefix.digest());
+                }
+                return Ok(());
+            }
+            let record = line.record();
+            if record.is_some() || line.complete {
+                live.consumed = line.number;
+                live.prefix.add(line.bytes);
+            } else {
+                // Cut in its JSON or inside a character: read again later.
+                live.incomplete = true
+            }
+            if let Some((raw, v)) = record {
+                parse_record(&mut live.meta, &mut live.rows, &v, false)?;
+                crate::tool_actions::extract(&mut live.actions, &v, raw, line.number, line.offset, false)
+            }
+            Ok(())
+        })?;
+        // A replaced/truncated file cannot retain a cursor beyond EOF, nor one
+        // that stands on other lines. Read it from the start then.
+        if total < start || !grown {
+            start = 0;
+            continue;
+        }
+        let meta = &mut live.meta;
+        meta.cwd = safe_optional(&meta.cwd)?;
+        meta.title = safe_optional(&meta.title)?;
+        meta.first_ts = safe_optional(&meta.first_ts)?;
+        meta.last_ts = safe_optional(&meta.last_ts)?;
+        return Ok(live);
+    }
+}
+/// Write one pass over a live transcript inside the caller's transaction.
+fn write_live(
+    cfg: &Config,
+    conn: &Connection,
+    logical_path: &Path,
+    current: &str,
+    (sid, project): (&str, &str),
+    live: &Live,
+) -> Result<()> {
+    let Live { start, meta, rows, .. } = live;
+    let whole = *start == 0;
+    if whole {
+        delete_messages(conn, sid)?;
+        crate::tool_actions::delete_session(conn, sid)?;
+    }
+    write_rows(conn, sid, project, rows)?;
+    if meta.internal {
+        crate::tool_actions::remove_session(conn, sid)?;
+    } else {
+        crate::tool_actions::write(cfg, conn, sid, project, logical_path, &live.actions)?;
+    }
+    if !rows.is_empty()
+        || (&meta.cwd, &meta.title, &meta.engine)
+            != (&live.original.0, &live.original.1, &live.original.2)
+        || whole
+    {
+        let count: i64 =
+            conn.query_row("SELECT count(*) FROM msg_content WHERE c0=?", [sid], |r| r.get(0))?;
+        if count < 0 {
+            return Err(Error::InvalidRequest);
+        }
+        let first = rows.first().map(|r| r.ts.clone());
+        let last = rows.last().map(|r| r.ts.clone());
+        conn.execute("INSERT INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET messages=excluded.messages,cwd=coalesce(sessions.cwd,excluded.cwd),title=coalesce(excluded.title,sessions.title),last_ts=coalesce(excluded.last_ts,sessions.last_ts),engine=excluded.engine",params![sid,project,meta.cwd,meta.title,first,last,count,meta.engine])?;
+        emit(cfg, conn, sid, project, whole.then_some(rows.as_slice()))?;
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO files(path,stamp,lines_indexed) VALUES(?,?,?)",
+        params![
+            logical_path.to_string_lossy(),
+            if live.incomplete { None } else { Some(current) },
+            crate::beliefs::sql_integer(live.consumed)?
+        ],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO index_prefix(path,lines,sha256,first_prompt) VALUES(?,?,?,?)",
+        params![
+            logical_path.to_string_lossy(),
+            crate::beliefs::sql_integer(live.consumed)?,
+            live.prefix.digest(),
+            match (meta.internal, meta.prompted) {
+                (true, _) => Some("internal"),
+                (_, true) => Some("work"),
+                _ => None,
+            }
+        ],
+    )?;
+    Ok(())
+}
+/// The caller owns the descriptor. In a transaction of the caller's, a savepoint
+/// isolates a failure. Without one the transcript, which can be long, is read
+/// before the database is locked.
 pub fn index_live_fd(
     cfg: &Config,
     conn: &Connection,
@@ -670,147 +852,22 @@ pub fn index_live_fd(
     }
     let st = descriptor(file)?;
     let (sid, project) = identity(logical_path)?;
+    let pathkey = logical_path.to_string_lossy();
     let owned = conn.is_autocommit();
+    let mut early = None;
     if owned {
+        early = Some(read_live(conn, file, st.len(), &pathkey, &sid)?);
         conn.execute_batch("BEGIN IMMEDIATE")?
     }
     let savepoint = format!("index_live_{}", uuid::Uuid::new_v4().simple());
     conn.execute_batch(&format!("SAVEPOINT {savepoint}"))?;
     let result = (|| {
-        let start = conn
-            .query_row(
-                "SELECT coalesce(lines_indexed,0) FROM files WHERE path=?",
-                [logical_path.to_string_lossy().as_ref()],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        let start = usize::try_from(start).map_err(|_| Error::InvalidRequest)?;
-        // What the cursor stands on. A version that does not keep this leaves
-        // none, or one of another length; the transcript is then read anew.
-        let held = conn
-            .query_row(
-                "SELECT sha256,first_prompt FROM index_prefix WHERE path=? AND lines=?",
-                params![logical_path.to_string_lossy(), crate::beliefs::sql_integer(start)?],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-            )
-            .optional()?
-            .filter(|_| start > 0);
-        let first_prompt = held.as_ref().and_then(|held| held.1.as_deref());
-        let old = conn
-            .query_row(
-                "SELECT cwd,title,engine FROM sessions WHERE session_id=?",
-                [&sid],
-                |r| {
-                    Ok((
-                        r.get::<_, Option<String>>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let mut meta = Metadata {
-            cwd: old.as_ref().and_then(|x| x.0.clone()),
-            title: old.as_ref().and_then(|x| x.1.clone()),
-            engine: old
-                .as_ref()
-                .map_or_else(|| "claude".into(), |x| x.2.clone()),
-            internal: first_prompt == Some("internal"),
-            prompted: first_prompt == Some("work"),
-            ..Metadata::default()
+        let live = match early {
+            Some(live) if !overtaken(conn, &pathkey, live.seen.as_ref())? => live,
+            _ => read_live(conn, file, st.len(), &pathkey, &sid)?,
         };
-        let original = (meta.cwd.clone(), meta.title.clone(), meta.engine.clone());
-        let mut rows = Vec::new();
-        let mut actions = crate::tool_actions::Extracted::default();
-        let mut consumed = start;
-        let mut incomplete = false;
-        let mut prefix = Prefix::default();
-        let mut grown = start == 0;
-        if start == 0 {
-            conn.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
-            crate::tool_actions::delete_session(conn, &sid)?;
-        }
-        let total = lines(file, st.len(), |line| {
-            if line.number <= start {
-                prefix.add(line.bytes);
-                if line.number == start {
-                    grown = held.as_ref().is_some_and(|held| held.0 == prefix.digest());
-                }
-                return Ok(());
-            }
-            let record = line.record();
-            if record.is_some() || line.complete {
-                consumed = line.number;
-                prefix.add(line.bytes);
-            } else {
-                // Cut in its JSON or inside a character: read again later.
-                incomplete = true
-            }
-            if let Some((raw, v)) = record {
-                parse_record(&mut meta, &mut rows, &v, false)?;
-                crate::tool_actions::extract(&mut actions, &v, raw, line.number, line.offset, false)
-            }
-            Ok(())
-        })?;
-        // A replaced/truncated file cannot retain a cursor beyond EOF, nor one
-        // that stands on other lines. Retry atomically from zero using the same
-        // owned descriptor snapshot.
-        if total < start || !grown {
-            conn.execute(
-                "DELETE FROM files WHERE path=?",
-                [logical_path.to_string_lossy().as_ref()],
-            )?;
-            return index_live_fd(cfg, conn, file, logical_path);
-        }
-        meta.cwd = safe_optional(&meta.cwd)?;
-        meta.title = safe_optional(&meta.title)?;
-        meta.first_ts = safe_optional(&meta.first_ts)?;
-        meta.last_ts = safe_optional(&meta.last_ts)?;
-        write_rows(conn, &sid, &project, &rows)?;
-        if meta.internal {
-            crate::tool_actions::remove_session(conn, &sid)?;
-        } else {
-            crate::tool_actions::write(cfg, conn, &sid, &project, logical_path, &actions)?;
-        }
-        if !rows.is_empty()
-            || (meta.cwd.clone(), meta.title.clone(), meta.engine.clone()) != original
-            || start == 0
-        {
-            let count: i64 =
-                conn.query_row("SELECT count(*) FROM msg WHERE session_id=?", [&sid], |r| {
-                    r.get(0)
-                })?;
-            if count < 0 {
-                return Err(Error::InvalidRequest);
-            }
-            let first = rows.first().map(|r| r.ts.clone());
-            let last = rows.last().map(|r| r.ts.clone());
-            conn.execute("INSERT INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET messages=excluded.messages,cwd=coalesce(sessions.cwd,excluded.cwd),title=coalesce(excluded.title,sessions.title),last_ts=coalesce(excluded.last_ts,sessions.last_ts),engine=excluded.engine",params![sid,project,meta.cwd,meta.title,first,last,count,meta.engine])?;
-            emit(cfg, conn, &sid, &project, &rows)?;
-        }
-        conn.execute(
-            "INSERT OR REPLACE INTO files(path,stamp,lines_indexed) VALUES(?,?,?)",
-            params![
-                logical_path.to_string_lossy(),
-                if incomplete { None } else { Some(stamp(&st)) },
-                crate::beliefs::sql_integer(consumed)?
-            ],
-        )?;
-        conn.execute(
-            "INSERT OR REPLACE INTO index_prefix(path,lines,sha256,first_prompt) VALUES(?,?,?,?)",
-            params![
-                logical_path.to_string_lossy(),
-                crate::beliefs::sql_integer(consumed)?,
-                prefix.digest(),
-                match (meta.internal, meta.prompted) {
-                    (true, _) => Some("internal"),
-                    (_, true) => Some("work"),
-                    _ => None,
-                }
-            ],
-        )?;
-        Ok((rows.len(), consumed))
+        write_live(cfg, conn, logical_path, &stamp(&st), (&sid, &project), &live)?;
+        Ok((live.rows.len(), live.consumed))
     })();
     match result {
         Ok(value) => {
@@ -947,12 +1004,14 @@ type Seen = (Option<String>, Option<i64>);
 /// Whether another process indexed a file since `cached` was read. What it
 /// wrote is at least as new as what this run holds.
 fn overtaken(conn: &Connection, path: &str, cached: Option<&Seen>) -> Result<bool> {
-    let now: Option<Seen> = conn
+    Ok(recorded(conn, path)?.as_ref() != cached)
+}
+fn recorded(conn: &Connection, path: &str) -> Result<Option<Seen>> {
+    Ok(conn
         .query_row("SELECT stamp,lines_indexed FROM files WHERE path=?", [path], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
-        .optional()?;
-    Ok(now.as_ref() != cached)
+        .optional()?)
 }
 type Parsed = (Metadata, Vec<Message>, crate::tool_actions::Extracted);
 /// What a parsed transcript is to the index.
@@ -968,17 +1027,24 @@ enum Holds {
 struct Batch<'a> {
     cfg: &'a Config,
     force: bool,
-    files: Vec<(PathBuf, fs::Metadata, Option<Seen>, Holds)>,
+    files: VecDeque<(PathBuf, fs::Metadata, Option<Seen>, Holds)>,
     /// Rows for `codex_files`.
     judged: Vec<(String, String, Option<String>, &'static str)>,
     bytes: u64,
+    /// `LOCKED`, except in tests.
+    locked: std::time::Duration,
     since: std::time::Instant,
     indexed: usize,
     skipped: usize,
 }
-/// What a batch may hold: enough to be worth a commit, and little enough that
-/// nobody waits long for the lock. Small in tests, so that they see several.
+/// What a batch may hold: enough to be worth a commit. Small in tests, so that
+/// they see several.
 const BATCH_BYTES: u64 = if cfg!(test) { 1 << 20 } else { 16 << 20 };
+/// How long writing a batch may hold the lock, and how long it then lets go when
+/// there is more. SQLite looks for a free lock at least every 100 ms, and gives
+/// up after the timeout of the process that waits.
+const LOCKED: std::time::Duration = std::time::Duration::from_millis(200);
+const RELEASED: std::time::Duration = std::time::Duration::from_millis(110);
 impl Batch<'_> {
     fn add(
         &mut self,
@@ -990,22 +1056,32 @@ impl Batch<'_> {
             self.since = std::time::Instant::now();
         }
         self.bytes += file.1.len();
-        self.files.push(file);
+        self.files.push_back(file);
         if self.bytes >= BATCH_BYTES || self.since.elapsed().as_secs() >= 2 {
             self.write(conn, refused)?;
         }
         Ok(())
     }
     fn write(&mut self, conn: &mut Connection, refused: &mut Refused) -> Result<()> {
+        self.bytes = 0;
+        loop {
+            self.write_some(conn, refused)?;
+            if self.files.is_empty() {
+                return Ok(());
+            }
+            std::thread::sleep(RELEASED);
+        }
+    }
+    fn write_some(&mut self, conn: &mut Connection, refused: &mut Refused) -> Result<()> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let since = std::time::Instant::now();
         for (path, stamp, thread, holds) in self.judged.drain(..) {
             tx.execute(
                 "INSERT OR REPLACE INTO codex_files(path,stamp,thread,holds) VALUES(?,?,?,?)",
                 params![path, stamp, thread, holds],
             )?;
         }
-        self.bytes = 0;
-        for (path, st, seen, holds) in std::mem::take(&mut self.files) {
+        while let Some((path, st, seen, holds)) = self.files.pop_front() {
             let pathkey = path.to_string_lossy();
             let written = contained(&tx, || {
                 if !self.force && overtaken(&tx, &pathkey, seen.as_ref())? {
@@ -1018,6 +1094,9 @@ impl Batch<'_> {
                 Ok(false) => self.skipped += 1,
                 Err(error) => refused.note(&path, error, Some(&st)),
             }
+            if since.elapsed() >= self.locked {
+                break;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -1027,7 +1106,7 @@ impl Batch<'_> {
         match holds {
             Holds::Internal(sid, project) => {
                 mark_internal_reviewed(tx, &sid, &project)?;
-                tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+                delete_messages(tx, &sid)?;
                 crate::tool_actions::remove_session(tx, &sid)?;
                 tx.execute("DELETE FROM sessions WHERE session_id=?", [&sid])?;
                 tx.execute(
@@ -1108,7 +1187,7 @@ fn replace_session(
     rows: &[Message],
     actions: &crate::tool_actions::Extracted,
 ) -> Result<()> {
-    conn.execute("DELETE FROM msg WHERE session_id=?", [sid])?;
+    delete_messages(conn, sid)?;
     write_rows(conn, sid, project, rows)?;
     crate::tool_actions::delete_session(conn, sid)?;
     crate::tool_actions::write(cfg, conn, sid, project, path, actions)?;
@@ -1117,7 +1196,7 @@ fn replace_session(
         "INSERT OR REPLACE INTO files(path,stamp) VALUES(?,?)",
         params![path.to_string_lossy(), stamp],
     )?;
-    emit(cfg, conn, sid, project, rows)
+    emit(cfg, conn, sid, project, Some(rows))
 }
 /// Index the parse of one oh-my-pi session file in place of what was indexed
 /// for it. Returns its session id and working directory when it holds a session.
@@ -1140,7 +1219,7 @@ fn index_omp(
     };
     let project = config::project_slug(Path::new(cwd));
     if meta.internal {
-        conn.execute("DELETE FROM msg WHERE session_id=?", [id])?;
+        delete_messages(conn, id)?;
         crate::tool_actions::remove_session(conn, id)?;
         conn.execute("DELETE FROM sessions WHERE session_id=?", [id])?;
         conn.execute(
@@ -1349,7 +1428,6 @@ pub(crate) fn run(cfg: &Config, force: bool) -> Result<(Value, Option<Error>)> {
     )?;
     for thread in &threads {
         let sid = format!("codex:{thread}");
-        // `msg` has no index on the session, so each delete reads all of it.
         let indexed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)
                  OR EXISTS(SELECT 1 FROM tool_actions WHERE session_id=?1)",
@@ -1359,7 +1437,7 @@ pub(crate) fn run(cfg: &Config, force: bool) -> Result<(Value, Option<Error>)> {
         if !indexed {
             continue;
         }
-        tx.execute("DELETE FROM msg WHERE session_id=?", [&sid])?;
+        delete_messages(&tx, &sid)?;
         crate::tool_actions::remove_session(&tx, &sid)?;
         tx.execute("DELETE FROM sessions WHERE session_id=?", [sid])?;
         // Also a rollout that is absent now: back unchanged, it must be read
@@ -1379,9 +1457,10 @@ pub(crate) fn run(cfg: &Config, force: bool) -> Result<(Value, Option<Error>)> {
     let mut batch = Batch {
         cfg,
         force,
-        files: Vec::new(),
+        files: VecDeque::new(),
         judged: Vec::new(),
         bytes: 0,
+        locked: LOCKED,
         since: std::time::Instant::now(),
         indexed: 0,
         skipped: 0,
@@ -2358,6 +2437,53 @@ mod tests {
         fs::write(dir.join("small.jsonl"), user("plain work message")).unwrap();
         let done = index(&cfg, &json!({"force":true})).unwrap();
         assert_eq!((&done["indexed"], &done["refused"]), (&json!(2), &json!(0)));
+    }
+    #[test]
+    fn a_live_transcript_is_read_before_the_store_is_locked() {
+        let (_temp, cfg) = fixture();
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("owned.jsonl");
+        fs::write(&path, user("zeppelin")).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        // Another process indexes the same transcript in the meantime.
+        let (other, at) = (cfg.clone(), path.clone());
+        AFTER_FIRST_READ.set(Some(Box::new(move || {
+            let conn = store::connect(&other).unwrap();
+            conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+            index_live_fd(&other, &conn, &open_regular(&at).unwrap(), &at).unwrap();
+        })));
+        assert_eq!(index_live_fd(&cfg, &conn, &open_regular(&path).unwrap(), &path), Ok((0, 1)));
+        assert_eq!(count(&conn), 1);
+    }
+    #[test]
+    fn a_batch_lets_others_write_before_it_is_through() {
+        let (_temp, cfg) = fixture();
+        let dir = cfg.projects.join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        let mut conn = store::connect(&cfg).unwrap();
+        let mut batch = Batch {
+            cfg: &cfg,
+            force: false,
+            files: VecDeque::new(),
+            judged: Vec::new(),
+            bytes: 0,
+            locked: std::time::Duration::ZERO,
+            since: std::time::Instant::now(),
+            indexed: 0,
+            skipped: 0,
+        };
+        for name in ["a", "b", "c"] {
+            let path = dir.join(format!("{name}.jsonl"));
+            fs::write(&path, user("zeppelin")).unwrap();
+            let file = open_regular(&path).unwrap();
+            let holds = Holds::Session(name.into(), "fixture".into(), parse_transcript_actions_fd(&file, false).unwrap());
+            batch.files.push_back((path, file.metadata().unwrap(), None, holds));
+        }
+        batch.write_some(&mut conn, &mut Refused::default()).unwrap();
+        assert_eq!((batch.files.len(), count(&conn), conn.is_autocommit()), (2, 1, true));
+        batch.write(&mut conn, &mut Refused::default()).unwrap();
+        assert_eq!((batch.indexed, count(&conn)), (3, 3));
     }
     #[test]
     fn other_writers_get_their_turn_while_transcripts_are_read() {

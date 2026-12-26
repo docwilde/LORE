@@ -83,6 +83,9 @@ pub fn backup(cfg: &Config, source: &Connection) -> Result<PathBuf> {
 pub fn resign(cfg: &Config, apply: bool, replace: bool) -> Result<Value> {
     let key = cfg.sync.key.as_deref().ok_or(Error::Untrusted)?;
     let mut conn = store::connect(cfg)?;
+    if apply {
+        let _ = store::log_kept(cfg, &mut conn);
+    }
     let machine = store::machine_id(&conn)?;
     let (mut unsigned, mut current, mut other, mut malformed, mut foreign, mut foreign_unsigned) =
         (0, 0, 0, 0, 0, 0);
@@ -368,6 +371,9 @@ fn seed_after(cfg: &Config, apply: bool, planned: impl FnOnce()) -> Result<Value
     }
     let usage_preflight = crate::skills::sync_seed::skill_usage(cfg, false)?;
     let mut conn = store::connect(cfg)?;
+    if apply {
+        let _ = store::log_kept(cfg, &mut conn);
+    }
     let machine = store::machine_id(&conn)?;
     let mut plan = seed_plan(cfg, &conn)?;
     let saved = if apply && (!plan.is_empty() || usage_preflight["enabled"] == true) {

@@ -1090,7 +1090,7 @@ fn session(conn: &Connection, op: &Value) -> Result<Applied> {
                     fallback(row, "content", "", 65536)?,
                 ));
             }
-            conn.execute("DELETE FROM msg WHERE session_id=?", [sid])?;
+            crate::index::delete_messages(conn, sid)?;
             for (ts, role, content) in clean {
                 conn.execute(
                     "INSERT INTO msg(session_id,project,ts,role,content) VALUES(?,?,?,?,?)",
