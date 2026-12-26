@@ -159,6 +159,7 @@ fn due(cfg: &Config, path: &Path, interval: u64, start_clock: bool) -> Result<bo
 }
 enum BackgroundJob {
     Pull,
+    Push,
     MidReview,
     SessionEndReview,
 }
@@ -172,9 +173,11 @@ fn spawn(args: &[String], job: BackgroundJob) -> Result<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .env_remove("LORE_NATIVE_SUPERVISOR_PID");
+            .env_remove("LORE_NATIVE_SUPERVISOR_PID")
+            .env_remove("LORE_NATIVE_BACKGROUND_REVIEW");
         match job {
             BackgroundJob::Pull => command.env("LORE_NATIVE_BACKGROUND_PULL", "1"),
+            BackgroundJob::Push => command.env("LORE_NATIVE_BACKGROUND_PUSH", "1"),
             BackgroundJob::MidReview => command
                 .env("LORE_DEFER_DREAM", "1")
                 .env("LORE_NATIVE_BACKGROUND_REVIEW", "1"),
@@ -216,14 +219,35 @@ pub(crate) fn record_project(cfg: &Config, cwd: &Path) -> Result<()> {
     }
     crate::store::record_project(&crate::store::connect(cfg)?, cwd)
 }
-fn startup_pull_configured(enabled: bool, settings: &config::ResolvedSettings) -> bool {
+/// Whether sync has one of `places` to talk to, and `switch` is not set to 0.
+fn sync_wanted(
+    enabled: bool,
+    settings: &config::ResolvedSettings,
+    switch: &str,
+    places: &[&str],
+) -> bool {
     enabled
         && !settings
-            .get("LORE_SYNC_PULL_AT_START")
-            .is_ok_and(|v| matches!(v.as_str(), "" | "0"))
-        && ["LORE_SYNC_URL", "LORE_SYNC_PEER"]
+            .get(switch)
+            .is_ok_and(|v| matches!(v.trim(), "" | "0"))
+        && places
             .iter()
             .any(|key| settings.get(key).is_ok_and(|v| !v.trim().is_empty()))
+}
+fn startup_pull_configured(enabled: bool, settings: &config::ResolvedSettings) -> bool {
+    let places = ["LORE_SYNC_URL", "LORE_SYNC_PEER"];
+    sync_wanted(enabled, settings, "LORE_SYNC_PULL_AT_START", &places)
+}
+/// Send what this machine logged to the hub. This is a job of its own, because
+/// a long backlog takes longer than a review may hold its slot.
+pub(crate) fn push_after_review(cfg: &Config) -> Result<()> {
+    let switch = "LORE_SYNC_PUSH_AFTER_REVIEW";
+    if !sync_wanted(cfg.sync.enabled, &cfg.settings()?, switch, &["LORE_SYNC_URL"])
+        || crate::sync::state(cfg)?["unpushed"] == 0
+    {
+        return Ok(());
+    }
+    spawn(&["sync".into(), "push".into()], BackgroundJob::Push)
 }
 pub fn pull_at_start(cfg: &Config, cwd: &str) -> Result<()> {
     if !startup_pull_configured(cfg.sync.enabled, &cfg.settings()?) {

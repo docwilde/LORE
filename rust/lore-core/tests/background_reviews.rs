@@ -2,14 +2,16 @@
 //! returns at once, and the review keeps its result although the session goes
 //! on writing its transcript.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
-use lore_core::config;
+use lore_core::{config, store};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -53,8 +55,13 @@ impl Fixture {
     }
     /// A hook of a session that is in `cwd` now.
     fn hook_in(&self, event: &str, cwd: &Path, transcript: &Path, env: &[(&str, &str)]) -> Output {
-        let mut hook = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
-            .args(["hook", "--engine", "claude", "--event", event])
+        let input = json!({"cwd":cwd,"session_id":"owned-session","transcript_path":transcript});
+        let args = ["hook", "--engine", "claude", "--event", event];
+        self.lore(&args, cwd, env, &format!("{input}\n"))
+    }
+    fn lore(&self, args: &[&str], cwd: &Path, env: &[(&str, &str)], input: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
+            .args(args)
             .env_clear()
             .env("HOME", &self.home)
             .env("PATH", "/usr/bin:/bin")
@@ -72,9 +79,8 @@ impl Fixture {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let input = json!({"cwd":cwd,"session_id":"owned-session","transcript_path":transcript});
-        writeln!(hook.stdin.take().unwrap(), "{input}").unwrap();
-        hook.wait_with_output().unwrap()
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        child.wait_with_output().unwrap()
     }
     fn pending(&self) -> usize {
         fs::read_dir(self.home.join("lore/pending")).map_or(0, |dir| {
@@ -225,4 +231,171 @@ fn a_transcript_filed_under_a_folder_its_session_never_had_is_refused() {
     let output = fixture.hook_in("session-end", &fixture.cwd, &transcript, &[]);
     assert!(!output.status.success());
     assert_eq!(output.stderr, b"lore-rs: unsafe_path\n");
+}
+
+/// Operations the hub takes in one push.
+const PIECE: usize = 250;
+/// A hub on this machine that keeps the numbers of the operations it accepted.
+#[derive(Default)]
+struct Hub {
+    requests: Vec<String>,
+    batches: Vec<Vec<i64>>,
+    /// Pushes to answer; it hangs up on the next one.
+    accepts: usize,
+    /// Answers every push with this refusal instead.
+    refuses: Option<(u16, &'static str)>,
+    /// Keeps the client waiting for the answer to a push.
+    holds: bool,
+}
+fn hub(accepts: usize) -> (String, Arc<Mutex<Hub>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let shared = Arc::new(Mutex::new(Hub { accepts, ..Hub::default() }));
+    let hub = shared.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut request, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                request += &line;
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            hub.lock().unwrap().requests.push(request.lines().next().unwrap_or("").to_owned());
+            let mut answer = (200, json!({"limits":{"max_ops_per_push":PIECE}}));
+            if request.starts_with("POST") {
+                while hub.lock().unwrap().holds {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let mut hub = hub.lock().unwrap();
+                if let Some((status, code)) = hub.refuses {
+                    answer = (status, json!({"error":code}));
+                } else if hub.batches.len() >= hub.accepts {
+                    continue;
+                } else {
+                    let ops: Value = serde_json::from_slice(&body).unwrap();
+                    let numbers = ops["ops"].as_array().unwrap().iter();
+                    let numbers = numbers.map(|op| op["machine_seq"].as_i64().unwrap()).collect::<Vec<_>>();
+                    answer.1 = json!({"accepted":numbers.len(),"duplicate":0});
+                    hub.batches.push(numbers);
+                }
+            }
+            let (status, body) = (answer.0, answer.1.to_string());
+            let _ = write!(stream, "HTTP/1.1 {status} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (url, shared)
+}
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_review_sends_a_long_backlog_in_pieces_and_the_next_one_goes_on_where_it_broke_off() {
+    const BACKLOG: i64 = 11_700;
+    let fixture = Fixture::new();
+    fs::write(fixture.home.join("release"), "").unwrap();
+    let mut cfg = config::Config::for_root(fixture.home.join("lore"));
+    cfg.sync.enabled = true;
+    let mut conn = store::connect(&cfg).unwrap();
+    let machine = store::machine_id(&conn).unwrap();
+    let tx = conn.transaction().unwrap();
+    for n in 1..=BACKLOG {
+        let payload = json!({"text":format!("fact {n}")}).to_string();
+        tx.execute(
+            "INSERT INTO sync_ops(op_id,machine_id,machine_seq,lamport,class,op,payload,created,applied)
+             VALUES(?,?,?,?,'memory','add',?,'2026-12-01T10:00:00Z',1)",
+            rusqlite::params![format!("op-{n}"), machine, n, n, payload],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let (url, hub) = hub(3);
+    let env = [("LORE_DISABLE_SYNC", "0"), ("LORE_SYNC_URL", url.as_str()), ("LORE_SYNC_TOKEN", "fixture")];
+    let lore = |args: &[&str]| fixture.lore(args, &fixture.cwd, &env, "");
+    let status = || serde_json::from_slice::<Value>(&lore(&["sync", "status"]).stdout).unwrap();
+    let end = || {
+        let started = Instant::now();
+        let output = fixture.hook_in("session-end", &fixture.cwd, &fixture.transcript, &env);
+        assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+        assert!(started.elapsed() < Duration::from_secs(2), "the hook waited");
+    };
+    hub.lock().unwrap().holds = true;
+    end();
+    until("the first piece", || hub.lock().unwrap().requests.iter().any(|line| line.starts_with("POST")));
+    // Nobody waits for the store while the hub takes its time.
+    let started = Instant::now();
+    assert!(lore(&["memory", "add", "--scope", "user", "written meanwhile"]).status.success());
+    assert!(started.elapsed() < Duration::from_secs(2), "the push held the store");
+    hub.lock().unwrap().holds = false;
+    until("the failed push", || !status()["push_error"].is_null());
+    let sent = || hub.lock().unwrap().batches.concat();
+    let first = sent();
+    assert!(hub.lock().unwrap().batches.iter().all(|batch| batch.len() <= PIECE));
+    assert_eq!(first, (1..=first.len() as i64).collect::<Vec<_>>());
+    let failed = status();
+    assert_eq!(failed["push_error"]["error"], "unreachable");
+    assert!(failed["unpushed"].as_u64().unwrap() >= BACKLOG as u64 - first.len() as u64);
+    hub.lock().unwrap().accepts = usize::MAX;
+    end();
+    until("the rest", || status()["unpushed"] == 0);
+    until("the end of the push", || status()["push_error"].is_null());
+    let all = sent();
+    assert!(all.len() as i64 > BACKLOG, "what was written meanwhile goes too");
+    assert_eq!(all, (1..=all.len() as i64).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_review_pushes_only_what_there_is_to_a_hub_that_is_wanted() {
+    for (switch, disabled, target, why) in [
+        ("0", "0", "LORE_SYNC_URL", "switched off"),
+        ("1", "1", "LORE_SYNC_URL", "sync is off"),
+        ("1", "0", "LORE_SYNC_PEER", "a peer takes no push"),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(fixture.home.join("release"), "").unwrap();
+        let (url, hub) = hub(usize::MAX);
+        let env = [
+            ("LORE_DISABLE_SYNC", disabled),
+            ("LORE_SYNC_PUSH_AFTER_REVIEW", switch),
+            (target, url.as_str()),
+            ("LORE_SYNC_TOKEN", "fixture"),
+        ];
+        assert!(fixture.hook_in("session-end", &fixture.cwd, &fixture.transcript, &env).status.success());
+        wait_for(&fixture.stamp());
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(hub.lock().unwrap().requests, Vec::<String>::new(), "{why}");
+    }
+}
+
+#[test]
+fn a_refused_push_shows_in_the_status_until_one_succeeds() {
+    let fixture = Fixture::new();
+    fs::write(fixture.home.join("release"), "").unwrap();
+    let (url, hub) = hub(usize::MAX);
+    hub.lock().unwrap().refuses = Some((401, "unauthenticated"));
+    let env = [("LORE_DISABLE_SYNC", "0"), ("LORE_SYNC_URL", url.as_str()), ("LORE_SYNC_TOKEN", "fixture")];
+    let lore = |args: &[&str]| fixture.lore(args, &fixture.cwd, &env, "");
+    let status = || serde_json::from_slice::<Value>(&lore(&["sync", "status"]).stdout).unwrap();
+    assert!(status()["push_error"].is_null());
+    assert!(fixture.hook_in("session-end", &fixture.cwd, &fixture.transcript, &env).status.success());
+    until("the refusal", || status()["push_error"]["error"] == "unauthenticated");
+    assert_eq!(fixture.pending(), 1, "the review keeps its result");
+    assert!(status()["push_error"]["at"].as_str().unwrap().starts_with("20"));
+    hub.lock().unwrap().refuses = None;
+    assert!(lore(&["sync", "push"]).status.success());
+    let after = status();
+    assert_eq!((&after["push_error"], &after["unpushed"]), (&Value::Null, &json!(0)));
 }

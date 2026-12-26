@@ -1534,15 +1534,15 @@ fn sync(cfg: &Config, sub: &str, req: &Value, p: &[String]) -> Result<Value> {
                 Error::Unavailable
             })
         }
-        "push" => n::push(
-            cfg,
-            &n::Transport::hub_with_settings(&cfg.settings()?)?,
-            req["from_seq"].as_i64(),
-        ),
+        "push" => crate::sync::push(cfg, req["from_seq"].as_i64()),
         "pull" | "" => {
             let targets =
                 n::configured_targets_with_settings(&cfg.settings()?, req["peer"].as_str())?;
-            n::exchange(cfg, &targets, sub.is_empty())
+            let report = n::exchange(cfg, &targets, sub.is_empty())?;
+            if let Some(push) = report.get("push") {
+                let _ = crate::sync::note_push(cfg, push["error"].as_str(), push["message"].as_str());
+            }
+            Ok(report)
         }
         "export" | "import" => {
             let path = absolute(

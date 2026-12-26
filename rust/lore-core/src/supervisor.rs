@@ -79,17 +79,17 @@ pub fn run(args: &[String]) -> Result<i32> {
     let session_end = std::env::var("LORE_NATIVE_BACKGROUND_REVIEW").is_ok_and(|v| v == "session-end");
     let background = session_end || std::env::var("LORE_NATIVE_BACKGROUND_REVIEW").is_ok_and(|v| v == "1");
     let pull = std::env::var("LORE_NATIVE_BACKGROUND_PULL").is_ok_and(|v| v == "1");
-    let _background_slot = if background || pull {
+    // One push at a time: the one that runs also sends what is logged meanwhile.
+    let push = std::env::var("LORE_NATIVE_BACKGROUND_PUSH").is_ok_and(|v| v == "1");
+    let background_slot = if background || pull || push {
         let cfg = crate::config::Config::from_env(Duration::from_secs(3))?;
         // A final review can wait for the same capacity used by mid-session
         // reviews, without holding open the Claude Code shutdown path.
         let deadline = Instant::now() + Duration::from_secs(305);
         let lock = 'wait: loop {
             for slot in 0..if background { 4 } else { 1 } {
-                let path = cfg.root.join(".native-jobs").join(format!(
-                    "{}-{slot}",
-                    if background { "review" } else { "pull" }
-                ));
+                let name = if background { "review" } else if pull { "pull" } else { "push" };
+                let path = cfg.root.join(".native-jobs").join(format!("{name}-{slot}"));
                 match crate::files::Locks::acquire(&cfg.root, &[path], Duration::from_millis(1)) {
                     Ok(lock) => break 'wait lock,
                     Err(Error::Timeout) => (),
@@ -199,7 +199,14 @@ pub fn run(args: &[String]) -> Result<i32> {
     if cancelled {
         return Err(Error::MayHaveApplied);
     }
-    Ok(status?.code().unwrap_or(1))
+    let code = status?.code().unwrap_or(1);
+    if background {
+        // Whatever became of the review: memory written in the session waits too.
+        drop(background_slot);
+        let _ = crate::config::Config::from_env(Duration::from_secs(3))
+            .and_then(|cfg| crate::standalone_hooks::push_after_review(&cfg));
+    }
+    Ok(code)
 }
 #[cfg(target_os = "macos")]
 fn watch_parent(parent: libc::pid_t) {

@@ -349,7 +349,7 @@ Every value below is optional and lives in `~/.claude/settings.json` → `"env"`
 | `LORE_SYNC_TIMEOUT` | 15 | seconds per hub call |
 | `LORE_SYNC_PULL_AT_START` | `1` | detached pull at SessionStart; `0` turns it off |
 | `LORE_SYNC_PULL_SECS` | 120 | floor between those pulls, so a resume/clear/compact storm does not fan out |
-| `LORE_SYNC_PUSH_AFTER_REVIEW` | `1` | push when the review worker finishes; `0` turns it off |
+| `LORE_SYNC_PUSH_AFTER_REVIEW` | `1` | detached push to the hub when a background review ends; `0` turns it off |
 | `LORE_SYNC_PEER` | unset | Transport B: a comma list of tailnet nodes to pull from directly. A bare name (`workstation`) means `http://workstation:<port>`; a full URL is used as written, which is the `tailscale serve` form |
 | `LORE_SYNC_PEER_PORT` | 8765 | port `lore sync serve` binds and a bare peer name dials |
 | `LORE_SYNC_PEER_AUTH` | `tailscale` | authenticated native serving requires a configured shared secret plus an identity header; `none` explicitly enables unauthenticated serving and is required before binding outside loopback |
@@ -386,7 +386,7 @@ If export refuses an op as unsigned — a log that grew before `LORE_SYNC_HMAC_K
 
 If a store curated memory, beliefs, skills, or a file map for a while before the sync log (or the key) existed at all, `sync resign` alone is not enough: it can only sign ops that are already in the log, and pre-log state has no op to sign. Run `lore sync seed --apply` after resigning — it appends exactly the ops the log is missing, one per piece of state, so export (and a fresh peer's bootstrap) ship the store as it stands today rather than only the fragment written after sync was switched on.
 
-A pull runs detached at SessionStart and never on the prompt loop; a push runs after the review worker finishes. Both are silent when the hub is unreachable — ops accumulate and the next push drains them — and an explicit `lore sync` prints the error. A `409` from the hub means that the client's log has a gap, or that its machine id is in use elsewhere: it is reported with what to do, never retried around, because a lost op means a store that is no longer a function of its log.
+A pull runs detached at SessionStart and never on the prompt loop. A push runs detached when a background review ends, whatever became of the review: one at a time, page by page, for at most about ten minutes. It saves how far it came after every page, so an interrupted push goes on from there next time. Both are silent when the hub is unreachable — ops accumulate and the next push drains them. `lore sync status` shows why the last push failed and when, as `push_error`, until one succeeds; an explicit `lore sync` prints the error. A `409` from the hub means that the client's log has a gap, or that its machine id is in use elsewhere: it is reported with what to do, never retried around, because a lost op means a store that is no longer a function of its log.
 
 #### A machine id that is already in use
 
