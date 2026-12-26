@@ -2334,6 +2334,24 @@ mod tests {
         let hits = value.as_array().unwrap().iter();
         hits.map(|h| (text(h, "session_id"), text(h, "snippet"))).collect()
     }
+    #[test]
+    fn search_finds_words_of_any_script() {
+        let (_temp, cfg) = store_with(&[
+            "Please open the PR and commit -m it",
+            "Die Prüfung in München schlägt fehl",
+            "проверка прошла",
+        ]);
+        let found = |query: &str| {
+            let request = json!({"cwd":"/elsewhere","query":query});
+            hits(search(&cfg, &request).unwrap()).into_iter().map(|hit| hit.0).collect::<Vec<_>>()
+        };
+        // The second form has its umlaut as a letter and a mark.
+        for query in ["Prüfung", "Pru\u{308}fung", "PRÜFUNG", "Prufung", "München", "München Prüfung"] {
+            assert_eq!(found(query), ["s1"], "{query}");
+        }
+        assert_eq!(found("Проверка"), ["s2"]);
+        assert_eq!(asked(&cfg, "Was ergab die Prüfung?")[0].0, "s1");
+    }
     fn asked(cfg: &Config, query: &str) -> Vec<(String, String)> {
         hits(ask(cfg, &json!({"cwd":"/elsewhere","query":query})).unwrap()["sessions"].clone())
     }

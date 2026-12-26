@@ -1506,18 +1506,17 @@ pub(crate) fn run(cfg: &Config, force: bool) -> Result<(Value, Option<Error>)> {
     let report = json!({"indexed":batch.indexed,"skipped":batch.skipped,"refused":left_out["count"],"refused_files":left_out["files"]});
     Ok((report, refused.source))
 }
-/// The words a query searches for, each with its byte offset in the query.
+/// The words a query searches for, each with its byte offset in the query. What
+/// the tokenizer of the index takes for a letter or digit is one here too, in
+/// any script: a word cut inside finds other words.
 fn words(query: &str) -> Vec<(usize, &str)> {
-    let mut out = Vec::new();
-    let mut start = None;
-    for (at, c) in query.char_indices().chain([(query.len(), ' ')]) {
-        if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-') {
-            start.get_or_insert(at);
-        } else if let Some(from) = start.take() {
-            out.push((from, &query[from..at]));
-        }
-    }
-    out
+    static WORD: OnceLock<regex::Regex> = OnceLock::new();
+    WORD.get_or_init(|| {
+        regex::Regex::new(r"[\p{L}\p{N}\p{M}\p{Co}_./:-]+").expect("static query grammar")
+    })
+    .find_iter(query)
+    .map(|word| (word.start(), word.as_str()))
+    .collect()
 }
 pub fn fts_expr(query: &str, op: &str) -> String {
     let words = words(query).into_iter().map(|(_, word)| format!("\"{word}\""));
@@ -1571,7 +1570,7 @@ pub(crate) fn question_expr(query: &str) -> String {
     let kept = words(query)
         .into_iter()
         .filter(|(at, word)| {
-            word.bytes().any(|b| b.is_ascii_alphanumeric())
+            word.chars().any(char::is_alphanumeric)
                 && (quoted.iter().any(|range| range.contains(at)) || !filler(word))
         })
         .map(|(_, word)| format!("\"{word}\""))
@@ -2135,7 +2134,10 @@ mod tests {
             // An apostrophe opens no quote.
             ("I don't know what the users' own notes don't say", "don know users own notes don say"),
             // Other languages keep what English does not fill.
-            ("Was hat der Kunde in Köln bestellt?", "hat der Kunde K ln bestellt"),
+            ("Was hat der Kunde in Köln bestellt?", "hat der Kunde Köln bestellt"),
+            // Marks belong to their letter, punctuation of any script does not.
+            ("ist die Pru\u{308}fung „aus“?", "ist die Pru\u{308}fung aus"),
+            ("где проверка—в Köln/src?", "где проверка в Köln/src"),
             // Nothing but filler: all of it counts.
             ("What was it that you did?", "What was it that you did"),
             ("a -- b", "a -- b"),
@@ -2144,7 +2146,8 @@ mod tests {
             let expected = quoted.collect::<Vec<_>>().join(" OR ");
             assert_eq!(question_expr(question), expected, "{question}");
         }
-        assert_eq!(question_expr("漢字?"), "");
+        assert_eq!(question_expr("漢字?"), "\"漢字\"");
+        assert_eq!(question_expr("—?"), "");
         assert_eq!(fts_expr("what is a/b, 3?", " "), "\"what\" \"is\" \"a/b\" \"3\"");
     }
     /// `text`, cut after the first byte of its last character `ü`.
