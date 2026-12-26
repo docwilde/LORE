@@ -94,6 +94,8 @@ lore filemap replace --match "<substring>" <path> "<purpose>"
 lore filemap remove --match "<substring>"
 ```
 
+You can edit these files yourself. Each item of a list is one entry, whether it starts with `-`, `*`, `+` or a number, and a wrapped line belongs to its item. LORE writes an entry as one `- ` line and sorts them. Headings and other text are no entries: they are not shown to a session, and the next write leaves them out, after it has kept the file as it was as `<file>.bak-<id>`.
+
 The match is only ever the flag; positional words are the new text (memory) or path and purpose (file map). A missing or empty `--match`, or a positional the command does not take, is `invalid_request`. A match that hits no entry is `match_not_found`; one that hits several is `match_ambiguous` and changes nothing — use a longer substring, or the whole text of the entry, which always names it. Replacing an entry with one that is there already leaves one of them. A file that is over its cap takes writes that make it smaller. `review_changed` is reserved for a reviewed snapshot that changed underneath you.
 
 A change to memory, the file map, a proposal or a skill is on disk before it is in the sync log. If another process keeps the store locked meanwhile, the change still counts as applied: LORE keeps it in `.sync/unlogged/` below `LORE_ROOT` and logs it with the next such change, or before the next pull, push, export or seed.
