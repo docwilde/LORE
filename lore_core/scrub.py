@@ -236,9 +236,9 @@ REFERENCE_SHAPES: list[re.Pattern] = [
     re.compile(r"\A<[^<>\s]+>\Z"),                          # <placeholder> in example commands
 ]
 
-# The longest a `/`-delimited part of a run may be for the whole run to still
-# read as a path rather than as material. Measured against what each side
-# actually looks like: the parts of a path or a URL are words a human typed
+# Below this length any `/`-delimited part of a run may stand in a path. A
+# longer one has to read like a name (see _is_name). Measured against what each
+# side actually looks like: the parts of a path or a URL are words a human typed
 # (`storage`, `contents`, `documentstore`), while base64 material has no word
 # boundaries in it at all.
 _PATH_SEGMENT_MAX = 16
@@ -363,29 +363,40 @@ def _base64_sub(m: re.Match) -> str:
     # into the path carve-outs underneath it.
     if _is_ssh_fingerprint(m):
         return run
-    # A long absolute path is a 40+ run over the same alphabet ("/" is base64).
-    # Digests are full of them via Bash/Read tool lines and via URLs, and
-    # redacting paths would gut the index's main value — so a run that STARTS
-    # with "/" and carries neither "+" nor "=" is kept.
-    #
-    # "Contains a slash" alone was not path shape. It let
-    # `abcdefghij/klmnopqrstuvwxyz0123456789ABCDEFGHIJ` through untouched, and
-    # it let an AWS secret access key through too -- a base64 body whose
-    # alphabet happens to include the separator is not a path, and nothing
-    # about it said it was. Two things say it: a path begins at a slash, and
-    # the parts of a path and of a URL are WORDS. A secret is one long
-    # unbroken stretch, so a run whose longest run between slashes is 16
-    # characters or more is treated as material even when it has slashes in
-    # it. A directory with a very long name is redacted by that; the costs are
-    # not symmetric (see scrub_secrets' own docstring) and this is the cheap
-    # side.
-    if "+" in run or "=" in run:
-        return "[REDACTED:base64]"
-    if run.startswith("/") and max(len(part) for part in run.split("/")) < _PATH_SEGMENT_MAX:
-        return run
-    if "/" in run and max(len(part) for part in run.split("/")) < _PATH_SEGMENT_MAX:
-        return run
-    return "[REDACTED:base64]"
+    # A long path is a 40+ run over the same alphabet ("/" is base64). Digests
+    # are full of them via Bash/Read tool lines and via URLs, and redacting
+    # paths would gut the index's main value.
+    return run if _is_path(run) else "[REDACTED:base64]"
+
+
+def _is_path(run: str) -> bool:
+    """A path, not a key whose alphabet has the separator.
+
+    "Contains a slash" alone is not path shape: it let
+    `abcdefghij/klmnopqrstuvwxyz0123456789ABCDEFGHIJ` through untouched, and an
+    AWS secret access key too. The parts of a path and of a URL are WORDS. All
+    of them are shorter than 16 characters, or all of them read like names:
+    `src/components/onboarding/OrganizationInvitationDialog`."""
+    parts = run.split("/")
+    return ("+" not in run and "=" not in run and len(parts) > 1
+            and (all(len(part) < _PATH_SEGMENT_MAX for part in parts)
+                 or all(map(_is_name, parts))))
+
+
+def _is_name(part: str) -> bool:
+    """Words, joined in camel case and with a number at the end at most. Random
+    characters mix digits in, change case more often and go longer without a
+    vowel. The same rule is `name_like` in rust/lore-core/src/scrub.rs."""
+    if len(part) < _PATH_SEGMENT_MAX and part == part.lower():
+        return True
+    name = part.rstrip("0123456789")
+    if len(part) - len(name) > 4 or not name.isalpha():
+        return False
+    capitals = sum(c.isupper() for c in name)
+    if any(len(gap) > 5 for word in re.findall(r"[A-Z]?[a-z]*", name)
+           for gap in re.split(r"[aeiouyAEIOUY]", word)):
+        return False
+    return capitals <= 1 + len(name) // 5 or capitals == len(name) <= 4
 
 
 def scrub_secrets(text: str) -> str:

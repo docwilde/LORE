@@ -112,13 +112,12 @@ pub(crate) fn mutate_locked(
             if map_path.is_empty() || purpose.is_empty() {
                 return Err(Error::InvalidRequest);
             }
+            // A path that is partly redacted can stand for several files.
+            let redacted = map_path.contains("[REDACTED:");
             if let Some(index) = entries.iter().position(|entry| {
-                entry
-                    .split_once(SEP)
-                    .map_or(entry.as_str(), |(path, _)| path)
-                    .trim()
-                    .to_lowercase()
-                    == map_path.to_lowercase()
+                let path = entry.split_once(SEP).map_or(entry.as_str(), |(path, _)| path);
+                let (held, new) = if redacted { (entry, &text) } else { (&path.trim().to_owned(), &map_path) };
+                held.to_lowercase() == new.to_lowercase()
             }) {
                 if entries[index].to_lowercase() == text.to_lowercase() {
                     return Ok(());
@@ -286,6 +285,24 @@ mod tests {
             "host:~/data"
         );
         assert!(path(&cfg, "../outside").is_err());
+    }
+    #[test]
+    fn rows_whose_path_is_redacted_do_not_replace_each_other() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        let authority = Authority::Interactive {
+            agent: "fixture".into(),
+            engine: "codex".into(),
+        };
+        let add = |path: &str, purpose: &str| {
+            let req = json!({"cwd":temp.path(),"action":"add","path":path,"purpose":purpose});
+            assert_eq!(action(&cfg, &req, &authority).unwrap()["status"], "applied");
+        };
+        add(&format!("cache/{}.bin", "a1".repeat(20)), "first");
+        add(&format!("cache/{}.bin", "b2".repeat(20)), "second");
+        add(&format!("cache/{}.bin", "b2".repeat(20)), "second");
+        let rows = entries_for(&cfg, &project_slug(temp.path())).unwrap();
+        assert_eq!(rows.iter().map(|row| row.1.as_str()).collect::<Vec<_>>(), ["first", "second"]);
     }
     #[test]
     fn substring_misses_name_the_match_and_leave_the_map_alone() {

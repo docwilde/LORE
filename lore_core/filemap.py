@@ -180,9 +180,12 @@ def filemap_add(slug: str, path: str, purpose: str,
     # Ordinary local adds still update by path; replay dedupes by full text.
     if preserve_conflict and any(e.lower() == entry.lower() for e in entries):
         return None
+    # A path that is partly redacted can stand for several files.
+    redacted = "[REDACTED:" in path
     for i, e in enumerate(entries):
         epath, _, _ = e.partition(SEP)
-        if not preserve_conflict and epath.strip().lower() == path.lower():
+        same = e.lower() == entry.lower() if redacted else epath.strip().lower() == path.lower()
+        if not preserve_conflict and same:
             if e.lower() == entry.lower():
                 return None  # exact duplicate: fine, idempotent
             old = entries[i]
