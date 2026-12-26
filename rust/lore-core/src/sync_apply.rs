@@ -998,6 +998,27 @@ fn file_entries(cfg: &Config, conn: &Connection, op: &Value, kind: &str) -> Resu
     Ok(Applied::Complete)
 }
 
+fn stored_wire_row(row: &rusqlite::Row<'_>, budget: &mut usize) -> Result<Value> {
+    let id = crate::graph::db_text(row, 0, 128, budget)?;
+    let machine = crate::graph::db_text(row, 1, 128, budget)?;
+    let seq = row.get::<_, i64>(2)?;
+    let lamport = row.get::<_, i64>(3)?;
+    if seq < 0 || lamport < 0 {
+        return Err(Error::InvalidRequest);
+    }
+    let class = crate::graph::db_text(row, 4, 64, budget)?;
+    let op = crate::graph::db_text(row, 5, 64, budget)?;
+    let pk = crate::graph::db_optional_text(row, 6, 2048, budget)?;
+    let payload_cap = if class == "session" && op == "msgs" {
+        MAX_SESSION_PAYLOAD_BYTES + 8192
+    } else {
+        crate::MAX_FRAME_BYTES
+    };
+    let payload = crate::graph::db_text(row, 7, payload_cap, budget)?;
+    let mac = crate::graph::db_optional_text(row, 8, 64, budget)?;
+    let created = crate::graph::db_optional_text(row, 9, 128, budget)?;
+    Ok(json!({"op_id":id,"machine_id":machine,"machine_seq":seq,"lamport":lamport,"class":class,"op":op,"project_key":pk,"payload":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),"mac":mac,"created":created}))
+}
 fn stored_wire_rows(
     stmt: &mut rusqlite::Statement<'_>,
     params: impl rusqlite::Params,
@@ -1009,25 +1030,7 @@ fn stored_wire_rows(
         if rows.len() == 10000 {
             return Err(Error::TooLarge);
         }
-        let id = crate::graph::db_text(row, 0, 128, &mut budget)?;
-        let machine = crate::graph::db_text(row, 1, 128, &mut budget)?;
-        let seq = row.get::<_, i64>(2)?;
-        let lamport = row.get::<_, i64>(3)?;
-        if seq < 0 || lamport < 0 {
-            return Err(Error::InvalidRequest);
-        }
-        let class = crate::graph::db_text(row, 4, 64, &mut budget)?;
-        let op = crate::graph::db_text(row, 5, 64, &mut budget)?;
-        let pk = crate::graph::db_optional_text(row, 6, 2048, &mut budget)?;
-        let payload_cap = if class == "session" && op == "msgs" {
-            MAX_SESSION_PAYLOAD_BYTES + 8192
-        } else {
-            crate::MAX_FRAME_BYTES
-        };
-        let payload = crate::graph::db_text(row, 7, payload_cap, &mut budget)?;
-        let mac = crate::graph::db_optional_text(row, 8, 64, &mut budget)?;
-        let created = crate::graph::db_optional_text(row, 9, 128, &mut budget)?;
-        rows.push(json!({"op_id":id,"machine_id":machine,"machine_seq":seq,"lamport":lamport,"class":class,"op":op,"project_key":pk,"payload":serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),"mac":mac,"created":created}));
+        rows.push(stored_wire_row(row, &mut budget)?);
     }
     Ok(rows)
 }
@@ -1431,10 +1434,90 @@ fn state(conn: &Connection, op: &Value) -> Result<Option<i64>> {
         )
         .optional()?)
 }
-fn same_recorded_proof(conn: &Connection, op: &Value) -> Result<bool> {
+/// Whether the log holds this operation under its id, and not another one. Its
+/// author can have signed it later, or again with a new key.
+fn same_recorded(conn: &Connection, op: &Value) -> Result<bool> {
     let mut stmt = conn.prepare("SELECT op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac,created FROM sync_ops WHERE op_id=?")?;
     let prior = stored_wire_rows(&mut stmt, [text_field(op, "op_id")?])?;
-    Ok(prior.len() == 1 && tuple(&prior[0]) == tuple(op) && prior[0]["mac"] == op["mac"])
+    Ok(prior.len() == 1 && tuple(&prior[0]) == tuple(op))
+}
+/// Operations that could not be verified when they came and can be now, in
+/// canonical order from `after` on, which moves along. The log has them whole,
+/// so no source has to send them again.
+pub(crate) fn verified_since(
+    cfg: &Config,
+    conn: &Connection,
+    after: &mut (i64, String, i64, String),
+) -> Result<Vec<Value>> {
+    // A number that another operation holds by now stays with that one.
+    let mut stmt = conn.prepare(
+        "SELECT op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac,created
+         FROM sync_ops AS waiting WHERE applied=2 AND mac IS NOT NULL
+         AND (lamport,machine_id,machine_seq,op_id)>(?,?,?,?)
+         AND NOT EXISTS (SELECT 1 FROM sync_ops WHERE machine_id=waiting.machine_id
+                         AND machine_seq=waiting.machine_seq AND applied!=2)
+         ORDER BY lamport,machine_id,machine_seq,op_id",
+    )?;
+    let mut rows = stmt.query(params![after.0, after.1, after.2, after.3])?;
+    let mut found = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        let mut budget = MAX_PAGE_BYTES;
+        // Anybody can have sent these. An odd one is not worth a pull.
+        let Ok(op) = stored_wire_row(row, &mut budget) else {
+            continue;
+        };
+        let (lamport, machine, seq) = order(&op);
+        *after = (lamport, machine, seq, text_field(&op, "op_id")?.to_owned());
+        if !disabled(cfg, text(&op, "class", 64)?) && verify_mac(&op, cfg.sync.key.as_deref()) {
+            bytes += MAX_PAGE_BYTES - budget;
+            found.push(op);
+            if bytes >= MAX_PAGE_BYTES {
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+/// Ends the proposals of operations that have verified meanwhile: nobody has to
+/// answer for them any more. Returns those a person has rejected before.
+fn settle_proposals(cfg: &Config, ops: &[&Value]) -> Result<BTreeSet<String>> {
+    let mut rejected = BTreeSet::new();
+    let uids = ops
+        .iter()
+        .map(|op| text_field(op, "op_id").map(deterministic_uid))
+        .collect::<Result<BTreeSet<_>>>()?;
+    if uids.is_empty() {
+        return Ok(rejected);
+    }
+    let _namespace = pending::namespace_lock(cfg)?;
+    for (dir, answered) in [("pending", false), ("pending/archive", true)] {
+        let dir = cfg.root.join(dir);
+        if !dir.try_exists()? {
+            continue;
+        }
+        let directory = files::open_directory(&dir)?;
+        // A machine without the key can have staged more than a listing takes.
+        for name in files::directory_names(&dir, 10 * MAX_DIRECTORY)? {
+            let shown = name.to_string_lossy();
+            if !shown.ends_with(".json") || answered && !shown.contains("-rejected-") {
+                continue;
+            }
+            let uid = files::read_regular(&dir.join(&name), crate::MAX_FRAME_BYTES)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                .filter(|item| item["kind"] == "sync")
+                .and_then(|item| item["uid"].as_str().map(str::to_owned));
+            if let Some(uid) = uid.filter(|uid| uids.contains(uid)) {
+                if answered {
+                    rejected.insert(uid);
+                } else {
+                    files::unlink_at(&directory, &name)?;
+                }
+            }
+        }
+    }
+    Ok(rejected)
 }
 fn receive_lock(cfg: &Config, op: &Value) -> Result<files::Locks> {
     files::Locks::acquire(
@@ -1503,6 +1586,15 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
     let mut report = Report::default();
     let mut deferred = BTreeSet::new();
     let mut conflicting = BTreeSet::new();
+    let unverified_until_now = ops
+        .iter()
+        .filter(|op| {
+            op["class"].as_str().is_some_and(|class| !disabled(cfg, class))
+                && state(&conn, op).ok().flatten() == Some(APPLIED_UNVERIFIED)
+                && verify_mac(op, cfg.sync.key.as_deref())
+        })
+        .collect::<Vec<_>>();
+    let rejected = settle_proposals(cfg, &unverified_until_now)?;
     for op in canonical_order(ops) {
         if validate_envelope(&op).is_err() {
             report.unknown += 1;
@@ -1549,13 +1641,21 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
         let quarantine = missing_required_belief_uid(&op);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let initial = if unknown { APPLIED_UNKNOWN } else if quarantine { APPLIED_QUARANTINED } else { APPLIED_NO };
+        // What did not verify was only a claim to this id. The operation takes
+        // its place, unless a person has said no to the same content.
+        let admitted = state(&tx, &op)? == Some(APPLIED_UNVERIFIED)
+            && !(rejected.contains(&deterministic_uid(text_field(&op, "op_id")?))
+                && same_recorded(&tx, &op)?);
+        if admitted {
+            tx.execute("DELETE FROM sync_ops WHERE op_id=?", [text_field(&op, "op_id")?])?;
+        }
         if !record(&tx, &op, initial)? {
             // A failed effect retains the authenticated operation so the next
             // delivery can retry it. Never let a different signed envelope
             // borrow that op_id, even when its MAC is otherwise valid.
             match state(&tx, &op)? {
-                Some(APPLIED_FAILED) if same_recorded_proof(&tx, &op)? => {}
-                Some(_) if !same_recorded_proof(&tx, &op)? => {
+                Some(APPLIED_FAILED) if same_recorded(&tx, &op)? => {}
+                Some(_) if !same_recorded(&tx, &op)? => {
                     report.failed += 1;
                     report.refused += 1;
                     tx.commit()?;
@@ -1567,11 +1667,18 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
                 None => {
                     report.conflicting += 1;
                     conflicting.insert(text(&op, "machine_id", 128)?.to_owned());
-                    tx.commit()?;
+                    tx.rollback()?;
                     continue;
                 }
-                _ => {
+                known => {
                     report.duplicate += 1;
+                    if known != Some(APPLIED_UNVERIFIED) {
+                        // It proves the operation to whoever gets it from here.
+                        tx.execute(
+                            "UPDATE sync_ops SET mac=?1 WHERE op_id=?2 AND mac IS NOT ?1",
+                            params![op["mac"].as_str(), text_field(&op, "op_id")?],
+                        )?;
+                    }
                     tx.commit()?;
                     continue;
                 }
@@ -1602,6 +1709,11 @@ pub fn apply_ops(cfg: &Config, ops: &[Value]) -> Result<Value> {
                 deferred.insert(text_field(&op, "op_id")?.to_owned());
             }
             Ok(Applied::Unknown) => report.unknown += 1,
+            // No source sends it again. It waits here like one that needs another.
+            Err(error) if admitted && !lasting(error) => {
+                report.deferred += 1;
+                deferred.insert(text_field(&op, "op_id")?.to_owned());
+            }
             Err(error) => note_failure(&conn, &op, error, &mut report)?,
         }
     }

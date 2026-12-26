@@ -128,12 +128,35 @@ impl Machine {
         request["decision"] = json!(decision);
         request["expected"] = json!({"sha256":review["sha256"],"inode":review["inode"]});
         let person = Authority::HumanReview { agent: "fixture".into(), engine: "claude".into() };
+        pending::mark_full_review(&self.cfg, &request, &person).unwrap();
         Core::new(self.cfg.clone(), person).execute(&request).unwrap()
     }
     /// The machine's own operations, as a hub would hand them out.
     fn sent(&self) -> Vec<Value> {
         let page = lore_core::sync_network::ops_page(&self.cfg, 0, 500, None).unwrap();
         page["ops"].as_array().unwrap().clone()
+    }
+    /// One pull from the other machine, over a socket.
+    fn pull(&self, source: &Machine) -> Value {
+        use lore_core::sync_network::{pull, PeerServer, Transport};
+        let server = PeerServer {
+            machine_id: "source".into(),
+            cfg: source.cfg.clone(),
+            loopback: true,
+            auth: "none".into(),
+            allow: Default::default(),
+            secret: Some("fixture-secret".into()),
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let serving = std::thread::spawn(move || server.connection(listener.accept().unwrap().0));
+        let transport = Transport::new(&url, Some("fixture-secret".into()), "peer:source".into()).unwrap();
+        // Each server has a port of its own, and the cursor belongs to the address.
+        let moved = "UPDATE sync_peers SET peer=? WHERE pulled_cursor IS NOT NULL";
+        store::connect(&self.cfg).unwrap().execute(moved, [transport.cursor_key()]).unwrap();
+        let report = pull(&self.cfg, &transport).unwrap();
+        serving.join().unwrap().unwrap();
+        report
     }
     fn receive(&self, ops: &[Value]) {
         let report = sync_apply::apply_ops(&self.cfg, ops).unwrap();
@@ -614,6 +637,73 @@ fn a_refused_operation_is_counted_in_the_sync_status() {
     assert_eq!(sync_apply::apply_ops(&here.cfg, &[bad]).unwrap()["refused"], 1);
     let status: Value = serde_json::from_str(&here.lore(&["sync", "status"], "")).unwrap();
     assert_eq!(status["refused"], 1, "{status}");
+}
+#[test]
+fn what_arrived_before_the_key_is_applied_once_the_key_is_there() {
+    let (here, mut there) = (Machine::new("app"), Machine::new("app"));
+    here.session("claude");
+    there.session("claude");
+    here.remember("Deploys on Thursday");
+    here.remember("Not wanted there");
+    here.believe("The gateway needs a token");
+    // An earlier claim to the id of the last one, with other content.
+    let mut other = here.sent()[2].clone();
+    other["payload"]["claim"] = json!("The gateway is open");
+    other["mac"] = Value::Null;
+    there.cfg.sync.key = None;
+    assert_eq!(sync_apply::apply_ops(&there.cfg, &[other]).unwrap()["unverified"], 1);
+    let report = there.pull(&here);
+    assert_eq!((&report["unverified"], &report["applied"]), (&json!(2), &json!(0)), "{report}");
+    // A person has answered one of them in the meantime.
+    let of = |text: &str| {
+        let mut rows = there.proposals().into_iter();
+        rows.find(|(_, item)| item["op"]["payload"]["text"] == text).unwrap().0
+    };
+    assert_eq!(there.decide(&of("Not wanted there"), "reject")["status"], "rejected");
+    assert_eq!(there.proposals().len(), 2);
+
+    there.cfg.sync.key = Some(KEY.into());
+    // The source sends nothing: its cursor is past all of it.
+    let report = there.pull(&here);
+    assert_eq!((&report["fetched"], &report["applied"]), (&json!(0), &json!(1)), "{report}");
+    assert_eq!(there.project_memory(), ["Deploys on Thursday"]);
+    // The genuine belief comes when it is delivered again.
+    let report = sync_apply::apply_ops(&there.cfg, &here.sent()).unwrap();
+    assert_eq!((&report["applied"], &report["duplicate"]), (&json!(1), &json!(2)), "{report}");
+    assert_eq!(there.status("The gateway needs a token"), "active");
+    assert!(there.proposals().is_empty());
+    // All of it counts as verified now, also for a machine that asks this one.
+    let third = Machine::new("app");
+    third.session("claude");
+    let taken = |op: &Value| op["class"] != "pending" && op["payload"]["text"] != "Not wanted there";
+    third.receive(&there.sent().into_iter().filter(taken).collect::<Vec<_>>());
+    assert_eq!(third.project_memory(), ["Deploys on Thursday"]);
+}
+#[test]
+fn what_its_author_signed_later_is_applied_on_the_next_delivery() {
+    let (mut here, there) = (Machine::new("app"), Machine::new("app"));
+    here.session("claude");
+    there.session("claude");
+    here.cfg.sync.key = None;
+    for text in ["Early fact", "Early fact approved by hand"] {
+        let auth = Authority::Interactive { agent: "fixture".into(), engine: "claude".into() };
+        let request = json!({"cwd":here.checkout,"scope":"project","action":"add","text":text});
+        memory::direct_action(&here.cfg, &request, &auth).unwrap();
+    }
+    assert_eq!(there.pull(&here)["unverified"], 2);
+    let (pid, _) = there.proposals().pop().unwrap();
+    assert_eq!(there.decide(&pid, "approve")["status"], "approved");
+    here.cfg.sync.key = Some(KEY.into());
+    lore_core::sync_admin::resign(&here.cfg, true, false).unwrap();
+    let bundle = here.dir.path().join("bundle.json");
+    lore_core::sync_network::export_bundle(&here.cfg, &bundle).unwrap();
+    let report = lore_core::sync_network::import_bundle(&there.cfg, &bundle).unwrap();
+    assert_eq!((&report["applied"], &report["duplicate"], &report["failed"]), (&json!(1), &json!(1), &json!(0)), "{report}");
+    assert_eq!(there.project_memory().len(), 2);
+    assert!(there.proposals().is_empty());
+    // The signatures came along, so this machine can hand both on, and its answer.
+    let bundle = there.dir.path().join("bundle.json");
+    assert_eq!(lore_core::sync_network::export_bundle(&there.cfg, &bundle).unwrap()["count"], 3);
 }
 #[test]
 fn an_operation_whose_number_is_taken_is_reported_and_not_called_a_duplicate() {

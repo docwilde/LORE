@@ -466,6 +466,7 @@ fn empty_report() -> Value {
 fn apply_drained(cfg: &Config, ops: &[Value]) -> Result<Value> {
     let mut report = empty_report();
     let mut deferred = BTreeSet::new();
+    apply_verified_since(cfg, &mut report, &mut deferred)?;
     apply_part(cfg, ops, &mut report, &mut deferred)?;
     settle_deferred(cfg, &mut report, deferred)?;
     Ok(report)
@@ -527,6 +528,26 @@ fn apply_part(
         }
     }
     Ok(())
+}
+/// What came before this machine had the key that verifies it.
+fn apply_verified_since(
+    cfg: &Config,
+    report: &mut Value,
+    deferred_ids: &mut BTreeSet<String>,
+) -> Result<()> {
+    if cfg.sync.key.is_none() {
+        return Ok(());
+    }
+    let mut after = (-1, String::new(), -1, String::new());
+    loop {
+        let conn = store::connect(cfg)?;
+        let ops = sync_apply::verified_since(cfg, &conn, &mut after)?;
+        drop(conn);
+        if ops.is_empty() {
+            return Ok(());
+        }
+        apply_part(cfg, &ops, report, deferred_ids)?;
+    }
 }
 /// A later chunk can resolve a dependency held by an earlier chunk.
 /// Reconcile those provisional counts against the final durable states.
@@ -627,6 +648,7 @@ fn pull_parts(
     let exclude = if exclude_self { machine } else { String::new() };
     let mut report = empty_report();
     let mut deferred = BTreeSet::new();
+    apply_verified_since(cfg, &mut report, &mut deferred)?;
     let (mut pages, mut fetched) = (0, 0);
     let retry = loop {
         let part = match drain(transport, &exclude, cursor, part_bytes, &mut pages) {

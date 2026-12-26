@@ -346,6 +346,15 @@ and "key configured but verification failed" have the same outcome for
 the receiver; only `lore doctor` distinguishes them for a human (missing
 key vs. bad mac are different diagnoses, same containment).
 
+That outcome is not final. A receiver that gets the right key later SHOULD
+verify the ops it stored as unverified again: it has them whole, its cursor is
+past them, and no sender delivers them a second time. `lore` does so at the
+start of each pull and import. An op that verifies now takes its slot like a new
+one and is applied in canonical order, and its staged proposal is withdrawn. The
+same holds for an op that is delivered again with a `mac` it did not have, since
+its author may have signed it later. An op that a person has rejected stays
+rejected, and a slot that another verified op took meanwhile stays with that one.
+
 ### 5.4 Why `mac` may legally be `null` on the wire at all
 
 A sender that has not configured `LORE_SYNC_HMAC_KEY` (a genuinely fresh

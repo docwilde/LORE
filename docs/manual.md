@@ -407,6 +407,11 @@ reviewed skill actions. See [skill usage sync](skill-usage-sync.md).
 
 Ops are signed with `LORE_SYNC_HMAC_KEY`, which every machine of one account holds and the hub never sees. An op whose MAC is missing or wrong is staged as a pending proposal tagged `unverified` and applied by nothing but a human — a memory entry reaches the model's context verbatim, so an op that could be forged is a prompt injection with a persistence layer.
 
+If a pull ran before the key was set, or with a wrong one, set the right key and
+run `lore sync pull` again. LORE checks what it holds as unverified, applies what
+verifies now, and withdraws those proposals. What you rejected by hand stays
+rejected.
+
 An authenticated belief operation with a missing required UID reference is
 quarantined after verification. It remains in the signed log and portable
 exports, but is never applied or retried; `lore sync status` counts it. An
