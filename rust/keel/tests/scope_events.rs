@@ -29,7 +29,7 @@ fn reason(out: &str) -> String {
 #[test]
 fn a_written_path_the_scrubber_rewrites_is_not_a_phantom_violation() {
     let env = met();
-    let file = "src/main/java/com/acme/AuthenticationServiceImpl.java";
+    let file = "src/main/java/com/acme/Authentication7Service3Impl.java";
     env.write(file, "class A {}\n");
     env.write_event("Write", &env.proj.join(file));
     // the stored target is what the scrubber leaves of the path
