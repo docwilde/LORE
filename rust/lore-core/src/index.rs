@@ -645,7 +645,9 @@ fn emit(
         done => done,
     }
 }
-/// The session a Claude Code or DOXA transcript is named after, and its project.
+/// The session a Claude Code or DOXA transcript is named after, and the folder
+/// it lies in. DOXA names that one after the project, Claude Code after the
+/// folder the session was started in: see `session_project`.
 pub(crate) fn identity(path: &Path) -> Result<(String, String)> {
     let sid = path
         .file_stem()
@@ -659,6 +661,81 @@ pub(crate) fn identity(path: &Path) -> Result<(String, String)> {
         .filter(|s| config::valid_slug(s))
         .ok_or(Error::InvalidRequest)?;
     Ok((sid.into(), project.into()))
+}
+fn filed_project(conn: &Connection, sid: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT project FROM sessions WHERE session_id=?", [sid], |r| r.get(0))
+        .optional()?
+        .flatten())
+}
+/// The project of a session that was started in `cwd` and whose transcript lies
+/// in `folder`: the one memory has there, so that a session of a subfolder or a
+/// linked worktree is found where its repository is searched.
+fn session_project(conn: &Connection, sid: &str, folder: &str, cwd: Option<&str>) -> Result<String> {
+    let cwd = cwd.map(Path::new).filter(|cwd| cwd.is_absolute());
+    let Some(cwd) = cwd.filter(|cwd| config::checkout_slug(cwd) == folder) else {
+        return Ok(folder.into());
+    };
+    let project = config::project_slug(cwd);
+    if project == folder && !cwd.exists() {
+        // A removed worktree or a moved checkout. What it belongs to is known
+        // only from before.
+        return Ok(filed_project(conn, sid)?.unwrap_or(project));
+    }
+    Ok(project)
+}
+/// File the sessions of an earlier build, which took the folder of a transcript
+/// for the project, under their project. It happens once and reads no transcript.
+fn refile_sessions(conn: &mut Connection) -> Result<()> {
+    const DONE: &str = "sessions_by_project";
+    let done = conn
+        .query_row("SELECT 1 FROM index_state WHERE key=?", [DONE], |_| Ok(()))
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let filed = conn
+        .prepare("SELECT session_id,project,cwd FROM sessions WHERE project IS NOT NULL AND cwd IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<Vec<(String, String, String)>, _>>()?;
+    let mut projects = BTreeMap::new();
+    let mut moves = VecDeque::new();
+    for (sid, folder, cwd) in filed {
+        let dir = Path::new(&cwd);
+        if !dir.is_absolute() || config::checkout_slug(dir) != folder {
+            continue;
+        }
+        let project = projects.entry(cwd.clone()).or_insert_with(|| config::project_slug(dir));
+        if *project != folder {
+            moves.push_back((sid, folder, project.clone()));
+        }
+    }
+    loop {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let since = std::time::Instant::now();
+        while let Some((sid, folder, project)) = moves.pop_front() {
+            let still = tx.execute(
+                "UPDATE sessions SET project=? WHERE session_id=? AND project=?",
+                [&project, &sid, &folder],
+            )?;
+            if still > 0 {
+                // No word of this column is in the search index. Changed through
+                // `msg`, each message would be taken out of it and put back.
+                tx.execute("UPDATE msg_content SET c1=? WHERE c0=?", [&project, &sid])?;
+                tx.execute("UPDATE tool_actions SET project=? WHERE session_id=?", [&project, &sid])?;
+            }
+            if since.elapsed() >= LOCKED {
+                break;
+            }
+        }
+        if moves.is_empty() {
+            tx.execute("INSERT OR REPLACE INTO index_state(key,value) VALUES(?,'1')", [DONE])?;
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.commit()?;
+        std::thread::sleep(RELEASED);
+    }
 }
 fn write_rows(conn: &Connection, sid: &str, project: &str, rows: &[Message]) -> Result<()> {
     let mut stmt =
@@ -808,7 +885,7 @@ fn write_live(
         }
         let first = rows.first().map(|r| r.ts.clone());
         let last = rows.last().map(|r| r.ts.clone());
-        conn.execute("INSERT INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET messages=excluded.messages,cwd=coalesce(sessions.cwd,excluded.cwd),title=coalesce(excluded.title,sessions.title),last_ts=coalesce(excluded.last_ts,sessions.last_ts),engine=excluded.engine",params![sid,project,meta.cwd,meta.title,first,last,count,meta.engine])?;
+        conn.execute("INSERT INTO sessions(session_id,project,cwd,title,first_ts,last_ts,messages,engine) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET messages=excluded.messages,project=excluded.project,cwd=coalesce(sessions.cwd,excluded.cwd),title=coalesce(excluded.title,sessions.title),last_ts=coalesce(excluded.last_ts,sessions.last_ts),engine=excluded.engine",params![sid,project,meta.cwd,meta.title,first,last,count,meta.engine])?;
         emit(cfg, conn, sid, project, whole.then_some(rows.as_slice()))?;
     }
     conn.execute(
@@ -851,7 +928,7 @@ pub fn index_live_fd(
         return Err(Error::InvalidRequest);
     }
     let st = descriptor(file)?;
-    let (sid, project) = identity(logical_path)?;
+    let (sid, folder) = identity(logical_path)?;
     let pathkey = logical_path.to_string_lossy();
     let owned = conn.is_autocommit();
     let mut early = None;
@@ -865,6 +942,12 @@ pub fn index_live_fd(
         let live = match early {
             Some(live) if !overtaken(conn, &pathkey, live.seen.as_ref())? => live,
             _ => read_live(conn, file, st.len(), &pathkey, &sid)?,
+        };
+        // More of a session goes where the rest of it is.
+        let filed = if live.start > 0 { filed_project(conn, &sid)? } else { None };
+        let project = match filed {
+            Some(project) => project,
+            None => session_project(conn, &sid, &folder, live.meta.cwd.as_deref())?,
         };
         write_live(cfg, conn, logical_path, &stamp(&st), (&sid, &project), &live)?;
         Ok((live.rows.len(), live.consumed))
@@ -1217,7 +1300,7 @@ fn index_omp(
         )?;
         return Ok(None);
     };
-    let project = config::project_slug(Path::new(cwd));
+    let project = session_project(conn, id, &config::checkout_slug(Path::new(cwd)), Some(cwd))?;
     if meta.internal {
         delete_messages(conn, id)?;
         crate::tool_actions::remove_session(conn, id)?;
@@ -1270,9 +1353,10 @@ pub(crate) fn ended(cfg: &Config, path: &Path) -> Result<()> {
     if meta.internal || threads.contains(id) {
         return Ok(());
     }
-    let (sid, project) = (format!("codex:{id}"), config::project_slug(Path::new(cwd)));
+    let sid = format!("codex:{id}");
     let mut conn = store::connect(cfg)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let project = session_project(&tx, &sid, &config::checkout_slug(Path::new(cwd)), Some(cwd))?;
     replace_session(cfg, &tx, path, &current, (&sid, &project), &meta, &rows, &actions)?;
     tx.commit()?;
     crate::tool_evidence::record_outcomes(cfg, "codex", Path::new(cwd), id, &actions.outcomes())?;
@@ -1452,6 +1536,7 @@ pub(crate) fn run(cfg: &Config, force: bool) -> Result<(Value, Option<Error>)> {
         .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
         .collect::<std::result::Result<_, _>>()?;
     tx.commit()?;
+    refile_sessions(&mut conn)?;
     let claude = in_folders(&cfg.projects, ".jsonl", &mut refused)?;
     let codex = collect(&cfg.codex_sessions, CODEX_LEVELS, ".jsonl", &mut refused)?;
     let mut batch = Batch {
@@ -1548,10 +1633,14 @@ pub(crate) fn run(cfg: &Config, force: bool) -> Result<(Value, Option<Error>)> {
             }
         };
         let holds = match (named, meta.session_id.as_deref(), meta.cwd.as_deref()) {
-            (Some((sid, project)), ..) if meta.internal => Holds::Internal(sid, project),
-            (Some((sid, project)), ..) => Holds::Session(sid, project, (meta, rows, actions)),
+            (Some((sid, folder)), ..) if meta.internal => Holds::Internal(sid, folder),
+            (Some((sid, folder)), _, cwd) => {
+                let project = session_project(&conn, &sid, &folder, cwd)?;
+                Holds::Session(sid, project, (meta, rows, actions))
+            }
             (None, Some(id), Some(cwd)) if !meta.internal => {
-                let (sid, project) = (format!("codex:{id}"), config::project_slug(Path::new(cwd)));
+                let (sid, folder) = (format!("codex:{id}"), config::checkout_slug(Path::new(cwd)));
+                let project = session_project(&conn, &sid, &folder, Some(cwd))?;
                 Holds::Session(sid, project, (meta, rows, actions))
             }
             _ => continue,
@@ -1659,6 +1748,17 @@ pub(crate) fn question_expr(query: &str) -> String {
     }
     kept.join(" OR ")
 }
+/// The folder below `projects_dir` that holds the transcript of a hit. It is
+/// what the caller of `session_search_v1` opens, and not always the project.
+fn transcript_folder(cfg: &Config, conn: &Connection, sid: &str, project: String) -> Result<String> {
+    let cwd: Option<String> = conn
+        .query_row("SELECT cwd FROM sessions WHERE session_id=?", [sid], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let folder = cwd.map(|cwd| config::checkout_slug(Path::new(&cwd)));
+    let holds = |folder: &String| cfg.projects.join(folder).join(format!("{sid}.jsonl")).is_file();
+    Ok(folder.filter(|folder| *folder != project && !holds(&project) && holds(folder)).unwrap_or(project))
+}
 fn valid_session(s: &str) -> bool {
     config::valid_id(s) || s.strip_prefix("codex:").is_some_and(config::valid_id)
 }
@@ -1690,6 +1790,7 @@ pub fn search(cfg: &Config, req: &Value) -> Result<Value> {
             for (sid, project, snippet) in rows {
                 let Some(project) = project else { continue };
                 if valid_session(&sid) && config::valid_slug(&project) {
+                    let project = transcript_folder(cfg, &conn, &sid, project)?;
                     hits.push(json!({"session_id":sid,"project":project,"snippet":crop(&one_line(&scrub::scrub(&snippet)?),280)}))
                 }
             }
@@ -1718,6 +1819,7 @@ pub fn search(cfg: &Config, req: &Value) -> Result<Value> {
             let (sid, project, content) = row?;
             let Some(project) = project else { continue };
             if valid_session(&sid) && config::valid_slug(&project) {
+                let project = transcript_folder(cfg, &conn, &sid, project)?;
                 hits.push(json!({"session_id":sid,"project":project,"snippet":crop(&one_line(&scrub::scrub(&content)?),280)}))
             }
         }
@@ -2437,6 +2539,121 @@ mod tests {
         fs::write(dir.join("small.jsonl"), user("plain work message")).unwrap();
         let done = index(&cfg, &json!({"force":true})).unwrap();
         assert_eq!((&done["indexed"], &done["refused"]), (&json!(2), &json!(0)));
+    }
+    /// A repository with a subfolder and a linked worktree beside it.
+    fn repository(base: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (repo, tree) = (base.join("repo"), base.join("tree"));
+        let record = repo.join(".git/worktrees/tree");
+        for dir in [&record, &repo.join("viz"), &tree] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", record.display())).unwrap();
+        fs::write(record.join("gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+        (repo.clone(), repo.join("viz"), tree)
+    }
+    /// A transcript of `cwd` in `folder`: a prompt and a tool call.
+    fn started(cfg: &Config, folder: &str, sid: &str, cwd: &Path, text: &str) -> PathBuf {
+        let dir = cfg.projects.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let row = |kind: &str, content: Value| {
+            format!("{}\n", json!({"type":kind,"cwd":cwd,"timestamp":"2026-12-20T00:00:00Z","message":{"content":content}}))
+        };
+        let call = json!([{"type":"tool_use","id":format!("call-{sid}"),"name":"Bash","input":{"command":"make all"}}]);
+        let path = dir.join(format!("{sid}.jsonl"));
+        fs::write(&path, row("user", json!(text)) + &row("assistant", call)).unwrap();
+        path
+    }
+    /// The project each session has, which its messages and calls must share.
+    fn projects(conn: &Connection) -> BTreeMap<String, String> {
+        let mut query = conn
+            .prepare(
+                "SELECT s.session_id,s.project,(SELECT group_concat(DISTINCT project) FROM msg WHERE session_id=s.session_id),
+                 (SELECT group_concat(DISTINCT project) FROM tool_actions WHERE session_id=s.session_id) FROM sessions s",
+            )
+            .unwrap();
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        rows.map(|row| {
+            let (sid, session, messages, calls): (String, String, String, String) = row.unwrap();
+            assert_eq!((&messages, &calls), (&session, &session), "{sid}");
+            (sid, session)
+        })
+        .collect()
+    }
+    #[test]
+    fn a_session_belongs_to_the_project_it_was_started_in() {
+        let (temp, cfg) = fixture();
+        let (repo, viz, tree) = repository(&temp.path().canonicalize().unwrap());
+        let slug = config::project_slug(&repo);
+        let folder = |cwd: &Path| config::checkout_slug(cwd);
+        started(&cfg, &folder(&repo), "root", &repo, "the deploy failed once");
+        started(&cfg, &folder(&viz), "viz", &viz, "the gateway deploy needs flag seven");
+        started(&cfg, &folder(&tree), "tree", &tree, "in a worktree");
+        // DOXA names the folder after the project, wherever the session runs.
+        let elsewhere = temp.path().join("gone/checkout");
+        started(&cfg, "of-doxa", "doxa", &elsewhere, "a session of DOXA");
+        index(&cfg, &json!({})).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        let expected = |doxa: &str| {
+            let all = [("doxa", doxa), ("root", &slug), ("tree", &slug), ("viz", &slug)];
+            all.map(|(sid, project)| (sid.to_owned(), project.to_owned())).into_iter().collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(projects(&conn), expected("of-doxa"));
+        // The message with all the words comes before one with a single word.
+        let request = json!({"cwd":repo,"query":"gateway deploy flag"});
+        let found = crate::standalone_ops::search(&cfg, &request).unwrap();
+        assert_eq!((&found[0]["session_id"], &found[0]["project"]), (&json!("viz"), &json!(slug)));
+        // Who opens the transcript of a hit needs the folder it lies in.
+        assert_eq!(search(&cfg, &request).unwrap()[0]["project"], json!(folder(&viz)));
+
+        // Nothing but the store knows what a removed worktree belonged to.
+        fs::remove_dir_all(&tree).unwrap();
+        index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!(projects(&conn), expected("of-doxa"));
+        // The live pass files a new session and more of a known one alike.
+        for (cwd, sid) in [(&viz, "viz"), (&viz, "live")] {
+            let path = started(&cfg, &folder(cwd), sid, cwd, "first");
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            index_live_fd(&cfg, &conn, &open_regular(&path).unwrap(), &path).unwrap();
+            file.write_all(user("more of it").as_bytes()).unwrap();
+            index_live_fd(&cfg, &conn, &open_regular(&path).unwrap(), &path).unwrap();
+            assert_eq!(projects(&conn)[sid], slug);
+        }
+    }
+    #[test]
+    fn sessions_filed_by_an_earlier_build_are_corrected_once() {
+        let (temp, cfg) = fixture();
+        let (repo, viz, tree) = repository(&temp.path().canonicalize().unwrap());
+        let slug = config::project_slug(&repo);
+        for (sid, cwd) in [("viz", &viz), ("tree", &tree), ("moved", &temp.path().join("old/checkout"))] {
+            started(&cfg, &config::checkout_slug(cwd), sid, cwd, &format!("zeppelin {sid}"));
+        }
+        index(&cfg, &json!({})).unwrap();
+        let conn = store::connect(&cfg).unwrap();
+        let file = |sid: &str, project: &str| {
+            for table in ["sessions", "msg", "tool_actions"] {
+                conn.execute(&format!("UPDATE {table} SET project=? WHERE session_id=?"), [project, sid]).unwrap();
+            }
+        };
+        file("viz", &config::checkout_slug(&viz));
+        file("tree", &config::checkout_slug(&tree));
+        // `lore project move` put this one somewhere else.
+        file("moved", "new-checkout");
+        conn.execute("DELETE FROM index_state WHERE key='sessions_by_project'", []).unwrap();
+        // No transcript is read for it.
+        assert_eq!(index(&cfg, &json!({})).unwrap()["skipped"], 3);
+        let corrected = [("moved", "new-checkout"), ("tree", &slug), ("viz", &slug)];
+        let corrected: BTreeMap<_, _> = corrected.map(|(s, p)| (s.to_owned(), p.to_owned())).into_iter().collect();
+        assert_eq!(projects(&conn), corrected);
+        conn.execute("INSERT INTO msg(msg) VALUES('integrity-check')", []).unwrap();
+        let of_project = "SELECT count(*) FROM msg WHERE msg MATCH 'zeppelin' AND project=?";
+        assert_eq!(conn.query_row(of_project, [&slug], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        // Once: what is filed otherwise after that is somebody's decision.
+        file("viz", &config::checkout_slug(&viz));
+        index(&cfg, &json!({})).unwrap();
+        assert_eq!(projects(&conn)["viz"], config::checkout_slug(&viz));
+        // Reading a session again leaves a moved one where it was moved to.
+        index(&cfg, &json!({"force":true})).unwrap();
+        assert_eq!(projects(&conn), corrected);
     }
     #[test]
     fn a_live_transcript_is_read_before_the_store_is_locked() {
