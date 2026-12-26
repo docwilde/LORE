@@ -268,6 +268,8 @@ pub fn review_at_prompt(
         return Ok(());
     };
     let path = PathBuf::from(raw);
+    let start = crate::review::started_in(cfg, &path);
+    let cwd = start.as_deref().and_then(Path::to_str).unwrap_or(cwd);
     if path
         != cfg
             .projects

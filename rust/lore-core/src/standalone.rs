@@ -1810,6 +1810,11 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
                         .join(format!("{sid}.jsonl"))
                 })
             };
+            if engine == "claude" {
+                if let Some(start) = crate::review::started_in(cfg, &transcript) {
+                    req["cwd"] = json!(start);
+                }
+            }
             req["transcript"] = json!(transcript);
             if let Some(proof) = input.get("expected_source") {
                 if !proof.is_object() {

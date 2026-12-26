@@ -20,6 +20,7 @@ use std::os::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 include!("review_prompt.rs");
@@ -920,6 +921,28 @@ pub(crate) fn claude_hook_transcript(cfg: &Config, cwd: &Path, sid: &str, path: 
     config::valid_id(sid)
         && path == cfg.projects.join(config::checkout_slug(cwd)).join(format!("{sid}.jsonl"))
 }
+/// The folder a Claude Code session was started in. Its transcript stays in the
+/// folder named after that one, while a hook sends the folder the session is in
+/// now. Several paths share a name, so the transcript has to say which it was.
+pub(crate) fn started_in(cfg: &Config, path: &Path) -> Option<PathBuf> {
+    let folder = path.parent()?;
+    if folder.parent()? != cfg.projects {
+        return None;
+    }
+    let file = crate::files::open_regular(path, SOURCE_CAP).ok()?;
+    let mut rows = BufReader::new(file.take(LINE_CAP as u64));
+    let mut row = Vec::new();
+    while rows.read_until(b'\n', &mut row).ok()? > 0 {
+        let record: Value = serde_json::from_slice(&row).unwrap_or_default();
+        if let Some(cwd) = record["cwd"].as_str().map(Path::new) {
+            if cwd.is_absolute() && folder.ends_with(config::checkout_slug(cwd)) {
+                return Some(cwd.into());
+            }
+        }
+        row.clear();
+    }
+    None
+}
 
 /// An Antigravity transcript names no project. Its `Stop` hook recorded which
 /// one it belongs to when it indexed the conversation, so only an indexed
@@ -1035,7 +1058,7 @@ pub fn build_review_job(
     if meta.internal {
         return Ok(None);
     }
-    if is_claude && !is_doxa && meta.cwd.as_deref().map(Path::new) != Some(cwd) {
+    if is_claude && !is_doxa && started_in(cfg, path).as_deref() != Some(cwd) {
         return Err(Error::Untrusted);
     }
     // An oh-my-pi session names itself and its folder in its header.

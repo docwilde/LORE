@@ -145,7 +145,7 @@ flowchart TD
     P -->|"/lore:reject"| A["pending/archive/"]
 ```
 
-The worker runs detached and interrupts nothing. A desktop notification follows, and the next session opens with the pending count. `/lore:pending` shows each proposal with a keep/reject/merge opinion the agent may state but never act on. Both verdicts leave a trail in `pending/archive/`.
+The worker runs detached and interrupts nothing. A Claude Code session is reviewed in the project it was started in, also when it has changed its folder since. A desktop notification follows, and the next session opens with the pending count. `/lore:pending` shows each proposal with a keep/reject/merge opinion the agent may state but never act on. Both verdicts leave a trail in `pending/archive/`.
 
 ## Skills earn their keep, then lose it
 

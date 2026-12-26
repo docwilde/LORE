@@ -49,6 +49,10 @@ impl Fixture {
         Self { _temp: temp, home, cwd, transcript }
     }
     fn hook(&self, event: &str) -> Output {
+        self.hook_in(event, &self.cwd, &self.transcript, &[])
+    }
+    /// A hook of a session that is in `cwd` now.
+    fn hook_in(&self, event: &str, cwd: &Path, transcript: &Path, env: &[(&str, &str)]) -> Output {
         let mut hook = Command::new(env!("CARGO_BIN_EXE_lore-rs"))
             .args(["hook", "--engine", "claude", "--event", event])
             .env_clear()
@@ -61,13 +65,14 @@ impl Fixture {
             .env("LORE_DISABLE_SYNC", "1")
             .env("LORE_CLAUDE_BIN", self.home.join("claude"))
             .env("OWNED_FIXTURE", &self.home)
-            .current_dir(&self.cwd)
+            .envs(env.iter().copied())
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let input = json!({"cwd":self.cwd,"session_id":"owned-session","transcript_path":self.transcript});
+        let input = json!({"cwd":cwd,"session_id":"owned-session","transcript_path":transcript});
         writeln!(hook.stdin.take().unwrap(), "{input}").unwrap();
         hook.wait_with_output().unwrap()
     }
@@ -162,4 +167,62 @@ fn a_review_of_a_rewritten_transcript_is_discarded() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(fixture.pending(), 0);
     assert!(!fixture.stamp().exists());
+}
+
+/// The transcript of a session started in `start`, as Claude Code files it.
+fn started(fixture: &Fixture, start: &Path) -> PathBuf {
+    let folder: String = start
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let transcript = fixture.home.join("projects").join(folder).join("owned-session.jsonl");
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, (0..3).map(|i| row(start, &format!("prompt {i}"))).collect::<String>()).unwrap();
+    transcript
+}
+
+/// Claude Code sends the folder a session is in now. Its transcript stays with
+/// the folder the session was started in.
+#[test]
+fn a_session_that_changed_its_folder_is_reviewed_in_the_project_it_started_in() {
+    // Below the git root, a folder without git, and one with a repository in it.
+    for (start, now, git, project) in [
+        ("top/viz", "top/viz/src", "top", "top"),
+        ("top/viz", "top", "top", "top"),
+        ("plain", "plain/sub", "none", "plain"),
+        ("plain", "plain/clone", "plain/clone", "plain"),
+    ] {
+        for event in ["pre-compact", "session-end", "prompt"] {
+            let fixture = Fixture::new();
+            let [start, now, git, project] = [start, now, git, project].map(|path| fixture.home.join(path));
+            fs::create_dir_all(git.join(".git")).unwrap();
+            fs::create_dir_all(&start).unwrap();
+            fs::create_dir_all(&now).unwrap();
+            fs::write(fixture.home.join("release"), "").unwrap();
+            let transcript = started(&fixture, &start);
+            let hook = || fixture.hook_in(event, &now, &transcript, &[("LORE_REVIEW_SECS", "1")]);
+            if event == "prompt" {
+                // The first prompt only starts the clock.
+                assert!(hook().status.success());
+                std::thread::sleep(Duration::from_millis(1100));
+            }
+            let output = hook();
+            assert!(output.status.success(), "{event} {now:?}: {output:?}");
+            let stamp = fixture.home.join("lore/.derived").join(config::project_slug(&project));
+            wait_for(&stamp.join("owned-session.json"));
+            assert_eq!(fixture.pending(), 1, "{event} {now:?}");
+        }
+    }
+}
+
+#[test]
+fn a_transcript_filed_under_a_folder_its_session_never_had_is_refused() {
+    let fixture = Fixture::new();
+    let transcript = started(&fixture, &fixture.home.join("elsewhere"));
+    fs::write(&transcript, row(&fixture.cwd, "from another folder").repeat(3)).unwrap();
+    let output = fixture.hook_in("session-end", &fixture.cwd, &transcript, &[]);
+    assert!(!output.status.success());
+    assert_eq!(output.stderr, b"lore-rs: unsafe_path\n");
 }
