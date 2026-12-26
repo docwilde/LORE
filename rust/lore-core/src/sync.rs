@@ -43,7 +43,11 @@ pub fn state(cfg: &Config) -> Result<Value> {
         return Ok(Value::Null);
     }
     match read_state(cfg) {
-        Ok(state) => Ok(state),
+        Ok(mut state) => {
+            let kept = crate::files::read_regular(&push_error_path(cfg), 4096).ok();
+            state["push_error"] = json!(kept.and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()));
+            Ok(state)
+        }
         Err(_) => Ok(Value::Null),
     }
 }
@@ -65,6 +69,9 @@ fn read_state(cfg: &Config) -> Result<Value> {
         crate::beliefs::sql_count(r, 0)
     })?;
     let quarantined = conn.query_row("SELECT count(*) FROM sync_ops WHERE applied=5", [], |r| {
+        crate::beliefs::sql_count(r, 0)
+    })?;
+    let refused = conn.query_row("SELECT count(*) FROM sync_ops WHERE applied=4", [], |r| {
         crate::beliefs::sql_count(r, 0)
     })?;
     let mut latest = None;
@@ -129,8 +136,52 @@ fn read_state(cfg: &Config) -> Result<Value> {
         }
     }
     Ok(
-        json!({"last_pull_age_s":age,"unpushed":unpushed,"conflicts":conflicts,"unverified":unverified,"quarantined":quarantined}),
+        json!({"last_pull_age_s":age,"unpushed":unpushed,"conflicts":conflicts,"unverified":unverified,"quarantined":quarantined,"refused":refused}),
     )
+}
+fn push_error_path(cfg: &Config) -> std::path::PathBuf {
+    cfg.root.join(".sync/push-error")
+}
+/// Push to the hub. A push after a review has nobody to tell why it failed, so
+/// `lore sync status` does, until a push succeeds.
+pub fn push(cfg: &Config, from: Option<i64>) -> Result<Value> {
+    use crate::sync_network as net;
+    let waiting = || state(cfg).ok()?["unpushed"].as_u64();
+    let before = waiting();
+    let settings = cfg.settings()?;
+    let done = net::Transport::hub_with_settings(&settings).and_then(|hub| net::push(cfg, &hub, from));
+    let moved = || waiting().zip(before).is_some_and(|(now, before)| now < before);
+    // What was sent stays sent, whether or not the outcome can be kept.
+    let _ = match &done {
+        // Out of time, but on its way: the next push goes on from there.
+        Err(Error::TooLarge) if moved() => note_push(cfg, None, None),
+        Err(error) => note_push(cfg, Some(error.code()), None),
+        Ok(report) => note_push(cfg, report["error"].as_str(), report["message"].as_str()),
+    };
+    done
+}
+/// Keep the outcome of a push: `error` is why it failed.
+pub(crate) fn note_push(cfg: &Config, error: Option<&str>, message: Option<&str>) -> Result<()> {
+    let path = push_error_path(cfg);
+    let Some(error) = error else {
+        return match std::fs::remove_file(&path) {
+            Err(gone) if gone.kind() != std::io::ErrorKind::NotFound => Err(gone.into()),
+            _ => Ok(()),
+        };
+    };
+    // The transport noted what the hub or the network said.
+    let told = (error == Error::Unavailable.code()).then(|| hub_error(cfg).ok().flatten()).flatten();
+    let mut row = json!({"at":crate::utcnow(),"error":told.as_deref().unwrap_or(error)});
+    if let Some(message) = message {
+        row["message"] = json!(message);
+    }
+    crate::files::atomic_write(&path, row.to_string().as_bytes())
+}
+fn hub_error(cfg: &Config) -> Result<Option<String>> {
+    let (hub, _) = crate::sync_network::configured_cursor_keys_with_settings(&cfg.settings()?)?;
+    let conn = store::read_only(cfg)?;
+    let error = conn.query_row("SELECT last_error FROM sync_peers WHERE peer=?", [hub], |r| r.get(0));
+    Ok(error.optional()?.flatten())
 }
 pub fn record(cfg: &Config, req: &Value, authority: &Authority) -> Result<Value> {
     if !authority.may_write() {

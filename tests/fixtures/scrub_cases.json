@@ -633,5 +633,70 @@
   "name": "aws temporary key",
   "input": "id ASIAIOSFODNN7EXAMPLE here",
   "expected": "id [REDACTED:aws] here"
+ },
+ {
+  "name": "component path",
+  "input": "edit src/components/notifications/NotificationPreferencesPanel.tsx next",
+  "expected": "edit src/components/notifications/NotificationPreferencesPanel.tsx next"
+ },
+ {
+  "name": "another component path",
+  "input": "src/components/onboarding/OrganizationInvitationDialog.tsx",
+  "expected": "src/components/onboarding/OrganizationInvitationDialog.tsx"
+ },
+ {
+  "name": "path with one long folder name",
+  "input": "config in /home/alice/projects/company/internationalization/settings",
+  "expected": "config in /home/alice/projects/company/internationalization/settings"
+ },
+ {
+  "name": "java path with a number and an acronym",
+  "input": "src/main/java/com/example/i18n/API/InternationalizationAutoConfiguration2.java",
+  "expected": "src/main/java/com/example/i18n/API/InternationalizationAutoConfiguration2.java"
+ },
+ {
+  "name": "snapshot path with short words",
+  "input": "server/Data/Migrations/MyAppDbContextModelSnapshot.cs in Company/Product/Infrastructure/DependencyInjection",
+  "expected": "server/Data/Migrations/MyAppDbContextModelSnapshot.cs in Company/Product/Infrastructure/DependencyInjection"
+ },
+ {
+  "name": "key with slashes",
+  "input": "aws wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY end",
+  "expected": "aws [REDACTED:base64] end"
+ },
+ {
+  "name": "key with one slash and no digit",
+  "input": "fSbPnIbenOnjxTplqkctarvymz/IwFOjvrnqfliBcd",
+  "expected": "[REDACTED:base64]"
+ },
+ {
+  "name": "key after a word and a slash",
+  "input": "blob data/QmFzZXNpeHR5Zm91ckVuY29kZWRTZWNyZXRWYWx1ZQ",
+  "expected": "blob [REDACTED:base64]"
+ },
+ {
+  "name": "random segment in a path",
+  "input": "assets/components/AbCdEfGhIjKlMnOpQrStUvWxYz",
+  "expected": "[REDACTED:base64]"
+ },
+ {
+  "name": "random letters in a path",
+  "input": "assets/components/generated/xkcdqwrtzpsdfghjklmnb",
+  "expected": "[REDACTED:base64]"
+ },
+ {
+  "name": "letters and digits in a long segment",
+  "input": "assets/components/k3j9x2m8q1w7e5r4t6y0u2i8/bundle",
+  "expected": "[REDACTED:base64]"
+ },
+ {
+  "name": "webhook path",
+  "input": "https://hooks.example.com/services/T0AB12CD3/B0AB12CD3/AbCdEfGhIjKlMnOpQrStUvWx",
+  "expected": "https://hooks.example.[REDACTED:base64]"
+ },
+ {
+  "name": "path with a plus sign",
+  "input": "src/components/notifications/Notification+PreferencesPanel",
+  "expected": "[REDACTED:base64]"
  }
 ]

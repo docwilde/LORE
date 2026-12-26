@@ -41,7 +41,10 @@ fn hook(
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{payload}").unwrap();
+    // With recording off the hook ends without reading its input.
+    if let Err(error) = writeln!(child.stdin.take().unwrap(), "{payload}") {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
     child.wait_with_output().unwrap()
 }
 

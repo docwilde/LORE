@@ -857,6 +857,7 @@ fn empty_codex_markers_and_engine_labels_do_not_grant_write_authority() {
 fn project_and_filemap_use_current_repository_identity_without_mutating_files() {
     let mut fixture = Fixture::new();
     fs::create_dir(fixture.cwd.join(".git")).unwrap();
+    fs::write(fixture.cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fixture.write(&fixture.project(), "- repository scoped fact\n");
     fixture.write(
         &fixture.map(),

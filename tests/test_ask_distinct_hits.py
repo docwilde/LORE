@@ -61,6 +61,10 @@ class TestAskGivesARepeatedLineOneSlot(unittest.TestCase):
         self.assertEqual(hits.count("deploy queue change today"), 1,
                          "the repeated line takes one slot, not one per session")
 
+    def test_a_word_is_not_cut_at_a_letter_outside_ascii(self):
+        self.assertEqual(lore.fts_expr("Die Prüfung in src/a.rs?"), '"Die" "Prüfung" "in" "src/a.rs"')
+        self.assertEqual(lore.fts_expr("Pru\u0308fung, проверка"), '"Pru\u0308fung" "проверка"')
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -571,6 +571,53 @@ fn failed_signed_effect_retries_before_advancing_pull_cursor() {
     assert_eq!(std::fs::read_to_string(cfg.root.join("USER.md")).unwrap(), "- retry fixture\n");
     assert!(handle.join().unwrap().iter().all(|r| r.contains("since=0")));
 }
+/// `row` in another class, signed again.
+fn retold(mut row: Value, class: &str, verb: &str, payload: Value) -> Value {
+    row["class"] = json!(class);
+    row["op"] = json!(verb);
+    row["payload"] = payload;
+    row["mac"] = json!(lore_core::sync_apply::compute_mac(&row, KEY).unwrap());
+    row
+}
+#[test]
+fn an_operation_that_can_never_apply_does_not_hold_the_ones_after_it() {
+    let (_t, cfg) = config();
+    let no_number = json!({"uid":"b1","subject":"user","claim":"A claim","confidence":"high"});
+    let mut rows = [
+        retold(op("", 1), "belief", "insert", no_number),
+        // Waits for its belief, and then turns out to be no better.
+        retold(op("", 2), "belief", "outcome", json!({"belief_uid":"b2","event":"guessed"})),
+        op("First fact", 3),
+        retold(op("", 4), "belief", "insert", json!({"uid":"b2","subject":"user","claim":"Another","confidence":0.8})),
+        op("Second fact", 5),
+    ];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row["hub_seq"] = json!(i + 1);
+    }
+    let [a, b, c, d, e] = rows;
+    let (url, handle) = fixture(vec![
+        (200, json!({"ops":[a, b, c],"next":null})),
+        (200, json!({"ops":[d, e],"next":null})),
+    ]);
+    let transport = Transport::new(&url, None, "hub".into()).unwrap();
+    let first = net::pull(&cfg, &transport).unwrap();
+    assert_eq!((&first["applied"], &first["failed"], &first["refused"]), (&json!(1), &json!(1), &json!(1)));
+    assert_eq!(first["cursor_advanced"], true);
+    let second = net::exchange(&cfg, std::slice::from_ref(&transport), false).unwrap();
+    // The run did its work: nothing is left that another run could do.
+    assert_eq!(second["failed"], 0);
+    assert_eq!((&second["hub"]["applied"], &second["hub"]["refused"]), (&json!(2), &json!(0)));
+    assert_eq!(cursor(&cfg, &transport), "5");
+    let requests = handle.join().unwrap();
+    assert!(requests[0].contains("since=0") && requests[1].contains("since=3"));
+    let count = |sql: &str| {
+        let db = store::read_only(&cfg).unwrap();
+        db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    // Both stay on record, and `sync status` has the number.
+    assert_eq!(count("SELECT count(*) FROM sync_ops WHERE applied=4"), 2);
+    assert_eq!(count("SELECT count(*) FROM beliefs"), 1);
+}
 #[test]
 fn session_start_schedules_only_native_pull_and_rate_limits_following_starts() {
     let (t, cfg) = config();
@@ -873,7 +920,7 @@ fn large_bundle_uses_receiver_byte_budget_and_empty_report_is_complete() {
     let report = net::import_bundle(&cfg, &empty).unwrap();
     assert_eq!(report["unverified"], 0);
     assert_eq!(report["quarantined"], 0);
-    assert_eq!(report.as_object().unwrap().len(), 11);
+    assert_eq!(report.as_object().unwrap().len(), 12);
 }
 
 #[test]

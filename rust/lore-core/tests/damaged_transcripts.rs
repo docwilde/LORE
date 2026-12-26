@@ -25,6 +25,7 @@ impl Fixture {
         let home = dir.path().canonicalize().unwrap();
         let cwd = home.join("work");
         fs::create_dir_all(cwd.join(".git")).unwrap();
+        fs::write(cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         let sessions = home.join("projects").join(config::project_slug(&cwd));
         fs::create_dir_all(&sessions).unwrap();
         Self {
@@ -494,4 +495,52 @@ fn backfill_lists_and_plans_the_healthy_sessions() {
         fs::File::open(&path).unwrap().set_modified(hour(n)).unwrap();
         assert_eq!(f.json(&["review", "--latest", "--dry-run"])["session_id"], id);
     }
+}
+
+/// Claude Code files a session under the folder it was started in, which can be
+/// a subfolder or a linked worktree of the project.
+#[test]
+fn sessions_started_in_a_subfolder_or_worktree_belong_to_their_project() {
+    let f = Fixture::new();
+    let (sub, tree) = (f.cwd.join("viz"), f.home.join("tree"));
+    let admin = f.cwd.join(".git/worktrees/tree");
+    for dir in [&sub.join("src"), &f.cwd.join("docs"), &tree, &admin] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    fs::write(admin.join("gitdir"), format!("{}/.git\n", tree.display())).unwrap();
+    let folder = |start: &Path| -> String {
+        start.to_str().unwrap().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+    };
+    let hour = |n: u64| std::time::SystemTime::now() + std::time::Duration::from_secs(3600 * n);
+    for (n, start, id) in [(1, &f.cwd, "top"), (2, &sub, "sub"), (3, &tree, "linked")] {
+        let path = f.home.join("projects").join(folder(start)).join(format!("{id}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let said = line(json!({"type":"user","cwd":start,"message":{"content":"the zeppelin hangar"}}));
+        fs::write(&path, said.repeat(4)).unwrap();
+        fs::File::open(&path).unwrap().set_modified(hour(n)).unwrap();
+    }
+    let slug = config::project_slug(&f.cwd);
+    assert_eq!(f.json(&["backfill", "--list"])["projects"], json!({&slug:3}));
+    let plan = |name: &str| f.json(&["backfill", "--project", name, "--dry-run"]);
+    let all = plan(&slug);
+    assert_eq!((&all["planned"], &all["skipped"]), (&json!(3), &json!(0)));
+    // `lore doctor` names the folders. One of them means its sessions only.
+    let one = plan(&folder(&sub));
+    assert_eq!((&one["planned"], &one["projects"][0]["project"]), (&json!(1), &json!(slug)));
+    // Each folder has a session of its own that may be running now.
+    let latest = |cwd: &Path| {
+        f.json(&["review", "--latest", "--dry-run", "--cwd", cwd.to_str().unwrap()])["session_id"].clone()
+    };
+    for (cwd, id) in [
+        (&f.cwd, "top"),
+        (&f.cwd.join("docs"), "top"),
+        (&sub, "sub"),
+        (&sub.join("src"), "sub"),
+        (&tree, "linked"),
+    ] {
+        assert_eq!(latest(cwd), id, "{cwd:?}");
+    }
+    fs::remove_file(f.sessions.join("top.jsonl")).unwrap();
+    assert_eq!(latest(&f.cwd), "linked");
 }

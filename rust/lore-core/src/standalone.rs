@@ -967,7 +967,9 @@ pub fn run(args: &[String]) -> Result<()> {
         ("skills", "artifact") => crate::skill_evaluation::artifact(&cfg, &req)?,
         ("review", _) => {
             own_process_group()?;
-            crate::standalone_ops::review(&cfg, &req)?
+            let outcome = crate::standalone_ops::review(&cfg, &req);
+            crate::standalone_hooks::note_review(&cfg, req["session_id"].as_str(), &outcome);
+            outcome?
         }
         ("backfill", _) => {
             own_process_group()?;
@@ -1225,6 +1227,8 @@ fn doctor(cfg: &Config, req: &Value) -> Result<Value> {
         }
     }
     checks["unreviewed_backlog"] = json!(backlog);
+    checks["background_review"] = crate::standalone_hooks::background_review(cfg);
+    checks["misnamed_machine_files"] = json!(crate::memory::misnamed_machines(cfg).ok());
     checks["lore_on_path"] = lore_on_path()?;
     let path = settings()?;
     if path.try_exists()? {
@@ -1534,15 +1538,15 @@ fn sync(cfg: &Config, sub: &str, req: &Value, p: &[String]) -> Result<Value> {
                 Error::Unavailable
             })
         }
-        "push" => n::push(
-            cfg,
-            &n::Transport::hub_with_settings(&cfg.settings()?)?,
-            req["from_seq"].as_i64(),
-        ),
+        "push" => crate::sync::push(cfg, req["from_seq"].as_i64()),
         "pull" | "" => {
             let targets =
                 n::configured_targets_with_settings(&cfg.settings()?, req["peer"].as_str())?;
-            n::exchange(cfg, &targets, sub.is_empty())
+            let report = n::exchange(cfg, &targets, sub.is_empty())?;
+            if let Some(push) = report.get("push") {
+                let _ = crate::sync::note_push(cfg, push["error"].as_str(), push["message"].as_str());
+            }
+            Ok(report)
         }
         "export" | "import" => {
             let path = absolute(
@@ -1810,6 +1814,11 @@ pub fn hook(cfg: &Config, args: &[String]) -> Result<()> {
                         .join(format!("{sid}.jsonl"))
                 })
             };
+            if engine == "claude" {
+                if let Some(start) = crate::review::started_in(cfg, &transcript) {
+                    req["cwd"] = json!(start);
+                }
+            }
             req["transcript"] = json!(transcript);
             if let Some(proof) = input.get("expected_source") {
                 if !proof.is_object() {

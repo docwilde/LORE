@@ -422,9 +422,7 @@ pub fn exchange(cfg: &Config, targets: &[Transport], push_hub: bool) -> Result<V
         let result = pull(cfg, target);
         reports[&target.peer] = match result {
             Ok(report) => {
-                if report["failed"].as_u64().unwrap_or(0) > 0
-                    || report["may_have_applied"].as_u64().unwrap_or(0) > 0
-                {
+                if unfinished(&report) {
                     failed += 1;
                 }
                 report
@@ -454,14 +452,22 @@ pub fn exchange(cfg: &Config, targets: &[Transport], push_hub: bool) -> Result<V
     reports["failed"] = json!(failed);
     Ok(reports)
 }
+/// Whether another run can apply more of what this one received. What is refused
+/// for good stays in the log and must not hold back everything after it.
+fn unfinished(report: &Value) -> bool {
+    let count = |key: &str| report[key].as_u64().unwrap_or(0);
+    count("failed") > count("refused") || count("may_have_applied") > 0
+}
 fn empty_report() -> Value {
-    json!({"applied":0,"deferred":0,"quarantined":0,"unverified":0,"duplicate":0,"conflicting":0,"unknown":0,"failed":0,"skipped":0,"may_have_applied":0,"staged":0})
+    json!({"applied":0,"deferred":0,"quarantined":0,"unverified":0,"duplicate":0,"conflicting":0,"unknown":0,"failed":0,"refused":0,"skipped":0,"may_have_applied":0,"staged":0})
 }
 /// All framing is checked before the first receiver call. Split by bytes and
 /// count only after canonical ordering, retaining cross-page merge ordering.
 fn apply_drained(cfg: &Config, ops: &[Value]) -> Result<Value> {
     let mut report = empty_report();
     let mut deferred = BTreeSet::new();
+    drop(open_log(cfg)?);
+    apply_verified_since(cfg, &mut report, &mut deferred)?;
     apply_part(cfg, ops, &mut report, &mut deferred)?;
     settle_deferred(cfg, &mut report, deferred)?;
     Ok(report)
@@ -524,6 +530,26 @@ fn apply_part(
     }
     Ok(())
 }
+/// What came before this machine had the key that verifies it.
+fn apply_verified_since(
+    cfg: &Config,
+    report: &mut Value,
+    deferred_ids: &mut BTreeSet<String>,
+) -> Result<()> {
+    if cfg.sync.key.is_none() {
+        return Ok(());
+    }
+    let mut after = (-1, String::new(), -1, String::new());
+    loop {
+        let conn = store::connect(cfg)?;
+        let ops = sync_apply::verified_since(cfg, &conn, &mut after)?;
+        drop(conn);
+        if ops.is_empty() {
+            return Ok(());
+        }
+        apply_part(cfg, &ops, report, deferred_ids)?;
+    }
+}
 /// A later chunk can resolve a dependency held by an earlier chunk.
 /// Reconcile those provisional counts against the final durable states.
 fn settle_deferred(cfg: &Config, report: &mut Value, deferred_ids: BTreeSet<String>) -> Result<()> {
@@ -535,15 +561,15 @@ fn settle_deferred(cfg: &Config, report: &mut Value, deferred_ids: BTreeSet<Stri
                 [&id],
                 |row| row.get(0),
             ).optional()?;
-            let outcome = match state {
-                Some(sync_apply::APPLIED_YES) => Some("applied"),
-                Some(sync_apply::APPLIED_FAILED) => Some("failed"),
-                Some(sync_apply::APPLIED_QUARANTINED) => Some("quarantined"),
-                _ => None,
+            let outcome: &[&str] = match state {
+                Some(sync_apply::APPLIED_YES) => &["applied"],
+                Some(sync_apply::APPLIED_FAILED) => &["failed", "refused"],
+                Some(sync_apply::APPLIED_QUARANTINED) => &["quarantined"],
+                _ => continue,
             };
-            if let Some(key) = outcome {
-                report["deferred"] = json!(report["deferred"].as_u64().unwrap_or(0).saturating_sub(1));
-                report[key] = json!(report[key].as_u64().unwrap_or(0) + 1);
+            report["deferred"] = json!(report["deferred"].as_u64().unwrap_or(0).saturating_sub(1));
+            for key in outcome {
+                report[*key] = json!(report[*key].as_u64().unwrap_or(0) + 1);
             }
         }
     }
@@ -557,6 +583,13 @@ fn wire(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(
         json!({"seq":row.get::<_,i64>(0)?,"op_id":row.get::<_,String>(1)?,"machine_id":row.get::<_,String>(2)?,"machine_seq":row.get::<_,i64>(3)?,"lamport":row.get::<_,i64>(4)?,"class":row.get::<_,String>(5)?,"op":row.get::<_,String>(6)?,"project_key":row.get::<_,Option<String>>(7)?,"payload":payload,"mac":row.get::<_,Option<String>>(9)?,"created":row.get::<_,String>(10)?}),
     )
+}
+/// The store with its log complete. What cannot be logged now, because the store
+/// is busy, is there the next time.
+fn open_log(cfg: &Config) -> Result<Connection> {
+    let mut conn = store::connect(cfg)?;
+    let _ = store::log_kept(cfg, &mut conn);
+    Ok(conn)
 }
 const SELECT:&str="SELECT seq,op_id,machine_id,machine_seq,lamport,class,op,project_key,payload,mac,created FROM sync_ops";
 fn peer_state(conn: &Connection, peer: &str) -> Result<(i64, i64)> {
@@ -613,7 +646,7 @@ fn pull_parts(
     if !cfg.sync.enabled {
         return Err(Error::Untrusted);
     }
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let machine = store::machine_id(&conn)?;
     let (_, saved) = peer_state(&conn, transport.cursor_key())?;
     let mut cursor = from.unwrap_or(saved);
@@ -623,6 +656,7 @@ fn pull_parts(
     let exclude = if exclude_self { machine } else { String::new() };
     let mut report = empty_report();
     let mut deferred = BTreeSet::new();
+    apply_verified_since(cfg, &mut report, &mut deferred)?;
     let (mut pages, mut fetched) = (0, 0);
     let retry = loop {
         let part = match drain(transport, &exclude, cursor, part_bytes, &mut pages) {
@@ -646,8 +680,7 @@ fn pull_parts(
         }
         // Failed receipt/staging may not have retained the operation. Keep the
         // cursor until every row is durably received; idempotency handles retries.
-        let retry = report["failed"].as_u64().unwrap_or(0) > 0
-            || report["may_have_applied"].as_u64().unwrap_or(0) > 0;
+        let retry = unfinished(&report);
         if retry || part.last {
             break retry;
         }
@@ -796,7 +829,7 @@ pub fn push(cfg: &Config, transport: &Transport, from: Option<i64>) -> Result<Va
     if !cfg.sync.enabled || transport.peer != "hub" {
         return Err(Error::Untrusted);
     }
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let machine = store::machine_id(&conn)?;
     let (mut cursor, _) = peer_state(&conn, transport.cursor_key())?;
     if let Some(n) = from {
@@ -954,7 +987,7 @@ pub fn ops_page(cfg: &Config, since: i64, limit: usize, exclude: Option<&str>) -
     if since < 0 || limit == 0 {
         return Err(Error::InvalidRequest);
     }
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let mut stmt = conn.prepare(&format!("{SELECT} WHERE seq>? ORDER BY seq LIMIT ?"))?;
     let mut last = since;
     let mut ops = Vec::new();
@@ -992,7 +1025,7 @@ pub fn ops_page(cfg: &Config, since: i64, limit: usize, exclude: Option<&str>) -
 }
 pub fn export_bundle(cfg: &Config, path: &Path) -> Result<Value> {
     let key = cfg.sync.key.as_deref().ok_or(Error::Untrusted)?;
-    let conn = store::connect(cfg)?;
+    let conn = open_log(cfg)?;
     let classes = PORTABLE
         .iter()
         .filter(|c| cfg.sync.allows(c))

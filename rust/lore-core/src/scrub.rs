@@ -175,10 +175,7 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
                 && !value.contains('=')
                 && matched.start() >= 7
                 && text.get(matched.start() - 7..matched.start()) == Some("SHA256:");
-            let path = !value.contains(['+', '='])
-                && value.contains('/')
-                && value.split('/').map(str::len).max().unwrap_or(0) < 16;
-            Ok(if fingerprint || path {
+            Ok(if fingerprint || path_like(value) {
                 value.into()
             } else {
                 "[REDACTED:base64]".into()
@@ -186,6 +183,36 @@ fn replacement(kind: &str, caps: &Captures<'_, str>, text: &str) -> Result<Strin
         }
         kind => Ok(format!("[REDACTED:{kind}]")),
     }
+}
+/// A path, not a key whose alphabet has the separator: all its parts are short,
+/// or all of them read like names.
+fn path_like(run: &str) -> bool {
+    let mut parts = run.split('/');
+    !run.contains(['+', '='])
+        && run.contains('/')
+        && (parts.clone().all(|part| part.len() < SHORT_PART) || parts.all(name_like))
+}
+const SHORT_PART: usize = 16;
+/// Words, joined in camel case and with a number at the end at most. Random
+/// characters mix digits in, change case more often and go longer without a vowel.
+fn name_like(part: &str) -> bool {
+    if part.len() < SHORT_PART && !part.contains(|c: char| c.is_ascii_uppercase()) {
+        return true;
+    }
+    let name = part.trim_end_matches(|c: char| c.is_ascii_digit());
+    let (mut capitals, mut consonants) = (0, 0);
+    for c in name.bytes() {
+        if c.is_ascii_uppercase() {
+            capitals += 1;
+            consonants = 0;
+        }
+        consonants = if b"aeiouyAEIOUY".contains(&c) { 0 } else { consonants + 1 };
+        if !c.is_ascii_alphabetic() || consonants > 5 {
+            return false;
+        }
+    }
+    let acronym = name.len() <= 4 && capitals == name.len();
+    part.len() - name.len() <= 4 && (capitals <= 1 + name.len() / 5 || acronym)
 }
 /// Words without which a pattern cannot match. Looking for them is much faster
 /// than trying a pattern that begins with a lookbehind at every position.
@@ -291,6 +318,27 @@ pub(crate) fn scrub_json_with_digests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A key can have short parts only by chance, and is kept then as before. What
+    /// spares a path with long names must not let another one through.
+    #[test]
+    fn random_keys_do_not_read_like_names() {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for length in [40, 43, 64, 86] {
+            for _ in 0..300_000 {
+                let key = (0..length)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        alphabet[(state >> 32) as usize % 64] as char
+                    })
+                    .collect::<String>();
+                let short = key.split('/').all(|part| part.len() < SHORT_PART);
+                assert!(short || !path_like(&key), "{key}");
+            }
+        }
+    }
     #[test]
     fn keys_of_objects_are_scrubbed_like_their_values() {
         use serde_json::json;

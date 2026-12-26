@@ -243,14 +243,15 @@ pub fn append_file_op(
     if !cfg.sync.allows(class) {
         return Ok(());
     }
-    let mut conn = crate::store::connect(cfg)?;
-    let key = slug
-        .map(|slug| crate::store::project_key_for_slug(&conn, slug))
-        .transpose()?;
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    crate::store::append_op(cfg, &tx, class, op, key.as_deref(), payload)?;
-    tx.commit()?;
-    Ok(())
+    // The file has changed already. The store can stay locked for longer than
+    // this process waits, or lives, so what has to be logged is on disk first.
+    crate::store::keep_for_log(cfg, class, op, slug, payload)?;
+    let logged = crate::store::connect(cfg)
+        .and_then(|mut conn| crate::store::log_kept(cfg, &mut conn));
+    match logged {
+        Err(Error::Timeout) => Ok(()),
+        logged => logged,
+    }
 }
 pub fn pending_project(item: &Value) -> Option<&str> {
     if item["kind"] == "memory" && matches!(item["scope"].as_str(), Some("user" | "machine")) {

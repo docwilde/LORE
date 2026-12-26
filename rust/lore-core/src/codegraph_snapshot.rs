@@ -396,6 +396,7 @@ mod tests {
         fs::create_dir(&other).unwrap();
         let linked_git = root.join(".git/worktrees/other");
         fs::create_dir_all(&linked_git).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(other.join(".git"), format!("gitdir: {}\n", linked_git.display())).unwrap();
         fs::write(linked_git.join("gitdir"), format!("{}/.git\n", other.display())).unwrap();
         fs::write(other.join("lib.rs"), "fn one() {}\n").unwrap();

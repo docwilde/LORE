@@ -447,8 +447,8 @@ mod tests {
         assert!(!r.outside);
         let r = ev(&format!("{}/src/../../elsewhere.txt", root.display()));
         assert!(r.outside);
-        // a segment that reads like a token is dropped from the scope path
-        let long = root.join("src/main/java/com/acme/AuthenticationServiceImpl.java");
+        // a long segment with digits in it reads like a token: no scope path is stored
+        let long = root.join("src/main/java/com/acme/Authentication7Service3Impl.java");
         std::fs::create_dir_all(long.parent().unwrap()).unwrap();
         std::fs::write(&long, "x").unwrap();
         let r = ev(&long.to_string_lossy());

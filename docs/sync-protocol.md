@@ -322,7 +322,14 @@ decide whether this build can act on it. Three outcomes are neither
   raises. A receiver MUST contain that to the one op: the rest of the
   page MUST still apply, and the op MUST reach a terminal state that a
   status command reports. A page that aborts is a page that is re-fetched
-  and aborts again on the next pull, forever.
+  and aborts again on the next pull, forever. `lore` tells two cases apart.
+  What another attempt cannot help (a malformed payload, one over a size
+  limit, an unsafe path) is counted as `refused`, stays in the log and lets
+  the cursor pass. What can work later (a busy database, a failed write) keeps
+  the cursor, so that the op is delivered and tried again. An older author can
+  know fewer scrub rules than the receiver: the receiver scrubs the text and
+  applies the op, and a later `key` or `old_key` made from the original text
+  still names that entry.
 
 A receiver MAY additionally decline a whole class it has been configured
 not to hold (`LORE_SYNC_CLASSES`). A declined class is counted and
@@ -338,6 +345,15 @@ directly because no key is present to check against. "No key configured"
 and "key configured but verification failed" have the same outcome for
 the receiver; only `lore doctor` distinguishes them for a human (missing
 key vs. bad mac are different diagnoses, same containment).
+
+That outcome is not final. A receiver that gets the right key later SHOULD
+verify the ops it stored as unverified again: it has them whole, its cursor is
+past them, and no sender delivers them a second time. `lore` does so at the
+start of each pull and import. An op that verifies now takes its slot like a new
+one and is applied in canonical order, and its staged proposal is withdrawn. The
+same holds for an op that is delivered again with a `mac` it did not have, since
+its author may have signed it later. An op that a person has rejected stays
+rejected, and a slot that another verified op took meanwhile stays with that one.
 
 ### 5.4 Why `mac` may legally be `null` on the wire at all
 

@@ -37,9 +37,9 @@ fn skill_files(cfg: &Config) -> Result<Vec<(String, PathBuf)>> {
     if !cfg.skills.try_exists()? {
         return Ok(result);
     }
-    let meta = fs::symlink_metadata(&cfg.skills)?;
-    if !meta.is_dir() {
-        return Err(Error::UnsafePath);
+    // LORE wrote no skill in a folder that it does not use.
+    if !fs::symlink_metadata(&cfg.skills)?.is_dir() {
+        return Ok(result);
     }
     for (index, entry) in fs::read_dir(&cfg.skills)?.take(MAX_SKILLS + 1).enumerate() {
         if index >= MAX_SKILLS {

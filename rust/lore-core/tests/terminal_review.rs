@@ -388,6 +388,27 @@ fn hidden_characters_are_spelled_out_at_the_prompt() {
 }
 
 #[test]
+fn a_skill_is_installed_through_a_link_to_the_users_own_folder() {
+    let fixture = Fixture::new();
+    let (pending, own) = (fixture.home.join("lore/pending"), fixture.home.join("dotfiles/skills"));
+    fs::create_dir_all(&pending).unwrap();
+    fs::create_dir_all(&own).unwrap();
+    std::os::unix::fs::symlink(&own, fixture.home.join("skills")).unwrap();
+    let item = serde_json::json!({"kind":"skill","action":"add","name":"reset-fixture",
+        "description":"Reset the fixture","body":"1. stop\n2. clear\n3. start","writer":"model"});
+    fs::write(pending.join("skill-proposal.json"), item.to_string()).unwrap();
+    let mut terminal = fixture.terminal(&["approve", "skill-proposal"], &[PLUGIN]);
+    terminal.wait_for(ASKS);
+    terminal.typed_after_reading("a\n");
+    let (ok, screen) = terminal.end();
+    assert!(ok && screen.contains("approved"), "{screen}");
+    assert!(own.join("reset-fixture/SKILL.md").is_file());
+    let (_, out, err) = fixture.piped(&["skills", "list"], &[], "");
+    let skills: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{err}"));
+    assert_eq!(skills["learned"]["reset-fixture"], "Reset the fixture (lore-learned)");
+}
+
+#[test]
 fn the_foot_of_the_prompt_names_what_a_file_map_proposal_would_do() {
     let fixture = Fixture::new();
     let pending = fixture.home.join("lore/pending");

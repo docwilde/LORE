@@ -29,7 +29,7 @@ fn reason(out: &str) -> String {
 #[test]
 fn a_written_path_the_scrubber_rewrites_is_not_a_phantom_violation() {
     let env = met();
-    let file = "src/main/java/com/acme/AuthenticationServiceImpl.java";
+    let file = "src/main/java/com/acme/Authentication7Service3Impl.java";
     env.write(file, "class A {}\n");
     env.write_event("Write", &env.proj.join(file));
     // the stored target is what the scrubber leaves of the path
@@ -211,12 +211,12 @@ fn a_dotdot_escape_that_starts_inside_an_allowed_directory_is_outside() {
 #[test]
 fn an_outside_write_whose_path_the_scrubber_rewrites_never_makes_pass_unreachable() {
     let env = met();
-    // A long CamelCase segment reads as a token, so the path cannot be stored
+    // A long segment with digits in it reads as a token, so the path cannot be stored
     // for scope checking. It must not become a violation that nothing can clear.
     let outside = env
         .dir
         .path()
-        .join("elsewhere/main/java/com/acme/AuthenticationServiceImpl.java");
+        .join("elsewhere/main/java/com/acme/Authentication7Service3Impl.java");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     std::fs::write(&outside, "class A {}\n").unwrap();
     env.write_event("Write", &outside);

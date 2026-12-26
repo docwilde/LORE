@@ -115,6 +115,8 @@ require an exact match. Hooks never compile; run setup before enabling them.
 is missing, reports a malformed version, or is incompatible; it never falls back.
 Raise `MIN_CARRIER_VERSION` when the plugin needs a newer carrier's behavior;
 otherwise an older compatible carrier can continue serving a plugin-only release.
+`bin/lore doctor` then warns on standard error when the carrier is older than
+the plugin's Rust code; no other command does.
 
 Patch releases must preserve the plugin CLI and hook arguments, MCP contract
 (currently protocol `2024-11-05`), and shared store formats. Breaking those

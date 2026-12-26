@@ -65,14 +65,56 @@ pub fn read_entries(path: &Path) -> Result<Vec<String>> {
     }
     let bytes = files::read_regular(path, SOURCE_CAP)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| Error::Unavailable)?;
-    Ok(text
-        .lines()
-        .filter_map(|line| {
-            line.trim()
-                .strip_prefix("- ")
-                .map(|entry| entry.trim().to_owned())
-        })
-        .collect())
+    Ok(parse_entries(text).0)
+}
+/// The entries of a memory file, and whether it has text that is none. LORE
+/// writes each as one `- ` line; a person can write any list and wrap its lines.
+fn parse_entries(text: &str) -> (Vec<String>, bool) {
+    let mut entries = Vec::<String>::new();
+    let (mut open, mut other) = (false, false);
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || matches!(line, "-" | "*" | "+") {
+            open = false;
+        } else if let Some(entry) = list_item(line) {
+            entries.push(entry.to_owned());
+            open = true;
+        } else if let Some(entry) = entries.last_mut().filter(|_| {
+            open && !line.starts_with(['#', '>', '|', '`', '<']) && line.contains(char::is_alphanumeric)
+        }) {
+            entry.push(' ');
+            entry.push_str(line);
+        } else {
+            (open, other) = (false, true);
+        }
+    }
+    (entries, other)
+}
+fn list_item(line: &str) -> Option<&str> {
+    let after = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let item = if after.len() < line.len() {
+        after.strip_prefix(". ").or_else(|| after.strip_prefix(") "))
+    } else {
+        ["- ", "* ", "+ "].iter().find_map(|mark| line.strip_prefix(mark))
+    };
+    item.map(str::trim)
+}
+/// Writing entries drops all else, so a file with other text is kept as it was.
+fn keep_other_text(path: &Path) -> Result<()> {
+    let Some(bytes) = file_bytes(path)? else {
+        return Ok(());
+    };
+    if std::str::from_utf8(&bytes).is_ok_and(|text| !parse_entries(text).1) {
+        return Ok(());
+    }
+    let mut copy = path.as_os_str().to_owned();
+    copy.push(format!(".bak-{}", uuid::Uuid::new_v4()));
+    files::atomic_write(Path::new(&copy), &bytes)?;
+    eprintln!(
+        "lore-rs: {} had text outside of its list. The file as it was is {}",
+        path.display(),
+        Path::new(&copy).display()
+    );
+    Ok(())
 }
 pub fn render_entries(entries: &[String]) -> String {
     entries.iter().map(|entry| format!("- {entry}\n")).collect()
@@ -120,6 +162,7 @@ pub fn write_entries(path: &Path, entries: &[String], cap: usize) -> Result<()> 
     if chars > cap && chars >= render_entries(&read_entries(path)?).chars().count() {
         return Err(Error::OverCap);
     }
+    keep_other_text(path)?;
     files::atomic_write(path, body.as_bytes())
 }
 /// A file may have landed before directory fsync or ledger recording failed.
@@ -246,6 +289,19 @@ pub fn known_machines(cfg: &Config) -> Vec<String> {
     names.sort();
     names
 }
+/// Files under a host name as somebody typed it, which no read looks for.
+pub fn misnamed_machines(cfg: &Config) -> Result<Vec<Value>> {
+    let mut found = Vec::new();
+    for name in known_machines(cfg) {
+        let slug = machine_slug(&name);
+        if slug != name {
+            let file = Scope::Machine.path(cfg, &name)?;
+            let read_as = Scope::Machine.path(cfg, &slug)?;
+            found.push(json!({"entries":read_entries(&file)?.len(),"file":file,"read_as":read_as}));
+        }
+    }
+    Ok(found)
+}
 pub fn resolve_machine(cfg: &Config, raw: Option<&str>) -> String {
     let raw = raw.unwrap_or("").trim();
     if raw.is_empty() {
@@ -253,7 +309,7 @@ pub fn resolve_machine(cfg: &Config, raw: Option<&str>) -> String {
     }
     let slug = machine_slug(raw);
     let names = known_machines(cfg);
-    if names.contains(&slug) {
+    if slug == this_machine() || names.contains(&slug) {
         return slug;
     }
     for matches in [
@@ -611,13 +667,19 @@ pub fn move_entry(
     to: &str,
     authority: &Authority,
 ) -> Result<MoveOutcome> {
+    // A host is named as people write it, its file as reads look for it.
+    let host = match to_scope {
+        Scope::Machine if machine_slug(to).is_empty() => return Err(Error::InvalidRequest),
+        Scope::Machine => Some(resolve_machine(cfg, Some(to))),
+        _ => None,
+    };
     move_with_writer(
         cfg,
         scope,
         from,
         needle,
         to_scope,
-        to,
+        host.as_deref().unwrap_or(to),
         authority,
         write_entries,
     )
@@ -816,6 +878,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn what_a_person_wrote_into_a_memory_file_is_read_or_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config::for_root(temp.path().join("lore"));
+        files::private_dir(&cfg.root).unwrap();
+        let path = cfg.root.join("USER.md");
+        let add = |text: &str| {
+            let req = json!({"cwd":temp.path(),"scope":"user","action":"add","text":text});
+            assert_eq!(direct_action(&cfg, &req, &auth()).unwrap()["status"], "applied");
+        };
+        let copies = || {
+            let names = files::directory_names(&cfg.root, 100).unwrap();
+            let copies = names.iter().filter(|name| name.to_string_lossy().starts_with("USER.md.bak-"));
+            copies.map(|name| fs::read_to_string(cfg.root.join(name)).unwrap()).collect::<Vec<_>>()
+        };
+        // Any list, and lines that go on: all of it are entries.
+        fs::write(&path, "- Fact one\n* Use uv,\n  not pip\n\n1. Run the linter first\n2) Then the tests\n+ Last\nline\n-\n").unwrap();
+        let entries = ["Fact one", "Use uv, not pip", "Run the linter first", "Then the tests", "Last line"];
+        assert_eq!(read_entries(&path).unwrap(), entries);
+        add("New");
+        assert_eq!(read_entries(&path).unwrap().len(), 6);
+        assert!(copies().is_empty());
+        // Other text is no entry, and a write leaves it in a copy of the file.
+        let text = "# Rules\n\nNever push on Fridays.\n\n- Fact one\n## More\n- Fact two\n---\n";
+        fs::write(&path, text).unwrap();
+        assert_eq!(read_entries(&path).unwrap(), ["Fact one", "Fact two"]);
+        assert!(copies().is_empty());
+        add("New");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "- Fact one\n- Fact two\n- New\n");
+        assert_eq!(copies(), [text]);
+        add("Newer");
+        assert_eq!(copies().len(), 1);
+    }
     #[test]
     fn every_entry_can_be_named_and_an_over_cap_file_can_shrink() {
         let temp = tempfile::tempdir().unwrap();

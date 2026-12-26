@@ -569,6 +569,7 @@ fn claude_session_end_returns_before_review_and_reads_the_actual_worktree() {
     let fixture = Fixture::new("claude", false);
     let gitdir = fixture.home.join("main/.git/worktrees/review");
     fs::create_dir_all(&gitdir).unwrap();
+    fs::write(fixture.home.join("main/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::write(fixture.cwd.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
     fs::write(gitdir.join("gitdir"), format!("{}/.git\n", fixture.cwd.display())).unwrap();
     let project_slug = config::project_slug(&fixture.cwd);

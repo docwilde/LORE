@@ -51,7 +51,17 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
     let slug = config::project_slug(cwd);
     if req["latest"] == true && req.get("transcript").is_none() {
         let mut latest = None;
-        for path in transcripts(cfg)?.remove(&slug).unwrap_or_default() {
+        let found = transcripts(cfg)?.remove(&slug).unwrap_or_default();
+        // Sessions of the project's subfolders and worktrees run side by side:
+        // of Claude Code's, take those started here or in the nearest folder above.
+        let near = cwd.ancestors().find_map(|dir| {
+            let folder = cfg.projects.join(config::checkout_slug(dir));
+            found.iter().any(|path| path.parent() == Some(&folder)).then_some(folder)
+        });
+        for path in found {
+            if near.as_deref().is_some_and(|near| path.starts_with(&cfg.projects) && path.parent() != Some(near)) {
+                continue;
+            }
             // One that may not be read is not the latest.
             let Ok(file) = files::open_regular(&path, 256 * 1024 * 1024) else {
                 continue;
@@ -89,6 +99,7 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
     }
     let file = files::open_regular(path, 256 * 1024 * 1024)?;
     let meta = format.meta(&file)?;
+    let start = crate::review::started_in(cfg, path).filter(|dir| config::project_slug(dir) == slug);
     // A session file of Codex or oh-my-pi names its session inside.
     let native = codex || format == Source::Omp;
     if meta.internal {
@@ -118,6 +129,10 @@ fn prepare_review(cfg: &Config, req: &Value) -> Result<Option<Value>> {
         // DOXA writes the sessions of every engine in one format and names the
         // engine in the transcript.
         req["engine"] = json!(meta.engine)
+    }
+    // The review checks the transcript against the folder it was started in.
+    if let Some(start) = start {
+        req["cwd"] = json!(start);
     }
     Ok(Some(req))
 }
@@ -424,7 +439,10 @@ fn transcripts(cfg: &Config) -> Result<BTreeMap<String, Vec<PathBuf>>> {
     let paths = crate::index::in_folders(&cfg.projects, ".jsonl", &mut refused)?;
     refused.sources_listed()?;
     for path in paths {
-        if let Ok((_, slug)) = crate::index::identity(&path) {
+        if let Ok((_, folder)) = crate::index::identity(&path) {
+            // The folder can be named after a subfolder or worktree of the project.
+            let start = crate::review::started_in(cfg, &path);
+            let slug = start.map_or(folder, |start| config::project_slug(&start));
             available.entry(slug).or_default().push(path);
         }
     }
@@ -451,6 +469,23 @@ fn transcripts(cfg: &Config) -> Result<BTreeMap<String, Vec<PathBuf>>> {
     }
     Ok(available)
 }
+/// The one name that `term` stands for: the whole of it, else the end of one,
+/// else a part of one.
+fn named<'a>(names: impl Iterator<Item = &'a String> + Clone, term: &str) -> Result<Option<&'a String>> {
+    if let Some(name) = names.clone().find(|name| *name == term) {
+        return Ok(Some(name));
+    }
+    let mut suffix = names.clone().filter(|name| name.ends_with(term));
+    if let (Some(name), None) = (suffix.next(), suffix.next()) {
+        return Ok(Some(name));
+    }
+    let mut part = names.filter(|name| name.contains(term));
+    match (part.next(), part.next()) {
+        // A --project term the caller typed, not a snapshot that moved.
+        (Some(_), Some(_)) => Err(Error::AmbiguousMatch),
+        (name, _) => Ok(name),
+    }
+}
 pub fn backfill(cfg: &Config, req: &Value) -> Result<Value> {
     let available = transcripts(cfg)?;
     let terms = match req.get("project") {
@@ -467,33 +502,24 @@ pub fn backfill(cfg: &Config, req: &Value) -> Result<Value> {
             json!({"projects":available.iter().map(|(k,v)|(k.clone(),v.len())).collect::<BTreeMap<_,_>>()}),
         );
     }
-    let mut chosen = BTreeSet::new();
+    let mut chosen = BTreeMap::<String, BTreeSet<PathBuf>>::new();
     for term in terms {
-        if available.contains_key(&term) {
-            chosen.insert(term);
+        if let Some(slug) = named(available.keys(), &term)? {
+            chosen.entry(slug.clone()).or_default().extend(available[slug].iter().cloned());
             continue;
         }
-        let suffix = available
-            .keys()
-            .filter(|s| s.ends_with(&term))
-            .cloned()
-            .collect::<Vec<_>>();
-        let matched = if suffix.len() == 1 {
-            suffix
-        } else {
-            available
-                .keys()
-                .filter(|s| s.contains(&term))
-                .cloned()
-                .collect()
-        };
-        // A --project term the caller typed, not a snapshot that moved.
-        match matched.len() {
-            1 => {}
-            0 => return Err(Error::NoMatch),
-            _ => return Err(Error::AmbiguousMatch),
+        // A folder of Claude Code, as `lore doctor` lists them: its sessions only.
+        let folders = available.values().flatten().filter(|path| path.starts_with(&cfg.projects));
+        let folders = folders
+            .filter_map(|path| path.parent()?.file_name()?.to_str().map(str::to_owned))
+            .collect::<BTreeSet<_>>();
+        let folder = cfg.projects.join(named(folders.iter(), &term)?.ok_or(Error::NoMatch)?);
+        for (slug, paths) in &available {
+            let own = paths.iter().filter(|path| path.parent() == Some(&folder)).cloned().collect::<Vec<_>>();
+            if !own.is_empty() {
+                chosen.entry(slug.clone()).or_default().extend(own);
+            }
         }
-        chosen.insert(matched[0].clone());
     }
     let conn = store::connect(cfg)?;
     let mut done = BTreeSet::new();
@@ -513,8 +539,7 @@ pub fn backfill(cfg: &Config, req: &Value) -> Result<Value> {
         let batch = std::thread::scope(|scope| {
             let handles = chunk
                 .iter()
-                .map(|slug| {
-                    let paths = &available[slug];
+                .map(|(slug, paths)| {
                     let done = &done;
                     scope.spawn(move || backfill_project(cfg, req, slug, paths, done))
                 })
@@ -556,7 +581,7 @@ fn backfill_project(
     cfg: &Config,
     req: &Value,
     slug: &str,
-    paths: &[PathBuf],
+    paths: &BTreeSet<PathBuf>,
     done: &BTreeSet<String>,
 ) -> Result<Value> {
     let (mut planned, mut reviewed, mut skipped, mut failed) = (0u64, 0u64, 0u64, 0u64);
@@ -584,7 +609,9 @@ fn backfill_project(
             }
             Source::Project => (
                 path.file_stem().and_then(|s| s.to_str()).map(str::to_owned),
-                meta.cwd,
+                crate::review::started_in(cfg, path)
+                    .and_then(|start| start.to_str().map(str::to_owned))
+                    .or(meta.cwd),
                 meta.engine,
             ),
         };
@@ -2333,6 +2360,24 @@ mod tests {
         let text = |hit: &Value, key: &str| hit[key].as_str().unwrap().to_owned();
         let hits = value.as_array().unwrap().iter();
         hits.map(|h| (text(h, "session_id"), text(h, "snippet"))).collect()
+    }
+    #[test]
+    fn search_finds_words_of_any_script() {
+        let (_temp, cfg) = store_with(&[
+            "Please open the PR and commit -m it",
+            "Die Prüfung in München schlägt fehl",
+            "проверка прошла",
+        ]);
+        let found = |query: &str| {
+            let request = json!({"cwd":"/elsewhere","query":query});
+            hits(search(&cfg, &request).unwrap()).into_iter().map(|hit| hit.0).collect::<Vec<_>>()
+        };
+        // The second form has its umlaut as a letter and a mark.
+        for query in ["Prüfung", "Pru\u{308}fung", "PRÜFUNG", "Prufung", "München", "München Prüfung"] {
+            assert_eq!(found(query), ["s1"], "{query}");
+        }
+        assert_eq!(found("Проверка"), ["s2"]);
+        assert_eq!(asked(&cfg, "Was ergab die Prüfung?")[0].0, "s1");
     }
     fn asked(cfg: &Config, query: &str) -> Vec<(String, String)> {
         hits(ask(cfg, &json!({"cwd":"/elsewhere","query":query})).unwrap()["sessions"].clone())

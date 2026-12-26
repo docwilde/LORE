@@ -327,8 +327,8 @@ pub fn relative_to_root(root: &Path, path: &str) -> Option<String> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Located {
     /// The resolved absolute path, or empty when the scrubber would alter it
-    /// (a long CamelCase segment reads as a token), it is not text, or it
-    /// could not be resolved. An empty path is not used for scope.
+    /// (a long segment with digits mixed in reads as a token), it is not text,
+    /// or it could not be resolved. An empty path is not used for scope.
     pub abs: String,
     /// The resolved path is not under the project root.
     pub outside: bool,

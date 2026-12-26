@@ -969,7 +969,8 @@ def index_live_fd(conn: sqlite3.Connection, fd: int, logical_path: Path) -> tupl
 
 
 def fts_expr(query: str, op: str = " ") -> str:
-    tokens = re.findall(r"[A-Za-z0-9_./:-]+", query)
+    # Letters of any script, and a mark that follows its letter (U+0300-U+036F).
+    tokens = re.findall(r"[\w\u0300-\u036f./:-]+", query)
     return op.join('"{}"'.format(t.replace('"', '""')) for t in tokens)
 
 

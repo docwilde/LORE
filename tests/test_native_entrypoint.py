@@ -117,6 +117,28 @@ class NativeEntrypoint(unittest.TestCase):
         self.carrier_version('0.62.1')
         self.assertNotEqual(self.run_hook().returncode, 0)
 
+    def test_doctor_alone_names_a_carrier_older_than_the_plugins_code(self):
+        def call(command):
+            result = subprocess.run([str(self.root / 'bin/lore'), command],
+                                    env=self.env, capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout), (0, 'selected\n'), result.stderr)
+            return result.stderr
+        (self.root / 'rust/lore-core/Cargo.toml').write_text(
+            '[package]\nname = "lore-core"\nversion = "0.62.10"\n\n[dependencies]\nx = { version = "9" }\n')
+        self.carrier_version('0.62.9')
+        warning = call('doctor')
+        for part in ('0.62.9', '0.62.10', str(self.carrier), str(self.root / 'task')):
+            self.assertIn(part, warning)
+        self.assertEqual(call('status'), '')
+        self.assertFalse((self.root / 'build-attempted').exists())
+        for current in ('0.62.10', 'lore-rs 0.62.11'):
+            with self.subTest(current=current):
+                self.carrier_version(current)
+                self.assertEqual(call('doctor'), '')
+        self.carrier_version('0.62.9')
+        self.env['LORE_RS'] = str(self.carrier)
+        self.assertIn('0.62.10', call('doctor'))
+
     def test_minimal_path_without_cat_resolves_explicit_carrier(self):
         minimal = self.root / 'minimal-bin'
         minimal.mkdir()
