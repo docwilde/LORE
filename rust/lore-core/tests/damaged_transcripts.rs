@@ -25,6 +25,7 @@ impl Fixture {
         let home = dir.path().canonicalize().unwrap();
         let cwd = home.join("work");
         fs::create_dir_all(cwd.join(".git")).unwrap();
+        fs::write(cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         let sessions = home.join("projects").join(config::project_slug(&cwd));
         fs::create_dir_all(&sessions).unwrap();
         Self {

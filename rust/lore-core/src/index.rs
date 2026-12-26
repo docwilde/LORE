@@ -2547,6 +2547,7 @@ mod tests {
         for dir in [&record, &repo.join("viz"), &tree] {
             fs::create_dir_all(dir).unwrap();
         }
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(tree.join(".git"), format!("gitdir: {}\n", record.display())).unwrap();
         fs::write(record.join("gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
         (repo.clone(), repo.join("viz"), tree)

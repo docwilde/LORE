@@ -29,6 +29,7 @@ impl Fixture {
         // Its own repository root, so the project is this directory and not
         // whatever contains the temporary directory.
         fs::create_dir_all(cwd.join(".git")).unwrap();
+        fs::write(cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         let projects = home.join("projects");
         fs::create_dir_all(projects.join(config::project_slug(&cwd))).unwrap();
         Self {

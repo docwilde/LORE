@@ -32,6 +32,7 @@ impl Machine {
         cfg.sync.classes = CLASSES.map(String::from).into_iter().collect();
         let checkout = dir.path().join(checkout);
         fs::create_dir_all(checkout.join(".git")).unwrap();
+        fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         let machine = Self { dir, cfg, checkout };
         machine.remote(Some("git@github.com:Owned/Fixture.git"));
         machine
@@ -763,6 +764,7 @@ fn a_moved_memory_entry_moves_on_the_other_machine_and_a_moved_project_does_not(
     // A second project here. There it has no checkout yet.
     let other = here.dir.path().join("work/other");
     fs::create_dir_all(other.join(".git")).unwrap();
+    fs::write(other.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::write(other.join(".git/config"), "[remote \"origin\"]\nurl = https://github.com/owned/other\n").unwrap();
     store::record_project(&store::connect(&here.cfg).unwrap(), &other).unwrap();
     here.remember("Filed under the wrong project");

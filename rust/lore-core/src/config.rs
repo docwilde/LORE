@@ -370,12 +370,19 @@ fn names_worktree(admin: &Path, dot_git: &Path) -> bool {
     let named = admin.join(named.trim()).canonicalize();
     named.is_ok_and(|named| dot_git.canonicalize().is_ok_and(|own| own == named))
 }
+/// Whether `root` holds a repository of its own. An empty `.git` folder, which
+/// some sandboxes leave behind, is none, as git itself sees it: taken for one, it
+/// would claim every folder below it.
+fn holds_repository(root: &Path) -> bool {
+    let git = root.join(".git");
+    git.is_dir() && git.join("HEAD").symlink_metadata().is_ok()
+}
 /// Resolve standard Git layouts without launching a subprocess or hooks.
 /// Linked worktrees share their main checkout's memory identity.
 pub fn project_identity_root(cwd: &Path) -> PathBuf {
     for candidate in cwd.ancestors() {
         let git = candidate.join(".git");
-        if git.is_dir() {
+        if holds_repository(candidate) {
             return candidate.to_path_buf();
         }
         if let Ok(bytes) = crate::files::read_regular(&git, 4096) {
@@ -394,7 +401,7 @@ pub fn project_identity_root(cwd: &Path) -> PathBuf {
                                 .and_then(Path::parent)
                                 .and_then(Path::parent)
                             {
-                                if root.join(".git").is_dir() {
+                                if holds_repository(root) {
                                     return root.to_path_buf();
                                 }
                             }
@@ -413,7 +420,7 @@ pub fn project_identity_root(cwd: &Path) -> PathBuf {
             .and_then(|p| p.to_str())
             .is_some_and(|s| s.ends_with("worktree") || s.ends_with("worktrees"))
         {
-            if let Some(root) = candidate.parent().filter(|r| r.join(".git").is_dir()) {
+            if let Some(root) = candidate.parent().filter(|r| holds_repository(r)) {
                 return root.to_path_buf();
             }
         }
@@ -495,6 +502,7 @@ mod identity_tests {
         let (main, tree) = (base.join("main"), base.join("tree"));
         let admin = main.join(".git/worktrees/tree");
         fs::create_dir_all(&admin).unwrap();
+        fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::create_dir_all(tree.join("src")).unwrap();
         fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
         fs::write(admin.join("gitdir"), link.replace("BASE", base.to_str().unwrap())).unwrap();
@@ -507,6 +515,22 @@ mod identity_tests {
             let (_temp, main, tree) = linked(link);
             assert_eq!(project_identity_root(&tree), main);
             assert_eq!(project_slug(&tree.join("src")), project_slug(&main));
+        }
+    }
+    #[test]
+    fn an_empty_git_folder_claims_nothing_below_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (downloads, gone) = (home.join("Downloads"), home.join("tool-worktrees/fix-1"));
+        fs::create_dir(&downloads).unwrap();
+        fs::create_dir(home.join(".git")).unwrap();
+        for folder in [&downloads, &gone] {
+            assert_eq!(&project_identity_root(folder), folder);
+        }
+        // What `git init` leaves is a repository.
+        fs::write(home.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        for folder in [&downloads, &gone] {
+            assert_eq!(project_identity_root(folder), home);
         }
     }
     #[test]

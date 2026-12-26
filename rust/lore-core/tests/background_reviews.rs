@@ -204,6 +204,7 @@ fn a_session_that_changed_its_folder_is_reviewed_in_the_project_it_started_in() 
             let fixture = Fixture::new();
             let [start, now, git, project] = [start, now, git, project].map(|path| fixture.home.join(path));
             fs::create_dir_all(git.join(".git")).unwrap();
+            fs::write(git.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
             fs::create_dir_all(&start).unwrap();
             fs::create_dir_all(&now).unwrap();
             fs::write(fixture.home.join("release"), "").unwrap();
@@ -425,6 +426,7 @@ fn the_last_failure_of_a_background_review_shows_in_doctor() {
     fs::write(fixture.home.join("release"), "").unwrap();
     let doctor = || -> Value {
         let output = fixture.lore(&["doctor"], &fixture.cwd, &[], "");
+        assert!(output.status.success(), "{output:?}");
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["background_review"].clone()
     };
     assert_eq!(doctor(), json!({"last_finished":null,"last_error":null}));
